@@ -22,6 +22,7 @@ own kernels, and the image is built with those.
 |---|---|
 | [kernel/](kernel/) | Builds the kernel packages from a pinned source, patches and configuration, and checks them |
 | [image/](image/) | Turns the official Kali image into the uConsole image with those packages, checks the result, and publishes releases |
+| [apt/](apt/) | Makes the signed apt repository from which a uConsole installs and upgrades the kernel packages, and tests it |
 | [hw-test/](hw-test/) | What to check on the uConsole itself, and a script that records the running system for comparing two images |
 
 ## Building an image
@@ -46,6 +47,8 @@ Engine on Linux.
   no Kali package provides.
 - 4G extension: the `uconsole-4g-cm4` helper switches the modem on and off
   with `pinctrl` too, so it can't work on Kali as it is.
-- Kernel updates through apt: the packages are installed from local files.
-  An apt repository for them is the next step; the image already has the
-  meta packages through which apt then brings new kernel versions.
+- Kernel updates through apt: [apt/](apt/) makes the signed repository,
+  but it is not published yet, so the image installs the kernel packages
+  from local files. Publishing it on GitHub Pages is the next step; the
+  image already has the meta packages through which apt then brings new
+  kernel versions.

@@ -2,6 +2,8 @@
 *.sh text eol=lf
 *.env text eol=lf
 *.config text eol=lf
+# Armored OpenPGP keys.
+*.asc text eol=lf
 Dockerfile text eol=lf
 .dockerignore text eol=lf
 # Unified patches keep upstream indentation and blank context lines.

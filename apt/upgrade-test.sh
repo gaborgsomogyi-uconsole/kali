@@ -1,0 +1,304 @@
+#!/bin/bash
+#
+# Upgrades the kernel of a uConsole image from the apt repository, the way
+# a uConsole does it, in a chroot of the image:
+#  - the keyring package sets the image up for the repository, and apt
+#    accepts the repository's signature;
+#  - with the meta packages of an earlier release installed, apt upgrade
+#    brings the new kernel (simulated);
+#  - without them, installing the meta packages brings the new kernel, the
+#    way a uConsole moves over to the repository (carried out);
+#  - the old kernel is purged and raspi-firmware reinstalled.
+# After each step /boot/firmware has to hold the new kernel, and DKMS has
+# to have built every module for it. The image stays as it is: it is
+# attached read-only, and every change goes into an overlay on the build
+# volume.
+#
+# Runs in a privileged uconsole-kali-builder container, started by repo.ps1
+# or repo.sh, with:
+#   /w                    the folder with the image (read-only)
+#   /site                 the repository, served to apt from 127.0.0.1:8080
+#   /src                  this directory (apt/), for repo.env
+#   /s/kali-build-cm4.sh  the image build script, for its /boot/firmware check
+#   /build                the build volume, for the overlay
+#
+# Usage: upgrade-test.sh /w/<image file>
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive
+IMG="${1:?usage: upgrade-test.sh /w/<image file>}"
+T=/build/upgrade-test
+R=/r
+SERVER=http://127.0.0.1:8080
+ROOT_LOOP=""
+BOOT_LOOP=""
+SERVER_PID=""
+
+fail() {
+	echo "FAIL: $*"
+	exit 1
+}
+expect() { # <what> <expected lines> <actual lines>
+	if [ "$2" != "$3" ]; then
+		echo "FAIL: $1"
+		echo "expected:"
+		sed 's/^/  /' <<<"${2:-(none)}"
+		echo "got:"
+		sed 's/^/  /' <<<"${3:-(none)}"
+		exit 1
+	fi
+	echo "$1:"
+	sed 's/^/  /' <<<"${3:-(none)}"
+}
+
+# shellcheck source=repo.env
+. <(tr -d '\r' </src/repo.env)
+SOURCES_PATH="/etc/apt/sources.list.d/$REPO_ORIGIN.sources"
+[ -f "$IMG" ] || fail "no image at $IMG"
+[ -f "/site/$KEYRING_PACKAGE.deb" ] || fail "no repository at /site"
+
+cleanup() {
+	local m
+	[ -z "$SERVER_PID" ] || kill "$SERVER_PID" 2>/dev/null || true
+	for m in $(awk '$2 ~ "^(/r|/lower|/bootlower)(/|$)" {print $2}' /proc/mounts | sort -r); do umount "$m" || true; done
+	[ -z "$ROOT_LOOP" ] || losetup -d "$ROOT_LOOP"
+	[ -z "$BOOT_LOOP" ] || losetup -d "$BOOT_LOOP"
+	rm -rf "$T"
+}
+trap cleanup EXIT
+
+attach() { # <partition index>: attaches it read-only, prints the loop device
+	local off size dev attempt
+	read -r off size < <(sfdisk -J "$IMG" | python3 -c 'import json, sys
+t = json.load(sys.stdin)["partitiontable"]; p = t["partitions"][int(sys.argv[1])]; s = t.get("sectorsize", 512)
+print(p["start"] * s, p["size"] * s)' "$1")
+	for attempt in 1 2 3 4 5; do
+		dev="$(losetup -f)"
+		[ -b "$dev" ] || mknod "$dev" b 7 "${dev#/dev/loop}" 2>/dev/null || true
+		if losetup -r -o "$off" --sizelimit "$size" "$dev" "$IMG"; then
+			echo "$dev"
+			return 0
+		fi
+	done
+	return 1
+}
+
+ROOT_LOOP="$(attach 1)"
+BOOT_LOOP="$(attach 0)"
+mkdir -p /lower /bootlower "$R"
+mount -o ro,noload "$ROOT_LOOP" /lower
+mount -o ro "$BOOT_LOOP" /bootlower
+rm -rf "$T"
+mkdir -p "$T/up" "$T/wk" "$T/firmware"
+mount -t overlay overlay -o "lowerdir=/lower,upperdir=$T/up,workdir=$T/wk" "$R"
+cp -a /bootlower/. "$T/firmware/"
+mount --bind "$T/firmware" "$R/boot/firmware"
+mount --bind /dev "$R/dev"
+mount --bind /dev/pts "$R/dev/pts"
+mount --bind /proc "$R/proc"
+mount --bind /sys "$R/sys"
+rm -f "$R/etc/resolv.conf"
+cp -L /etc/resolv.conf "$R/etc/resolv.conf"
+printf '#!/bin/sh\nexit 101\n' >"$R/usr/sbin/policy-rc.d"
+chmod +x "$R/usr/sbin/policy-rc.d"
+
+# The image build's /boot/firmware check, as it is in kali-build-cm4.sh.
+sed -n '/^check_boot_firmware() {/,/^}/p' /s/kali-build-cm4.sh >/tmp/check_boot_firmware.sh
+# shellcheck source=/dev/null
+. /tmp/check_boot_firmware.sh
+MNT="$R"
+
+# The newest kernel in the repository.
+NEW_DEB=""
+for deb in "/site/pool/$REPO_COMPONENT"/linux-image-[0-9]*.deb; do
+	if [ -z "$NEW_DEB" ] || dpkg --compare-versions "$(dpkg-deb -f "$deb" Version)" gt "$(dpkg-deb -f "$NEW_DEB" Version)"; then
+		NEW_DEB="$deb"
+	fi
+done
+[ -n "$NEW_DEB" ] || fail "no kernel package in the repository"
+NEW_KREL="$(dpkg-deb -f "$NEW_DEB" Package)"
+NEW_KREL="${NEW_KREL#linux-image-}"
+NEW_VERSION="$(dpkg-deb -f "$NEW_DEB" Version)"
+FLAVOUR="${NEW_KREL#*-}"
+OLD_KREL="$(cd "$R/boot" && ls vmlinuz-*)"
+OLD_KREL="${OLD_KREL#vmlinuz-}"
+echo "The image runs $OLD_KREL; the repository offers $NEW_KREL, version $NEW_VERSION"
+
+kernel_packages() { # installed kernel and header packages: "<package> <version>" lines
+	{ chroot "$R" dpkg-query -W -f '${db:Status-Abbrev} ${Package} ${Version}\n' 'linux-image-*' 'linux-headers-*' 2>/dev/null || true; } |
+		awk '$1 ~ /^.i/ {print $2 " " $3}' | sort
+}
+apt_get() { # apt-get in the image; a changed conffile keeps its local version
+	chroot "$R" env LC_ALL=C apt-get -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@"
+}
+simulate() { # <apt command and arguments>: a simulated run, its output into SIM
+	SIM="$(chroot "$R" env LC_ALL=C "$@" 2>&1)" || fail "$* exited with an error: $SIM"
+}
+kernel_actions() { # what the last simulated run does to kernel and header packages
+	sed -n -E -e 's/^Inst (linux-(image|headers)-[^ ]+) (\[[^]]*\] )?\(([^ ]+) .*/Inst \1 \4/p' \
+		-e 's/^Remv (linux-(image|headers)-[^ ]+) .*/Remv \1/p' <<<"$SIM" | sort
+}
+meta_versions() { # "<package> <installed version> <candidate version>" of the meta packages
+	local p
+	for p in "linux-headers-$FLAVOUR" "linux-image-$FLAVOUR"; do
+		echo "$p $(chroot "$R" env LC_ALL=C apt-cache policy "$p" | awk '$1 == "Installed:" {i = $2} $1 == "Candidate:" {c = $2} END {print i " " c}')"
+	done
+}
+auto_kernel_packages() { # kernel and header packages apt marks as installed automatically
+	chroot "$R" apt-mark showauto | grep -E '^linux-(image|headers)-' | sort || true
+}
+dkms_modules() { # <kernel release>: "<module>/<version>" of each DKMS module installed for it
+	chroot "$R" dkms status -k "$1" | sed -n -E "s#^([^,]+), $1, [^:]+: installed.*#\\1#p" | sort
+}
+breaks_check() { # no installed package may be in a range the new kernel package breaks
+	local field entry pkg op ver installed
+	local -a entries
+	field="$(dpkg-deb -f "$NEW_DEB" Breaks)"
+	[ -n "$field" ] || return 0
+	IFS=',' read -ra entries <<<"$field"
+	for entry in "${entries[@]}"; do
+		read -r pkg op ver < <(sed -E 's/^ *([^ ]+) *\((<<|<=|=|>=|>>) *([^ )]+)\).*/\1 \2 \3/' <<<"$entry")
+		installed="$(chroot "$R" dpkg-query -W -f '${db:Status-Abbrev} ${Version}\n' "$pkg" 2>/dev/null | awk '$1 ~ /^.i/ {print $2}' || true)"
+		if [ -z "$installed" ]; then
+			echo "Breaks $pkg ($op $ver): not installed"
+		elif dpkg --compare-versions "$installed" "$op" "$ver"; then
+			fail "$pkg $installed is installed, which the kernel package breaks ($op $ver)"
+		else
+			echo "Breaks $pkg ($op $ver): $installed is installed"
+		fi
+	done
+}
+compiler_check() { # <kernel release>: no DKMS make.log of it may object to the compiler
+	local make_log n=0
+	for make_log in "$R/var/lib/dkms/"*/*/"$1"/*/log/make.log; do
+		[ -f "$make_log" ] || continue
+		if grep -q 'the compiler differs' "$make_log"; then
+			grep -A2 'the compiler differs' "$make_log"
+			fail "DKMS built ${make_log#"$R"} with a compiler of another GCC major version than the kernel's"
+		fi
+		n=$((n + 1))
+	done
+	[ "$n" -gt 0 ] || fail "no DKMS make.log for $1"
+	echo "$n DKMS make.log files for $1, none objects to the compiler"
+}
+
+echo "== The image as it is =="
+OLD_PACKAGES="$(kernel_packages)"
+OLD_IMAGE_VERSION="$(chroot "$R" dpkg-query -W -f '${Version}' "linux-image-$OLD_KREL")"
+OLD_HEADERS_VERSION="$(chroot "$R" dpkg-query -W -f '${Version}' "linux-headers-$OLD_KREL")"
+expect "Kernel packages" "$(printf '%s\n' "linux-headers-$OLD_KREL $OLD_HEADERS_VERSION" "linux-image-$OLD_KREL $OLD_IMAGE_VERSION" | sort)" "$OLD_PACKAGES"
+KREL="$OLD_KREL" check_boot_firmware || fail "/boot/firmware does not hold $OLD_KREL"
+OLD_DKMS="$(dkms_modules "$OLD_KREL")"
+[ -n "$OLD_DKMS" ] || fail "no DKMS module is installed for $OLD_KREL"
+OLD_DKMS_NAMES="$(sed 's#/.*##' <<<"$OLD_DKMS" | sort -u)"
+echo "DKMS modules installed for $OLD_KREL: $(tr '\n' ' ' <<<"$OLD_DKMS")"
+echo "Versions in the image: $(chroot "$R" dpkg-query -W -f '${Package} ${Version}, ' apt dkms gcc initramfs-tools raspi-firmware sqv)"
+
+echo "== Setting the image up for the repository =="
+python3 -m http.server 8080 --bind 127.0.0.1 --directory /site >/dev/null 2>&1 &
+SERVER_PID=$!
+for _ in $(seq 50); do
+	python3 -c "import urllib.request; urllib.request.urlopen('$SERVER/')" 2>/dev/null && break
+	sleep 0.2
+done
+cp "/site/$KEYRING_PACKAGE.deb" "$R/tmp/"
+chroot "$R" dpkg -i "/tmp/$KEYRING_PACKAGE.deb"
+expect "The apt source entry the keyring package installs" \
+	"$(printf '%s\n' "Types: deb" "URIs: $REPO_URL" "Suites: $REPO_SUITE" "Components: $REPO_COMPONENT" \
+		"Architectures: $REPO_ARCHITECTURES" "Signed-By: /usr/share/keyrings/$KEYRING_PACKAGE.gpg")" \
+	"$(cat "$R$SOURCES_PATH")"
+# The repository is not published yet: apt reaches it on the local server.
+sed -i "s#^URIs: .*#URIs: $SERVER#" "$R$SOURCES_PATH"
+out="$(apt_get update 2>&1)" || { echo "$out"; fail "apt-get update failed"; }
+if grep -E '^(E|Err):' <<<"$out" || grep -E "^W:.*${SERVER#http://}" <<<"$out"; then
+	fail "apt-get update reported the lines above"
+fi
+echo "apt-get update: the repository and its signature are accepted"
+chroot "$R" env LC_ALL=C apt-cache policy "linux-image-$FLAVOUR" "linux-headers-$FLAVOUR"
+expect "Where the meta packages come from" \
+	"$(printf '%s\n' "linux-headers-$FLAVOUR $SERVER $REPO_SUITE/$REPO_COMPONENT" "linux-image-$FLAVOUR $SERVER $REPO_SUITE/$REPO_COMPONENT")" \
+	"$(for p in "linux-headers-$FLAVOUR" "linux-image-$FLAVOUR"; do
+		echo "$p $(chroot "$R" env LC_ALL=C apt-cache policy "$p" | awk '$1 == 500 && $2 ~ /^http/ {print $2, $3; exit}')"
+	done)"
+NEW_ACTIONS="$(printf 'Inst %s %s\n' \
+	"linux-headers-$NEW_KREL" "$NEW_VERSION" "linux-headers-$FLAVOUR" "$NEW_VERSION" \
+	"linux-image-$NEW_KREL" "$NEW_VERSION" "linux-image-$FLAVOUR" "$NEW_VERSION" | sort)"
+
+echo "== Upgrading from an earlier release's meta packages (simulated) =="
+# Stand-ins for the meta packages of an earlier release: the same names at
+# the old kernel's version, each depending on the old kernel package.
+stand_in() { # <image|headers> <version>: builds the stand-in into $R/tmp
+	local d
+	d="$(mktemp -d)"
+	mkdir "$d/DEBIAN"
+	printf '%s\n' "Package: linux-$1-$FLAVOUR" "Version: $2" "Architecture: arm64" \
+		"Maintainer: Test <test@localhost>" "Depends: linux-$1-$OLD_KREL (= $2)" \
+		"Description: stand-in for the meta package of an earlier release" >"$d/DEBIAN/control"
+	chmod 0755 "$d"
+	dpkg-deb --root-owner-group --build "$d" "$R/tmp/linux-$1-${FLAVOUR}_${2}_arm64.deb" >/dev/null
+	rm -rf "$d"
+}
+stand_in image "$OLD_IMAGE_VERSION"
+stand_in headers "$OLD_HEADERS_VERSION"
+chroot "$R" dpkg -i "/tmp/linux-image-${FLAVOUR}_${OLD_IMAGE_VERSION}_arm64.deb" "/tmp/linux-headers-${FLAVOUR}_${OLD_HEADERS_VERSION}_arm64.deb"
+expect "The meta packages: installed version, candidate version" \
+	"$(printf '%s\n' "linux-headers-$FLAVOUR $OLD_HEADERS_VERSION $NEW_VERSION" "linux-image-$FLAVOUR $OLD_IMAGE_VERSION $NEW_VERSION")" \
+	"$(meta_versions)"
+simulate apt-get -s upgrade
+expect "apt-get upgrade, which installs no new package, keeps the kernel back" "" "$(kernel_actions)"
+simulate apt -s upgrade
+expect "apt upgrade installs the new kernel" "$NEW_ACTIONS" "$(kernel_actions)"
+simulate apt-get -s full-upgrade
+expect "apt full-upgrade installs the new kernel" "$NEW_ACTIONS" "$(kernel_actions)"
+chroot "$R" dpkg --purge "linux-image-$FLAVOUR" "linux-headers-$FLAVOUR"
+expect "Kernel packages, as in the image again" "$OLD_PACKAGES" "$(kernel_packages)"
+
+echo "== Installing the meta packages =="
+# DKMS gets one compiler job per 512 MiB of memory, as in the image build:
+# under emulation the nexmon module needs about 380 MiB per job.
+jobs="$(awk '/^MemAvailable:/ {print int($2 / (512 * 1024))}' /proc/meminfo)"
+[ "$jobs" -ge 1 ] || jobs=1
+mkdir -p "$R/etc/dkms/framework.conf.d"
+echo "parallel_jobs=$jobs" >"$R/etc/dkms/framework.conf.d/zz-test-jobs.conf"
+simulate apt-get -s install "linux-image-$FLAVOUR" "linux-headers-$FLAVOUR"
+expect "What installing the meta packages does to the kernel packages" "$NEW_ACTIONS" "$(kernel_actions)"
+echo "Other packages it installs or upgrades:"
+grep -E '^Inst ' <<<"$SIM" | grep -v -E '^Inst linux-(image|headers)-' | sed 's/^/  /' || echo "  (none)"
+expect "Packages it removes" "" "$(grep -E '^(Purg|Remv) ' <<<"$SIM" || true)"
+apt_get install -y "linux-image-$FLAVOUR" "linux-headers-$FLAVOUR"
+NEW_PACKAGES="$(printf '%s %s\n' \
+	"linux-headers-$NEW_KREL" "$NEW_VERSION" "linux-headers-$FLAVOUR" "$NEW_VERSION" \
+	"linux-image-$NEW_KREL" "$NEW_VERSION" "linux-image-$FLAVOUR" "$NEW_VERSION" | sort)"
+expect "Kernel packages" "$(printf '%s\n' "$OLD_PACKAGES" "$NEW_PACKAGES" | sort)" "$(kernel_packages)"
+expect "Installed automatically, as dependencies of the meta packages" \
+	"$(printf '%s\n' "linux-headers-$NEW_KREL" "linux-image-$NEW_KREL" | sort)" "$(auto_kernel_packages)"
+echo "/boot: $(cd "$R/boot" && ls | tr '\n' ' ')"
+KREL="$NEW_KREL" check_boot_firmware || fail "/boot/firmware does not hold $NEW_KREL"
+breaks_check
+NEW_DKMS="$(dkms_modules "$NEW_KREL")"
+expect "DKMS modules installed for $NEW_KREL, by name the same as for $OLD_KREL" "$OLD_DKMS_NAMES" "$(sed 's#/.*##' <<<"$NEW_DKMS" | sort -u)"
+echo "DKMS module versions for $NEW_KREL: $(tr '\n' ' ' <<<"$NEW_DKMS")"
+echo "DKMS module versions for $OLD_KREL: $(dkms_modules "$OLD_KREL" | tr '\n' ' ')"
+compiler_check "$NEW_KREL"
+
+echo "== Removing the old kernel =="
+apt_get purge -y "linux-image-$OLD_KREL" "linux-headers-$OLD_KREL"
+expect "Kernel packages" "$NEW_PACKAGES" "$(kernel_packages)"
+echo "/boot: $(cd "$R/boot" && ls | tr '\n' ' ')"
+echo "Left of $OLD_KREL: $(cd "$R" && ls -d boot/*"$OLD_KREL"* lib/modules/"$OLD_KREL" usr/lib/linux-image-"$OLD_KREL" var/lib/dkms/*/*/"$OLD_KREL" 2>/dev/null | tr '\n' ' ')"
+KREL="$NEW_KREL" check_boot_firmware || fail "/boot/firmware does not hold $NEW_KREL"
+
+echo "== Reinstalling raspi-firmware =="
+configured() { grep -c ' configure raspi-firmware:' "$R/var/log/dpkg.log" || true; }
+before="$(configured)"
+apt_get install --reinstall -y raspi-firmware
+[ "$(configured)" -gt "$before" ] || fail "raspi-firmware was not configured again"
+echo "raspi-firmware $(chroot "$R" dpkg-query -W -f '${Version}' raspi-firmware) was configured again"
+KREL="$NEW_KREL" check_boot_firmware || fail "/boot/firmware does not hold $NEW_KREL"
+
+echo "== Nothing left to do for the kernel =="
+simulate apt-get -s full-upgrade
+expect "What apt full-upgrade does to the kernel packages" "" "$(kernel_actions)"
+
+echo "== Size of /boot/firmware against its partition =="
+echo "files: $(du -sb "$T/firmware" | cut -f1) bytes; partition: $(df -B1 --output=size /bootlower | tail -n 1 | tr -d ' ') bytes"
+echo "PASS"

@@ -1,0 +1,172 @@
+# The uConsole apt repository
+
+This folder makes the signed apt repository from which a uConsole installs
+and upgrades the uConsole kernel, built in [`../kernel`](../kernel). A
+uConsole is set up for the repository with one package; from then on
+`apt upgrade` brings each new kernel version.
+
+The repository goes to `https://gaborgsomogyi-uconsole.github.io/apt`, the
+GitHub Pages of the `apt` repository; it is not published there yet (see
+[Open work](#open-work)).
+
+## Using it on a uConsole
+
+```
+curl -fLO https://gaborgsomogyi-uconsole.github.io/apt/gaborgsomogyi-uconsole-archive-keyring.deb
+sudo apt install ./gaborgsomogyi-uconsole-archive-keyring.deb
+sudo apt update
+sudo apt install linux-image-uconsole-rpi-v8 linux-headers-uconsole-rpi-v8
+```
+
+The first package, the keyring package, installs the key that signs the
+repository as `/usr/share/keyrings/gaborgsomogyi-uconsole-archive-keyring.gpg`
+and the repository's apt source entry as
+`/etc/apt/sources.list.d/gaborgsomogyi-uconsole.sources`. The two meta
+packages then bring the newest kernel and its headers. Later, `apt upgrade`
+and `apt full-upgrade` install each new kernel version; `apt-get upgrade`
+keeps it back, as it installs no new packages.
+
+## What the repository holds
+
+| Packages | Which versions |
+|---|---|
+| `linux-image-<release>`, `linux-headers-<release>` | The newest two kernel versions (`REPO_KEEP_KERNELS`), so the one before stays installable |
+| `linux-image-uconsole-rpi-v8`, `linux-headers-uconsole-rpi-v8` | The newest |
+| `gaborgsomogyi-uconsole-archive-keyring` | The newest |
+
+`linux-libc-dev`, which the kernel build makes too, stays out: Kali has
+its own package of that name, and ours would compete with it.
+
+[repo.env](repo.env) sets the repository's identity: its URL, and the
+Release fields Origin `gaborgsomogyi-uconsole`, Label `uConsole`, Suite and
+Codename `kali`, Component `main` and Architectures `arm64`. apt on a
+device records these and asks before it accepts different ones, so they
+do not change.
+
+The published files:
+
+| Path | What it is |
+|---|---|
+| `dists/kali/InRelease` | The Release, signed |
+| `dists/kali/Release`, `dists/kali/Release.gpg` | The Release, and its signature apart |
+| `dists/kali/main/binary-arm64/Packages` (also `.gz`, `.xz`) | The package index |
+| `pool/main/*.deb` | The packages |
+| `gaborgsomogyi-uconsole-archive-keyring.deb` | The keyring package under a name without version, for the first download |
+| `signing-key.asc` | The public key |
+| `index.html` | A page with the commands above and the key's fingerprint |
+
+## The signing key
+
+The key is an ed25519 OpenPGP key that only certifies, with an ed25519
+subkey that signs the repository. Both expire after three years
+(`KEY_EXPIRE`). Its user ID names the repository and a GitHub no-reply
+address.
+
+| | Fingerprint | Expires |
+|---|---|---|
+| Key | `5F9C CE50 F71E DDF1 C63C 68D6 3807 B3A1 1823 5D31` | 2029-12-20 |
+| Signing subkey | `07DA AD53 5011 AFE2 9CF5 269F FF89 99AA 4C3E C828` | 2029-12-20 |
+
+Whoever has the key and its passphrase can sign packages that every
+uConsole using the repository installs as root. So the secret key lives
+only in the key folder on the computer that signs:
+`%USERPROFILE%\.uconsole-apt-key` on Windows, `~/.uconsole-apt-key` on
+Linux and macOS, outside the repositories and the Docker volumes. The
+folder holds the secret key, protected by the passphrase, and
+`openpgp-revocs.d/<fingerprint>.rev`, a certificate that revokes the key.
+
+- Copy the key folder to offline storage, and keep the passphrase apart
+  from it, for example in a password manager. Without the folder no
+  release can be signed that a uConsole accepts.
+- The public key is [keyring/signing-key.asc](keyring/signing-key.asc).
+  `build` signs only with the secret key that belongs to it.
+
+## Making a release
+
+Needs Docker, as the kernel build does. Docker Desktop may ask whether it
+may share this folder, the key folder and the image's folder with the
+container; the command waits until you answer yes.
+
+| Step | Windows | Linux, macOS |
+|---|---|---|
+| Once: make the signing key | `apt\repo.cmd keygen` | `apt/repo.sh keygen` |
+| Check the tool | `apt\repo.cmd test` | `apt/repo.sh test` |
+| Assemble and sign the repository from `kernel/out` | `apt\repo.cmd build` | `apt/repo.sh build` |
+| Check the signed repository | `apt\repo.cmd test --site apt\out\site` | `apt/repo.sh test --site apt/out/site` |
+| Upgrade a uConsole image from it | `apt\repo.cmd upgrade-test --image <image> --site apt\out\site` | `apt/repo.sh upgrade-test --image <image> --site apt/out/site` |
+
+`keygen` and `build` ask for the passphrase, so they run in a terminal.
+`build` takes the kernel packages from `kernel/out` (`--packages` names
+another folder) and writes the repository to `apt/out/site`. With
+`--previous` naming a copy of the published repository, build keeps its
+earlier kernel version. The same package version with other content stops
+the build: a rebuild of a kernel version needs a new package revision
+(`KERNEL_PKG_REVISION` in [../kernel/source.env](../kernel/source.env)).
+
+`upgrade-test` needs a uConsole image as the image build makes it, with an
+older uConsole kernel. It attaches the image read-only and works in an
+overlay in the image build's Docker volume, so the image stays as it is.
+
+## What the tests check
+
+`test` runs `keygen` and `build` in a terminal of their own, the way a
+person runs them, with a throwaway key and passphrase, and stops when one
+of these fails:
+
+- `keygen` leaves a key folder that holds a key as it is, and `build`
+  refuses a key folder without the secret key of the public key it
+  publishes.
+- The Release has the fields of `repo.env`, and the size and SHA256 of
+  every index file it lists.
+- The index lists every package file in the pool once, with its size and
+  SHA256, and no other file; the packages are those of `kernel/out`
+  without `linux-libc-dev`, and the keyring package.
+- The keyring package holds the public key and the apt source entry,
+  nothing else, and marks the entry as a configuration file.
+- `InRelease` and `Release.gpg` carry valid signatures of the key, checked
+  with gpg.
+- apt, with sqv as on the uConsole, accepts the repository from a web
+  server with the keyring package's key, offers the meta packages, and
+  downloads packages identical to the pool's.
+- apt refuses the repository when an index changed after signing, when
+  another key signed the Release, and when the Release has no signature,
+  and refuses a package changed after signing.
+- With two older kernel versions in the earlier repository, the newest two
+  stay and the meta packages only in the newest version.
+
+`test --site` runs the file and apt checks on a built repository, against
+`keyring/signing-key.asc`.
+
+`upgrade-test` installs the keyring package in a chroot of the image and
+checks that apt accepts the repository and takes the meta packages from
+it. It then checks the kernel upgrade as a uConsole sees it: from the meta
+packages of an earlier release, `apt upgrade` and `apt full-upgrade`
+install the new kernel and `apt-get upgrade` keeps it back; installing the
+meta packages installs it without removing any package; DKMS builds every
+module for it without the compiler warning; and `/boot/firmware` holds the
+new kernel after the install, after the old kernel is purged and after
+raspi-firmware is reinstalled.
+
+Two messages in the `upgrade-test` log come from the test, not from the
+packages:
+
+- `cryptsetup: ERROR: Couldn't resolve device overlay`, while the
+  initramfs is written: the chroot's root is an overlay, which
+  cryptsetup's initramfs hook cannot trace to a disk. On the uConsole, and
+  in the image build, the root is a partition, and the hook is silent.
+- `dpkg: warning: ... directory '/lib/modules/6.12.62-uconsole-rpi-v8' not
+  empty`, when the old kernel is purged: the 6.12.62 package was built
+  with an older kmod and lacks the `modules.weakdep` file that depmod on
+  Kali writes, so that file stays. The packages from 6.12.123 on include
+  it.
+
+## Open work
+
+- Publishing: the repository is not on GitHub Pages yet; the next step
+  makes the `apt` repository, pushes the site and turns Pages on, and then
+  runs `upgrade-test` against the published URL.
+- Extending the key before it expires, and replacing it if it is lost or
+  leaked, have no command yet. Extending means a new expiry on the key and
+  the subkey, the public key exported again into `keyring/signing-key.asc`,
+  a higher `KEYRING_VERSION`, and a new release, so devices get the new
+  expiry through the keyring package.
