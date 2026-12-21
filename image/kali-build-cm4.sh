@@ -24,6 +24,7 @@ IMG_SHA256="85906ae2758c9cc969553579161ff80bbac1130701b24bc375e6100b73ee4843"
 FOURG_DEB_URL="https://raw.githubusercontent.com/clockworkpi/apt/main/bookworm/pool/main/u/uconsole-4g-util-cm4/uconsole-4g-util-cm4_0.2_arm64.deb"
 FOURG_DEB_SHA256="fbcdef403bdd45fb19a7c9801f1a32bbb7827940a031fc4fba4ed6bbd577c385"
 WORKDIR="$SCRIPT_DIR/kali-build-work"
+BUILD_DIR=""
 KERNEL_DEBS=""
 WITH_4G=0
 FORCE=0
@@ -32,7 +33,7 @@ COMMAND=""
 
 usage() {
 	cat <<EOF
-Usage: $0 build --kernel-debs|-k DIR [--with-4g|-4] [--force|-f] [--workdir|-w DIR] [--image-url|-u URL] [--extra-size|-s GB]
+Usage: $0 build --kernel-debs|-k DIR [--with-4g|-4] [--force|-f] [--workdir|-w DIR] [--build-dir|-b DIR] [--image-url|-u URL] [--extra-size|-s GB]
 
   build             Required command. This is currently the only supported
                     command.
@@ -45,6 +46,13 @@ Usage: $0 build --kernel-debs|-k DIR [--with-4g|-4] [--force|-f] [--workdir|-w D
   --force, -f       Re-download the Kali image even if a (possibly
                     corrupt/partial) copy already exists in the workdir.
   --workdir, -w DIR   Working directory (default: $WORKDIR)
+  --build-dir, -b DIR Where the working image is built and mounted
+                    (default: the workdir). The finished .img and .img.bz2
+                    are then moved to the workdir. Give a Linux filesystem
+                    such as ext4: the Docker Desktop wrappers point it at a
+                    Docker volume, because with Docker Desktop on Windows,
+                    resize2fs on a loop device over a file in a folder
+                    shared from the host corrupts the filesystem.
   --image-url, -u URL Kali RPi arm64 image URL (default: $IMG_URL)
   --extra-size, -s GB Grow the image's root partition by this many GiB before
                     chrooting (default: $EXTRA_SIZE_GB). Kali's RPi image
@@ -54,10 +62,10 @@ Usage: $0 build --kernel-debs|-k DIR [--with-4g|-4] [--force|-f] [--workdir|-w D
                     anything else without growing it first.
   --help, -h          Show this help
 
-Disk use in the workdir: the downloaded .img.xz (kept for later runs), plus
-the working image while it's built (the uncompressed Kali image plus the
-extra size, checked before it starts), which ends up as the finished .img
-and .img.bz2.
+Disk use: the workdir keeps the downloaded .img.xz (kept for later runs)
+and gets the finished .img and .img.bz2. The working image (the
+uncompressed Kali image plus the extra size) is built in the build
+directory. Both are checked for free space before the build starts.
 EOF
 }
 
@@ -71,6 +79,10 @@ while [ $# -gt 0 ]; do
 		;;
 	--workdir | -w)
 		WORKDIR="$2"
+		shift
+		;;
+	--build-dir | -b)
+		BUILD_DIR="$2"
 		shift
 		;;
 	--image-url | -u)
@@ -209,10 +221,18 @@ check_arm64_handler
 
 IMG_XZ_NAME="$(basename "$IMG_URL")"
 IMG_XZ_PATH="$WORKDIR/$IMG_XZ_NAME"
-MNT="$WORKDIR/mnt"
+BUILD_DIR="${BUILD_DIR:-$WORKDIR}"
+MNT="$BUILD_DIR/mnt"
 SECTOR_SIZE=512
 
-mkdir -p "$WORKDIR" "$MNT"
+mkdir -p "$WORKDIR" "$BUILD_DIR" "$MNT"
+# The build directory counts as separate from the workdir only when it is
+# another directory, compared by device and inode, so two spellings of one
+# path never make a file be copied onto itself.
+SEPARATE_BUILD_DIR=0
+if [ "$(stat -c %d:%i "$BUILD_DIR")" != "$(stat -c %d:%i "$WORKDIR")" ]; then
+	SEPARATE_BUILD_DIR=1
+fi
 
 BUILD_IMG_PATH=""
 BUILD_INFO_PATH=""
@@ -306,6 +326,10 @@ CONFIG_SUFFIX=""
 [ "$WITH_4G" = 1 ] && CONFIG_SUFFIX="-4g"
 BUILD_IMG_NAME="kali-linux-${KALI_VERSION}-uconsole-cm4-arm64${CONFIG_SUFFIX}.img"
 BUILD_IMG_PATH="$WORKDIR/$BUILD_IMG_NAME"
+# The image is built as WORK_IMG_PATH in the build directory and ends up as
+# BUILD_IMG_PATH in the workdir; without a separate build directory the two
+# are the same file.
+WORK_IMG_PATH="$BUILD_DIR/$BUILD_IMG_NAME"
 BUILD_INFO_PATH="${BUILD_IMG_PATH%.img}.info"
 BUILD_LOG_PATH="${BUILD_IMG_PATH%.img}.log"
 
@@ -316,21 +340,39 @@ exec > >(tee "$BUILD_LOG_PATH") 2>&1
 LOG_TEE_PID=$!
 echo "Build log: $BUILD_LOG_PATH"
 
-echo "== Checking free space in $WORKDIR =="
+echo "== Checking free space =="
 IMG_BYTES=$(xz --robot --list "$IMG_XZ_PATH" | awk -F'\t' '$1 == "totals" {print $5}')
 # The previous build of this same config is replaced, so its space counts
 # as available.
 rm -f "$BUILD_IMG_PATH"
+if [ "$SEPARATE_BUILD_DIR" = 1 ]; then
+	# Left in the build directory by a build that failed or was stopped.
+	rm -f "$WORK_IMG_PATH" "$WORK_IMG_PATH.bz2"
+fi
 # The .info file only appears once a build has finished, so it never
 # vouches for an older or half-built image.
 rm -f "$BUILD_INFO_PATH" "$BUILD_INFO_PATH.tmp"
-NEED_BYTES=$((IMG_BYTES + (EXTRA_SIZE_GB + 1) * 1024 * 1024 * 1024))
-AVAIL_BYTES=$(df -B1 --output=avail "$WORKDIR" | tail -n 1 | tr -d ' ')
 GIB=$((1024 * 1024 * 1024))
-echo "Need up to $(((NEED_BYTES + GIB - 1) / GIB)) GiB, $((AVAIL_BYTES / GIB)) GiB available"
-if [ "$AVAIL_BYTES" -lt "$NEED_BYTES" ]; then
-	echo "Not enough free space in $WORKDIR. Use --workdir on a bigger disk." >&2
-	exit 1
+check_space() { # <directory> <bytes needed> <what needs them> <hint>
+	local avail
+	avail=$(df -B1 --output=avail "$1" | tail -n 1 | tr -d ' ')
+	echo "$3 in $1: needs up to $((($2 + GIB - 1) / GIB)) GiB, $((avail / GIB)) GiB available"
+	if [ "$avail" -lt "$2" ]; then
+		echo "Not enough free space in $1. $4" >&2
+		exit 1
+	fi
+}
+if [ "$SEPARATE_BUILD_DIR" = 1 ]; then
+	check_space "$BUILD_DIR" $((IMG_BYTES + (EXTRA_SIZE_GB + 1) * GIB)) "Working image" \
+		"Free space there or use --build-dir on a bigger disk."
+	# The finished image is the Kali image plus what the build installs
+	# (within 1 GiB), and its .bz2 is about 1.4 times the size of the
+	# downloaded .xz; 1.5 times is reserved for it.
+	check_space "$WORKDIR" $((IMG_BYTES + $(stat -c %s "$IMG_XZ_PATH") * 3 / 2 + GIB)) \
+		"Finished image and .bz2" "Use --workdir on a bigger disk."
+else
+	check_space "$WORKDIR" $((IMG_BYTES + (EXTRA_SIZE_GB + 1) * GIB)) "Working image" \
+		"Use --workdir on a bigger disk."
 fi
 
 # Each build decompresses straight from the downloaded .xz into its own
@@ -339,15 +381,15 @@ fi
 # blocks are skipped rather than written, which keeps the empty space in
 # the image from taking disk space on filesystems with sparse-file support.
 echo "== Decompressing into working image: $BUILD_IMG_NAME =="
-xz -dc -T0 "$IMG_XZ_PATH" | dd of="$BUILD_IMG_PATH" bs=4M iflag=fullblock conv=sparse status=progress
-truncate -s "$IMG_BYTES" "$BUILD_IMG_PATH"
+xz -dc -T0 "$IMG_XZ_PATH" | dd of="$WORK_IMG_PATH" bs=4M iflag=fullblock conv=sparse status=progress
+truncate -s "$IMG_BYTES" "$WORK_IMG_PATH"
 
 # Partition layout is read from the image file itself (sfdisk) and each
 # partition is attached as its own offset loop device, instead of a
 # partitioned loop device with /dev/loopNpM nodes. Those nodes only appear
 # where udev creates them, which isn't the case inside a container.
 partition_field() { # <partition number> <start|size>, in sectors
-	sfdisk -J "$BUILD_IMG_PATH" | python3 -c '
+	sfdisk -J "$WORK_IMG_PATH" | python3 -c '
 import json, sys
 table = json.load(sys.stdin)["partitiontable"]
 print(table["partitions"][int(sys.argv[1]) - 1][sys.argv[2]])
@@ -355,7 +397,7 @@ print(table["partitions"][int(sys.argv[1]) - 1][sys.argv[2]])
 }
 
 disk_id() {
-	sfdisk -J "$BUILD_IMG_PATH" | python3 -c '
+	sfdisk -J "$WORK_IMG_PATH" | python3 -c '
 import json, sys
 print(json.load(sys.stdin)["partitiontable"]["id"])
 '
@@ -383,18 +425,18 @@ attach_loop() { # <offset bytes> <size bytes>; prints the loop device
 		# A container's /dev is populated once at start, so a loop device
 		# the kernel adds later has no node there yet.
 		[ -b "$dev" ] || mknod "$dev" b 7 "${dev#/dev/loop}" 2>/dev/null || true
-		if losetup -o "$1" --sizelimit "$2" "$dev" "$BUILD_IMG_PATH"; then
+		if losetup -o "$1" --sizelimit "$2" "$dev" "$WORK_IMG_PATH"; then
 			echo "$dev"
 			return 0
 		fi
 	done
-	echo "Could not attach a loop device to $BUILD_IMG_PATH" >&2
+	echo "Could not attach a loop device to $WORK_IMG_PATH" >&2
 	return 1
 }
 
 echo "== Growing image by ${EXTRA_SIZE_GB}G and its root partition to fill it =="
-truncate -s "+${EXTRA_SIZE_GB}G" "$BUILD_IMG_PATH"
-echo ", +" | sfdisk --no-reread --no-tell-kernel -N 2 "$BUILD_IMG_PATH"
+truncate -s "+${EXTRA_SIZE_GB}G" "$WORK_IMG_PATH"
+echo ", +" | sfdisk --no-reread --no-tell-kernel -N 2 "$WORK_IMG_PATH"
 check_disk_id
 
 BOOT_START=$(partition_field 1 start)
@@ -749,7 +791,7 @@ ROOT_LOOP=""
 # silently skips the resize, leaving a partition table that claims more
 # space than the truncated file has. The label-id line keeps the disk
 # identifier, which sfdisk would otherwise regenerate at random.
-sfdisk "$BUILD_IMG_PATH" <<SFEOF
+sfdisk "$WORK_IMG_PATH" <<SFEOF
 label: dos
 label-id: $DISK_ID
 unit: sectors
@@ -759,14 +801,42 @@ start=$ROOT_START, size=$NEW_PART_SECTORS, type=83
 SFEOF
 check_disk_id
 
-truncate -s "$NEW_TOTAL_BYTES" "$BUILD_IMG_PATH"
+truncate -s "$NEW_TOTAL_BYTES" "$WORK_IMG_PATH"
 echo "Shrunk image to $((NEW_TOTAL_BYTES / 1024 / 1024 / 1024)) GiB ($NEW_TOTAL_BYTES bytes)"
 
 echo "== Compressing image =="
 # -k keeps the uncompressed .img alongside (useful for re-flashing/
 # re-inspecting without re-extracting), -f overwrites a .bz2 from a
 # previous run of this same config.
-pbzip2 -k -f "$BUILD_IMG_PATH"
+pbzip2 -k -f "$WORK_IMG_PATH"
+# The .bz2 must decompress to exactly the image. Its own CRCs can't show
+# that: bzip2 computes them from the data as it reads it, so data that was
+# already corrupted in memory gets a matching CRC.
+echo "== Checking that the .bz2 decompresses to the image =="
+if ! pbzip2 -dc "$WORK_IMG_PATH.bz2" | cmp - "$WORK_IMG_PATH"; then
+	echo "$(basename "$WORK_IMG_PATH").bz2 does not decompress to the image" >&2
+	exit 1
+fi
+
+# Copies a finished file from the build directory to the workdir with plain
+# sequential writes, reads the copy back from the disk rather than from
+# memory, compares it with the original and only then removes the original.
+move_to_workdir() { # <source> <destination>
+	dd if="$1" of="$2" bs=4M iflag=fullblock conv=fsync status=progress
+	# Drops the copy's pages from the page cache, so cmp reads it back from
+	# the disk.
+	dd if="$2" iflag=nocache count=0 status=none
+	if ! cmp "$1" "$2"; then
+		echo "The copy of $(basename "$1") in $WORKDIR differs from the original in $BUILD_DIR" >&2
+		exit 1
+	fi
+	rm -f "$1"
+}
+if [ "$SEPARATE_BUILD_DIR" = 1 ]; then
+	echo "== Moving the finished image to $WORKDIR =="
+	move_to_workdir "$WORK_IMG_PATH.bz2" "$BUILD_IMG_PATH.bz2"
+	move_to_workdir "$WORK_IMG_PATH" "$BUILD_IMG_PATH"
+fi
 mv "$BUILD_INFO_PATH.tmp" "$BUILD_INFO_PATH"
 
 echo "== Done. Image ready at: $BUILD_IMG_PATH =="

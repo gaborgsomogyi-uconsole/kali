@@ -9,6 +9,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPTS_DIR="$(dirname "$HERE")"
 REPO_DIR="$(dirname "$SCRIPTS_DIR")"
 IMAGE_TAG="uconsole-kali-builder"
+BUILD_VOLUME="uconsole-kali-build"
 WORKDIR="$SCRIPTS_DIR/kali-build-work"
 KERNEL_DEBS="$REPO_DIR/kernel/out"
 ARGS=()
@@ -17,9 +18,11 @@ usage() {
 	cat <<EOF
 Usage: $0 build [--with-4g] [--kernel-debs DIR] [--workdir DIR] [other options]
 
-Runs kali-build-cm4.sh in a privileged Docker container. All files (the
-downloaded Kali image, the working image and the finished image) go to the
-workdir on this machine, default: $WORKDIR
+Runs kali-build-cm4.sh in a privileged Docker container. The downloaded
+Kali image and the finished image go to the workdir on this machine,
+default: $WORKDIR
+The working image is built in the workdir with Docker Engine on Linux,
+and in the Docker volume $BUILD_VOLUME with Docker Desktop.
 The uConsole kernel packages are taken from --kernel-debs, a folder on this
 machine, default: $KERNEL_DEBS (where ../../kernel/build.sh puts them)
 
@@ -46,6 +49,10 @@ while [ $# -gt 0 ]; do
 		fi
 		KERNEL_DEBS="$2"
 		shift
+		;;
+	--build-dir | -b)
+		echo "$1 is chosen by this wrapper: a Docker volume with Docker Desktop, the workdir otherwise." >&2
+		exit 1
 		;;
 	--help | -h)
 		usage
@@ -102,14 +109,29 @@ if [ "$(uname -s)" = Linux ]; then
 	OWNER_ARGS=(-e "OUTPUT_OWNER=$(id -u):$(id -g)")
 fi
 
+# Docker Desktop (macOS, Windows, Linux) runs containers in a VM and shares
+# this machine's folders into it. With Docker Desktop on Windows, resize2fs
+# on a loop device over a file in such a folder corrupts the filesystem, so
+# with Docker Desktop the working image is built in a Docker volume, a Linux
+# filesystem inside the VM, and the script then moves the finished image to
+# the workdir. Docker Engine on Linux mounts the workdir's own filesystem.
+BUILD_DIR_ARGS=()
+SCRIPT_BUILD_DIR_ARGS=()
+if [ "$(docker info --format '{{.OperatingSystem}}')" = "Docker Desktop" ]; then
+	BUILD_DIR_ARGS=(-v "$BUILD_VOLUME:/build")
+	SCRIPT_BUILD_DIR_ARGS=(--build-dir /build)
+fi
+
 echo "== Running the build (workdir $WORKDIR is /work in the container) =="
 docker run --rm --init --privileged \
 	${TTY_ARGS[@]+"${TTY_ARGS[@]}"} \
 	${OWNER_ARGS[@]+"${OWNER_ARGS[@]}"} \
 	-e "BUILD_COMMIT=$BUILD_COMMIT" \
 	-v "$WORKDIR:/work" \
+	${BUILD_DIR_ARGS[@]+"${BUILD_DIR_ARGS[@]}"} \
 	-v "$KERNEL_DEBS:/kernel-debs:ro" \
 	-v "$SCRIPTS_DIR/kali-build-cm4.sh:/src/kali-build-cm4.sh:ro" \
-	"$IMAGE_TAG" --workdir /work --kernel-debs /kernel-debs "${ARGS[@]}"
+	"$IMAGE_TAG" --workdir /work ${SCRIPT_BUILD_DIR_ARGS[@]+"${SCRIPT_BUILD_DIR_ARGS[@]}"} \
+	--kernel-debs /kernel-debs "${ARGS[@]}"
 
 echo "Output files are in $WORKDIR"

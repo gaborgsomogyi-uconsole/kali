@@ -37,6 +37,9 @@ Needs Docker: Docker Desktop on Windows and macOS, Docker Engine on Linux.
 | Windows | `kernel\build.cmd` |
 | Linux, macOS | `kernel/build.sh` |
 
+Docker Desktop may ask whether it may share the `kernel` folder and the
+output folder with the container; the build waits until you answer yes.
+
 The packages go to `kernel/out/` (or the folder given with `--out`):
 
 | File | What it is |

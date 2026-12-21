@@ -9,6 +9,7 @@ $here = $PSScriptRoot
 $scriptsDir = Split-Path -Parent $here
 $repoDir = Split-Path -Parent $scriptsDir
 $imageTag = 'uconsole-kali-builder'
+$buildVolume = 'uconsole-kali-build'
 $workDir = Join-Path $scriptsDir 'kali-build-work'
 $kernelDebs = Join-Path (Join-Path $repoDir 'kernel') 'out'
 $buildArgs = @()
@@ -18,9 +19,10 @@ function Show-Usage {
 Usage: build.ps1 build [--with-4g] [--kernel-debs DIR] [--workdir DIR] [other options]
    or: build.cmd build [--with-4g] [--kernel-debs DIR] [--workdir DIR] [other options]
 
-Runs kali-build-cm4.sh in a privileged Docker container. All files (the
-downloaded Kali image, the working image and the finished image) go to the
-workdir on this machine, default: $workDir
+Runs kali-build-cm4.sh in a privileged Docker container. The downloaded
+Kali image and the finished image go to the workdir on this machine,
+default: $workDir
+The working image is built in the Docker volume $buildVolume.
 The uConsole kernel packages are taken from --kernel-debs, a folder on this
 machine, default: $kernelDebs (where kernel\build.cmd puts them)
 
@@ -29,7 +31,7 @@ Options of kali-build-cm4.sh, all passed through:
   --with-4g, -4       Add support for the uConsole 4G extension.
   --kernel-debs, -k DIR  Folder with the uConsole kernel packages.
   --force, -f         Re-download the Kali image.
-  --workdir, -w DIR   Where all files go (a folder on this machine).
+  --workdir, -w DIR   Where the download and the finished image go (a folder on this machine).
   --image-url, -u URL Kali RPi arm64 image URL (skips the checksum check).
   --extra-size, -s GB Build headroom added to the image (default 8).
 "@
@@ -52,6 +54,10 @@ for ($i = 0; $i -lt $args.Count; $i++) {
 		}
 		$i++
 		$kernelDebs = [string]$args[$i]
+	}
+	elseif ($arg -ceq '--build-dir' -or $arg -ceq '-b') {
+		Write-Error "$arg is chosen by this wrapper: the working image is built in the Docker volume $buildVolume."
+		exit 1
 	}
 	elseif ($arg -ceq '--help' -or $arg -ceq '-h') {
 		Show-Usage
@@ -103,12 +109,17 @@ $runArgs = @('run', '--rm', '--init', '--privileged')
 if (-not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected) {
 	$runArgs += '-it'
 }
+# The working image is built in a Docker volume, a Linux filesystem inside
+# Docker Desktop's VM: in a folder shared from Windows, resize2fs on a loop
+# device corrupts the filesystem. The script then moves the finished image
+# to the workdir.
 $runArgs += @(
 	'-e', "BUILD_COMMIT=$buildCommit",
 	'-v', "${workDir}:/work",
+	'-v', "${buildVolume}:/build",
 	'-v', "${kernelDebs}:/kernel-debs:ro",
 	'-v', "$(Join-Path $scriptsDir 'kali-build-cm4.sh'):/src/kali-build-cm4.sh:ro",
-	$imageTag, '--workdir', '/work', '--kernel-debs', '/kernel-debs'
+	$imageTag, '--workdir', '/work', '--build-dir', '/build', '--kernel-debs', '/kernel-debs'
 )
 $runArgs += $buildArgs
 

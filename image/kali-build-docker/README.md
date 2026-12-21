@@ -6,8 +6,9 @@ kernels with the uConsole kernel packages built in [`../../kernel`](../../kernel
 adds the hardware overlays, sets the screen rotation and, with
 `--with-4g`, adds support for the 4G extension. It then checks that
 raspi-firmware installed that kernel into `/boot/firmware`, that
-reinstalling raspi-firmware works, and that every DKMS module is built for
-the kernel. It needs a Linux host. The wrappers in this folder run the
+reinstalling raspi-firmware works, that every DKMS module is built for
+the kernel, and that the compressed image decompresses to exactly the
+image. It needs a Linux host. The wrappers in this folder run the
 same script inside a Docker container, so the build works on Windows,
 macOS and Linux alike and needs nothing on the host besides Docker.
 
@@ -42,9 +43,9 @@ execution policy.
 
 ## Where the files go and how much disk it takes
 
-Everything is stored in one **workdir** on your own disk, not inside
-Docker. The default is `image/kali-build-work` in this repo (ignored
-by git). Pick another folder, for example on a bigger drive, with
+The download and the finished image are stored in one **workdir** on your
+own disk. The default is `image/kali-build-work` in this repo (ignored by
+git). Pick another folder, for example on a bigger drive, with
 `--workdir`:
 
 ```
@@ -54,26 +55,42 @@ build.cmd build --with-4g --workdir E:\kali-build
 | File in the workdir | Size (measured with Kali 2026.2) | Lifetime |
 |---|---|---|
 | `kali-linux-<version>-raspberry-pi-arm64.img.xz` | 3.3 GB | Downloaded once, reused by later builds (delete it any time) |
-| `kali-linux-<version>-uconsole-cm4-arm64[-4g].img` | 23.9 GB while building, 15.9 GB when done | Replaced by the next build of the same config |
+| `kali-linux-<version>-uconsole-cm4-arm64[-4g].img` | 15.9 GB | Replaced by the next build of the same config |
 | `kali-linux-<version>-uconsole-cm4-arm64[-4g].img.bz2` | 4.6 GB | Replaced by the next build of the same config |
 | `kali-linux-<version>-uconsole-cm4-arm64[-4g].info` and `.log` | small | The build info (sources, kernel, every installed package) and the full build log |
 | `uconsole-4g-util-cm4_<version>_arm64.deb` | small | Downloaded once for `--with-4g`, checked against its pinned SHA-256 |
-| `mnt/` | empty | Mount point used during the build |
 
-So a build needs about **28 GB free** at its peak, download included, and
-leaves about 24 GB behind (download, `.img` and `.img.bz2`). Each extra
-config (with and without `--with-4g`) adds another 20.5 GB of results. The
-script checks for the space before it starts the heavy part and stops with
-a message if there isn't enough.
+The image is made in a **working image** of 23.9 GB, the 15.3 GB Kali
+image plus 8 GiB of build headroom (`--extra-size`). The build mounts it
+through loop devices and shrinks it to the finished image at the end.
+Where it is built depends on the Docker host:
 
-The 23.9 GB working image is the 15.3 GB Kali image plus 8 GiB of build
-headroom (`--extra-size`). On Windows it takes its full size on disk. On
-Linux filesystems such as ext4 the empty space inside it isn't stored, so
-the real peak there is lower.
+- **Docker Desktop** (Windows, macOS): in the Docker volume
+  `uconsole-kali-build`, inside Docker's own disk. The finished `.img` and
+  `.img.bz2` are then moved to the workdir and compared with the
+  originals. A folder shared from the host can't hold the working image:
+  with Docker Desktop on Windows, resizing a filesystem on a loop device
+  over a file in a shared folder corrupts that filesystem. A build needs
+  about 24 GB free in Docker's disk while it runs, and about 24 GB in the
+  workdir for the download and the finished files. A successful build
+  leaves nothing in the volume but an empty mount point.
+- **Docker Engine on Linux**: in the workdir itself, with a `mnt/` folder
+  there as its mount point. The workdir needs about **28 GB free** at the
+  peak, download included.
 
-Docker's own storage only holds the build container image
-(`uconsole-kali-builder`, 207 MB). Remove it with
-`docker image rm uconsole-kali-builder`.
+Either way about 24 GB stays in the workdir (download, `.img` and
+`.img.bz2`), and each extra config (with and without `--with-4g`) adds
+another 20.5 GB of results. The script checks for the space before it
+starts the heavy part and stops with a message if there isn't enough. On
+Linux filesystems such as ext4, Docker's volume included, the empty space
+inside the working image isn't stored, so the real peak there is lower.
+
+Docker's own storage holds the build container image
+(`uconsole-kali-builder`, 207 MB) and, with Docker Desktop, the
+`uconsole-kali-build` volume. A build that fails leaves its working image
+in the volume until the next build replaces it. Remove them with
+`docker image rm uconsole-kali-builder` and
+`docker volume rm uconsole-kali-build`.
 
 ## Publishing a release on GitHub
 
@@ -115,10 +132,12 @@ Run `release.cmd --help` or `release.sh --help` for every option.
    container.
 3. The workdir is mounted at `/work` in the container, the kernel package
    folder at `/kernel-debs` (read-only), and the repo's `kali-build-cm4.sh`
-   at `/src`. Editing the script needs no image rebuild.
+   at `/src`. With Docker Desktop the `uconsole-kali-build` volume is
+   mounted at `/build`, where the working image is built. Editing the
+   script needs no image rebuild.
 4. The chroot steps run arm64 programs from the Kali image. On an arm64
    host (Apple Silicon Mac, arm64 Linux) they run natively. On an x86 host
-   they run under qemu emulation; a full build takes about 25 minutes on
+   they run under qemu emulation; a full build takes about 9 minutes on
    an x86 Windows PC:
    - Docker Desktop (Windows, Intel Mac) has the emulation set up already.
    - Docker Engine on x86 Linux needs it registered once per boot:
@@ -132,7 +151,14 @@ Run `release.cmd --help` or `release.sh --help` for every option.
 
 ## Troubleshooting
 
-- **"Not enough free space"**: point `--workdir` at a drive with more room.
+- **The build waits right after it starts**: Docker Desktop may ask
+  whether it may share the workdir, the kernel package folder and the
+  script with the container; answer yes. It keeps the approved folders in
+  its settings.
+- **"Not enough free space"**: the message names the folder. For the
+  workdir, point `--workdir` at a drive with more room. For Docker's volume
+  (`/build`), free space in Docker's disk, for example by removing unused
+  images and volumes.
 - **"No arm64 (aarch64) binfmt handler"**: run the `tonistiigi/binfmt`
   command above, then the build again.
 - **Run from Git Bash on Windows**: use `build.cmd` or `build.ps1`. Git
