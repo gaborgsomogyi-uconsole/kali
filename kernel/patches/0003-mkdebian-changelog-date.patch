@@ -1,0 +1,24 @@
+mkdebian: date the package changelog from SOURCE_DATE_EPOCH
+
+The changelog that bindeb-pkg puts in the packages carries the time of
+the build, so two builds of the same source differ in
+changelog.Debian.gz and nowhere else. With SOURCE_DATE_EPOCH set, the
+changelog takes its date from it instead.
+
+Only the packaging script changes; the kernel and its modules do not.
+
+---
+
+diff --git a/scripts/package/mkdebian b/scripts/package/mkdebian
+index fc3b7fa709..c077b28905 100755
+--- a/scripts/package/mkdebian
++++ b/scripts/package/mkdebian
+@@ -187,7 +187,7 @@ $sourcename ($packageversion) $distribution; urgency=low
+ 
+   * Custom built Linux kernel.
+ 
+- -- $maintainer  $(date -R)
++ -- $maintainer  $(date -R ${SOURCE_DATE_EPOCH:+-d @$SOURCE_DATE_EPOCH})
+ EOF
+ 
+ # Generate a control file

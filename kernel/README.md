@@ -1,8 +1,14 @@
 # uConsole kernel packages
 
-This folder builds the uConsole CM4 kernel as two standard Debian
-packages, `linux-image-<release>` and `linux-headers-<release>`, from a
-pinned source tree, patches and configuration.
+This folder builds the uConsole CM4 kernel as standard Debian packages
+from a pinned source tree, patches and configuration:
+
+- `linux-image-<release>` and `linux-headers-<release>`, the kernel and
+  its headers;
+- `linux-image-uconsole-rpi-v8` and `linux-headers-uconsole-rpi-v8`, meta
+  packages that depend on them. Every kernel version is a package of its
+  own name, and apt installs a new one as an upgrade only because the meta
+  packages depend on it.
 
 The release name ends in `-rpi-v8`, so on Kali (and Raspberry Pi OS)
 raspi-firmware's kernel hook installs it like any Raspberry Pi kernel: it
@@ -17,16 +23,80 @@ Everything is set in [source.env](source.env).
 
 | Setting | Value | Why |
 |---|---|---|
-| Source | [cuu/ClockworkPi-linux](https://github.com/cuu/ClockworkPi-linux) at `03436f41` (Linux 6.12.62) | The source ClockworkPi's uConsole repository names for its 6.12.62 kernel (`Code/patch/cm4/20260414/README.md`), and the head of that branch |
-| Configuration | [config/cm4.config](config/cm4.config) | The configuration that package ships as `/boot/config-6.12.62-v8+`, unchanged. The package it was taken from matches the SHA-256 in ClockworkPi's apt index (`dc22c215...f774`). |
-| Patch 0001 | [patches/0001-remove-unused-panel-locals.patch](patches/0001-remove-unused-panel-locals.patch) | Removes five unused local variables from the panel driver, which the compiler warns about. No change in behaviour. |
-| Patch 0002 | [patches/0002-builddeb-install-overlay-readme.patch](patches/0002-builddeb-install-overlay-readme.patch) | Adds the overlays' README to the linux-image package. raspi-firmware's hook copies it with the overlays and fails without it. Only the packaging script changes. |
-| Release name | `6.12.62-uconsole-rpi-v8` | raspi-firmware takes the flavour from the part after `-rpi-` |
-| Compiler | Ubuntu 22.04's GCC 11 cross compiler | The configuration was generated with Ubuntu 22.04's GCC 11.3 |
+| Source | [gaborgsomogyi-uconsole/linux](https://github.com/gaborgsomogyi-uconsole/linux), branch `uconsole/rpi-6.12.y` at `00911dc9` (Linux 6.12.123) | Raspberry Pi's kernel with the uConsole drivers on top; see [The source branch](#the-source-branch) |
+| Configuration | [config/cm4.config](config/cm4.config) | ClockworkPi's configuration for its 6.12.62 kernel, carried over to this source and compiler; see [Configuration](#configuration) |
+| Patch 0001 | [patches/0001-builddeb-install-overlay-readme.patch](patches/0001-builddeb-install-overlay-readme.patch) | Adds the overlays' README to the linux-image package. raspi-firmware's hook copies it with the overlays and fails without it. Only the packaging script changes. |
+| Patch 0002 | [patches/0002-kbuild-compare-gcc-major-version.patch](patches/0002-kbuild-compare-gcc-major-version.patch) | Before an external module build, compares only the GCC major version with the kernel's. DKMS on the uConsole compiles with Kali's gcc, whose version text differs from the cross compiler's in the program name and in the package revision even for the same release. The kernel and its modules do not change. |
+| Patch 0003 | [patches/0003-mkdebian-changelog-date.patch](patches/0003-mkdebian-changelog-date.patch) | Dates the packages' changelog from the source commit instead of the build time, so the same inputs give the same packages. Only the packaging script changes. |
+| Patch 0004 | [patches/0004-mkdebian-breaks.patch](patches/0004-mkdebian-breaks.patch) | Gives the linux-image and linux-headers packages a `Breaks` field from the build. Only the packaging script changes. |
+| Breaks | `brcmfmac-nexmon-dkms (<< 6.12.5)` | Kali's nexmon Wi-Fi driver before 6.12.5 does not build for Linux 6.12.101 and later. DKMS builds it when the kernel is configured, and a failed build leaves the kernel installed but not configured. With the `Breaks` field, apt upgrades the driver first. |
+| Release name | `6.12.123-uconsole-rpi-v8` | raspi-firmware takes the flavour from the part after `-rpi-` |
+| Compiler | Kali rolling's GCC cross compiler for arm64 (GCC 16) | DKMS on the uConsole builds modules with Kali's gcc, so both use the same GCC major version |
+| Maintainer | `Gabor Somogyi <18561820+gaborgsomogyi@users.noreply.github.com>` | Every package names a maintainer, which apt only shows. The GitHub no-reply address keeps a personal mailbox out of the packages, and with the value set here the packages do not depend on who builds them. |
 
-The kernel and its modules come from the same source and configuration
-as ClockworkPi's `uconsole-kernel-cm4-rpi` 6.12.62 package; what differs
-is the packaging and the release name.
+### The source branch
+
+`uconsole/rpi-6.12.y` is Raspberry Pi's
+[rpi-6.12.y](https://github.com/raspberrypi/linux/tree/rpi-6.12.y) at
+`d606a0f4` (Linux 6.12.123) with the uConsole series on top. The series
+comes from Rex's [ak-rex/rpi-linux](https://github.com/ak-rex/rpi-linux)
+`rpi-6.12.y`, the tree ClockworkPi's own kernel is taken from; each of
+those commits names its original.
+
+| Commit | What it does |
+|---|---|
+| ClockworkPi Drivers | The uConsole and DevTerm panel drivers, the OCP8178 backlight driver, the AXP20x battery and charger changes, the device tree overlays and their defconfig entries |
+| fix overlays | Corrections to the uConsole, uConsole CM5 and DevTerm overlays |
+| power: supply: axp20x_battery: fix voltage_now cache assignment | The battery reports its voltage, so the power draw and the time left can be computed |
+| backlight: ocp8178: only re-enter 1-wire mode on cold start | Brightness changes no longer blank the screen for a moment |
+| Added support for RPi CM4S for the uConsole | The `clockworkpi-uconsole-cm4` and `clockworkpi-uconsole-cm4s` overlays |
+| Fixed: CM4S overlay for the uConsole | A correction to the CM4S overlay |
+| drm/panel: cwu50: remove unused local variables | Removes five unused local variables the compiler warns about; no change in behaviour |
+
+Rex's branch has commits the series leaves out:
+
+- "mfd: axp20x: preserve CHGLED bit on power-off": Linux 6.12.y has the
+  same fix, for every AXP variant ("mfd: axp20x: Preserve other control
+  bits when powering off").
+- "Added: v4l2loopback driver": a virtual video device, not uConsole
+  hardware.
+- "update clockworkpi drivers" and "removed duplicate entries": the
+  second undoes the first.
+
+### Configuration
+
+[config/cm4.config](config/cm4.config) started as the configuration of
+ClockworkPi's `uconsole-kernel-cm4-rpi` 6.12.62 package (its
+`/boot/config-6.12.62-v8+`; the package matched the SHA-256 in
+ClockworkPi's apt index, `dc22c215...f774`). `make olddefconfig` carried
+it over to Linux 6.12.123 and GCC 16. Apart from `LOCALVERSION`, which the
+build sets, and what the compiler reports about itself, that changed:
+
+- Three new arm64 errata workarounds are on, as their defaults have it:
+  `ARM64_ERRATUM_2738461` and `ARM64_ERRATUM_3821522` (activity monitor
+  counters on Cortex-A715, A720, A725, Neoverse N3 and C1-Pro) and
+  `ARM64_ERRATUM_4118414` (TLB invalidation on Cortex-A76, A78, X1 and
+  later cores, CVE-2025-10263). Each is applied only on an affected core,
+  and the CM4's Cortex-A72 is none of them. The first two bring the
+  shared `ARM64_WORKAROUND_BROKEN_AMU_*` code with them.
+- `RELR` is on: the kernel stores its relocations in the packed RELR
+  format, which the newer linker supports.
+- New drivers and debug options are off: `MAXLINEAR_86110_PHY`,
+  `TOUCHSCREEN_ILITEK_V3`, `DRM_PANEL_ILITEK_IL79600A`,
+  `SND_BCM2708_SOC_HIFIBERRY_STUDIO_DAC8X`, `SND_SOC_NAU8325`,
+  `DEBUG_NET_SMALL_RTNL`, and `FTRACE_SORT_STARTUP_TEST`, a self-test of
+  the ftrace function table that arm64 sorts at build time in this source.
+- Options GCC 16 makes available stay as they were: stack variables are
+  not initialised (`INIT_STACK_NONE`, where GCC 16 would default to
+  `INIT_STACK_ALL_ZERO`), and `SHADOW_CALL_STACK` and `KCOV` are off.
+- The rest are symbols without a prompt, which the source sets by itself:
+  two were renamed (`GENERIC_PTDUMP` to `ARCH_HAS_PTDUMP`,
+  `HAVE_FUNCTION_GRAPH_RETVAL` to `HAVE_FUNCTION_GRAPH_FREGS`), and
+  `HAVE_BUILDTIME_MCOUNT_SORT`, `BUILDTIME_MCOUNT_SORT`,
+  `GENERIC_IRQ_KEXEC_CLEAR_VM_FORWARD` and `HAVE_ARCH_GET_SECUREBOOT` are
+  on. Two options that were off no longer
+  exist: Linux 6.12.y removed the `SATA_INIC162X` driver, which corrupts
+  data, and the `WARN_ALL_UNSEEDED_RANDOM` debug option.
 
 ## Building
 
@@ -46,6 +116,8 @@ The packages go to `kernel/out/` (or the folder given with `--out`):
 |---|---|
 | `linux-image-<release>_<version>_arm64.deb` | Kernel, modules, device trees and overlays |
 | `linux-headers-<release>_<version>_arm64.deb` | Headers and build tools for external modules (DKMS) |
+| `linux-image-uconsole-rpi-v8_<version>_arm64.deb` | Meta package that depends on this kernel |
+| `linux-headers-uconsole-rpi-v8_<version>_arm64.deb` | Meta package that depends on these headers |
 | `linux-libc-dev_<version>_arm64.deb` | Userspace headers; not installed on the uConsole |
 | `BUILDINFO` | Source, patches and configuration with checksums, compiler, and the packages' checksums |
 | `SHA256SUMS` | Checksums of the packages |
@@ -78,13 +150,22 @@ The build stops with an error when one of these fails:
 - The linux-image package holds the kernel, its configuration, the CM4
   device tree, the overlays with their README (including
   `clockworkpi-uconsole`, `vc4-kms-v3d-pi4`, `audremap` and `dwc2`), and
-  the uConsole panel, backlight and battery modules; and the kernel image
-  reports the expected release.
+  the uConsole panel, backlight and battery modules; the kernel image
+  reports the expected release; and the package changelog ends with the
+  maintainer and the source commit's date.
 - The linux-headers package holds a complete build tree
   (`Makefile`, `Module.symvers`, `include/config/auto.conf`, generated
   headers), the
   `/lib/modules/<release>/build` link to it, and arm64 builds of the helper
   programs DKMS runs on the uConsole.
+- The linux-image and linux-headers packages carry `KERNEL_BREAKS` as
+  their `Breaks` field, and the meta packages have none.
+- Each meta package depends on exactly the kernel or headers package of
+  the build.
+- Every package names `KERNEL_MAINTAINER` as its maintainer.
+- An external module build accepts Kali's native gcc and a GCC 16 of
+  another revision without a word about the compiler, and warns that the
+  compiler differs for a GCC 15.
 
 ## Changing the kernel
 
@@ -93,44 +174,27 @@ patch list and the configuration file. To rebuild the same kernel
 version, raise `KERNEL_PKG_REVISION` so the new packages upgrade the old
 ones.
 
-## Open work
+To move to a newer Raspberry Pi kernel, put the series on the new head of
+`rpi-6.12.y` with `git cherry-pick`, and compare the uConsole files (the
+`clockworkpi-*` overlays, `drivers/gpu/drm/panel`,
+`drivers/video/backlight`, `drivers/power/supply/axp20x_*` and
+`drivers/mfd/axp20x.c`) with Rex's branch: they differ only where the new
+base changed them. Then run `make olddefconfig` on `config/cm4.config`
+and review what changes before pinning it.
 
-### The kernel and its modules are built with different compilers
+A newer kernel can change interfaces that DKMS modules use. The image
+build installs the kernel into Kali's release image, whose DKMS modules
+are as old as that release, and stops when one of them does not build.
+Find the first version of that module in Kali's archive that builds for
+the new kernel and name the older ones in `KERNEL_BREAKS`, so apt
+upgrades the module before it installs the kernel, on the uConsole as in
+the image build.
 
-The kernel is built with Ubuntu 22.04's GCC 11, while DKMS on the
-uConsole builds external modules, such as Kali's nexmon Wi-Fi driver,
-with Kali's default `gcc` (GCC 16). The kernel's Makefile compares the
-two compilers' full version strings, so every DKMS module build prints:
-
-```
-warning: the compiler differs from the one used to build the kernel
-```
-
-Mixing compilers is a real problem when the kernel uses GCC plugins or
-structure layout randomization. This configuration uses neither, and
-apart from this warning the nexmon module builds cleanly.
-
-The next kernel version changes the build in two ways:
-
-- The kernel is built in a Kali rolling container with Kali's arm64 cross
-  compiler (`gcc-aarch64-linux-gnu`), so the kernel and DKMS use the same
-  GCC major version.
-- A patch makes the Makefile's check compare only the GCC major version.
-  The full strings can't stay equal: they hold the program name, which
-  has the cross prefix only on the build host, and the Debian package
-  revision, which changes with every gcc update on the uConsole.
-
-Kali pins the compiler instead: the Raspberry Pi kernel in its 2026.3
-image was built with `gcc-12`, its headers package depends on `gcc-12`
-and makes DKMS build with it, and a Debian patch turns the check off
-(`DEBIAN_KERNEL_NO_CC_VERSION_CHECK`). Whether our headers package
-should pin the compiler the same way is decided with the change.
-
-### Package changelog date
-
-The kernel's packaging script (`scripts/package/mkdebian`) writes the
-build time into the packages' `changelog.Debian.gz`, so two builds of the
-same source differ in that file and nowhere else. A one-line patch that
-takes the date from `SOURCE_DATE_EPOCH`, which `build-kernel.sh` sets to
-the source commit's date, removes the difference. It goes in with the
-next kernel version, which needs a new build anyway.
+The kernel is built with the GCC major version of Kali's gcc. When Kali
+moves to a new major version, DKMS on the uConsole builds modules with it
+and warns that the compiler differs, and the image build stops on that
+warning: rebuild the kernel with the new compiler. The headers package
+doesn't pin a compiler, as Kali's own kernel pins `gcc-12`: Kali rolling
+drops old GCC versions (it no longer has `gcc-12`), and once one is gone,
+a headers package that depends on it can only be installed where that
+compiler already is.

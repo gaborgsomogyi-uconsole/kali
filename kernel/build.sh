@@ -71,9 +71,6 @@ if command -v git >/dev/null 2>&1 && git -C "$HERE" rev-parse HEAD >/dev/null 2>
 		BUILD_COMMIT="$BUILD_COMMIT-dirty"
 	fi
 fi
-# The packages' Maintainer field: this checkout's git identity.
-DEBFULLNAME="$(git -C "$HERE" config user.name 2>/dev/null || true)"
-DEBEMAIL="$(git -C "$HERE" config user.email 2>/dev/null || true)"
 
 TTY_ARGS=()
 if [ -t 0 ] && [ -t 1 ]; then
@@ -89,8 +86,6 @@ docker run --rm --init \
 	${TTY_ARGS[@]+"${TTY_ARGS[@]}"} \
 	${OWNER_ARGS[@]+"${OWNER_ARGS[@]}"} \
 	-e "BUILD_COMMIT=$BUILD_COMMIT" \
-	-e "DEBFULLNAME=$DEBFULLNAME" \
-	-e "DEBEMAIL=$DEBEMAIL" \
 	-e "JOBS=${JOBS:-}" \
 	-v "$VOLUME:/build" \
 	-v "$HERE:/src:ro" \

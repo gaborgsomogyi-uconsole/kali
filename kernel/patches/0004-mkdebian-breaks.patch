@@ -1,0 +1,55 @@
+mkdebian: add a Breaks field from KDEB_BREAKS
+
+A kernel can stop working with older versions of other packages, for
+example a DKMS module whose source no longer builds for it. DKMS builds
+its modules when the kernel or the headers package is configured, and a
+module that fails to build makes that step fail, which leaves the kernel
+installed but not configured.
+
+With KDEB_BREAKS set, the linux-image and linux-headers packages carry
+its value as their Breaks field. apt then upgrades a package named there
+before it unpacks the kernel or the headers, and where no fixed version
+is available it can install the kernel only by removing that package.
+
+Only the packaging script changes; the kernel and its modules do not.
+
+---
+
+diff --git a/scripts/package/mkdebian b/scripts/package/mkdebian
+index c077b28905..06efe6a3a4 100755
+--- a/scripts/package/mkdebian
++++ b/scripts/package/mkdebian
+@@ -190,6 +190,15 @@ $sourcename ($packageversion) $distribution; urgency=low
+  -- $maintainer  $(date -R ${SOURCE_DATE_EPOCH:+-d @$SOURCE_DATE_EPOCH})
+ EOF
+ 
++# KDEB_BREAKS, when set, becomes the Breaks field of the kernel and headers
++# packages: packages whose older versions do not work with this kernel,
++# such as DKMS modules that no longer build for it.
++breaks=
++if [ -n "${KDEB_BREAKS:-}" ]; then
++	breaks="Breaks: ${KDEB_BREAKS}
++"
++fi
++
+ # Generate a control file
+ cat <<EOF > debian/control
+ Source: $sourcename
+@@ -207,7 +216,7 @@ Homepage: https://www.kernel.org/
+ 
+ Package: $packagename-$version
+ Architecture: $debarch
+-Description: Linux kernel, version $version
++${breaks}Description: Linux kernel, version $version
+  This package contains the Linux kernel, modules and corresponding other
+  files, version: $version.
+ EOF
+@@ -231,7 +240,7 @@ cat <<EOF >> debian/control
+ Package: linux-headers-$version
+ Architecture: $debarch
+ Build-Profiles: <!pkg.${sourcename}.nokernelheaders>
+-Description: Linux kernel headers for $version on $debarch
++${breaks}Description: Linux kernel headers for $version on $debarch
+  This package provides kernel header files for $version on $debarch
+  .
+  This is useful for people who need to build external modules

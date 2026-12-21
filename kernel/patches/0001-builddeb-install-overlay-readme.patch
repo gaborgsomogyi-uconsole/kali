@@ -10,8 +10,9 @@ rsync fails and the hook stops before it copies the kernel to
 Only the packaging script changes; the kernel and its modules do not.
 
 ---
+
 diff --git a/scripts/package/builddeb b/scripts/package/builddeb
-index fb686fd..5a8b775 100755
+index 1d7d4838ee..13fd032a49 100755
 --- a/scripts/package/builddeb
 +++ b/scripts/package/builddeb
 @@ -31,6 +31,14 @@ install_linux_image () {

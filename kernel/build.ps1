@@ -63,16 +63,11 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 # The container has no git checkout, so the commit for the build info is
 # read here. "-dirty" marks changed or untracked files under kernel/.
 $buildCommit = ''
-$debFullName = ''
-$debEmail = ''
 if (Get-Command git -ErrorAction SilentlyContinue) {
 	$buildCommit = (& git -C $here rev-parse HEAD 2>$null | Out-String).Trim()
 	if ($buildCommit -and (& git -C $here status --porcelain -- . | Out-String).Trim()) {
 		$buildCommit = "$buildCommit-dirty"
 	}
-	# The packages' Maintainer field: this checkout's git identity.
-	$debFullName = (& git -C $here config user.name 2>$null | Out-String).Trim()
-	$debEmail = (& git -C $here config user.email 2>$null | Out-String).Trim()
 }
 
 $runArgs = @('run', '--rm', '--init')
@@ -81,8 +76,6 @@ if (-not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected) {
 }
 $runArgs += @(
 	'-e', "BUILD_COMMIT=$buildCommit",
-	'-e', "DEBFULLNAME=$debFullName",
-	'-e', "DEBEMAIL=$debEmail",
 	'-e', "JOBS=$env:JOBS",
 	'-v', "${volume}:/build",
 	'-v', "${here}:/src:ro",

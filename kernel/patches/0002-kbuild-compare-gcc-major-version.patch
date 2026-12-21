@@ -1,0 +1,43 @@
+kbuild: compare only the GCC major version for external modules
+
+Before it builds an external module, the Makefile warns when the
+compiler's version text differs from the one the kernel was built with.
+That text holds the program name, which has a cross prefix where the
+kernel is cross-compiled, and the distribution's package revision, which
+changes with every compiler update. DKMS on the uConsole therefore warns
+for every module, although it compiles with the same GCC release.
+
+For a kernel built with GCC the check compares the GCC major version, as
+scripts/cc-version.sh reports it for the compiler in use; Kconfig takes
+CONFIG_GCC_VERSION from the same script. Other compilers keep the full
+text comparison.
+
+---
+
+diff --git a/Makefile b/Makefile
+index 3b2ed15581..e3568285ed 100644
+--- a/Makefile
++++ b/Makefile
+@@ -1852,8 +1852,21 @@ clean: private rm-files := $(KBUILD_EXTMOD)/Module.symvers $(KBUILD_EXTMOD)/modu
+ PHONY += prepare
+ # now expand this into a simple variable to reduce the cost of shell evaluations
+ prepare: CC_VERSION_TEXT := $(CC_VERSION_TEXT)
++# A kernel built with GCC is compared by GCC major version, as
++# scripts/cc-version.sh reports it, which is where CONFIG_GCC_VERSION
++# comes from. The version text also holds the program name, which has a
++# cross prefix where the kernel was built, and the distribution's package
++# revision, which changes with every compiler update.
+ prepare:
+-	@if [ "$(CC_VERSION_TEXT)" != "$(CONFIG_CC_VERSION_TEXT)" ]; then \
++	@if [ -n "$(CONFIG_CC_IS_GCC)" ]; then \
++		set -- $$($(CONFIG_SHELL) $(srctree)/scripts/cc-version.sh $(CC) 2>/dev/null); \
++		built=$$(($(CONFIG_GCC_VERSION) / 10000)); \
++		using=$$(if [ "$$1" = GCC ]; then echo $$(($$2 / 10000)); fi); \
++	else \
++		built="$(CONFIG_CC_VERSION_TEXT)"; \
++		using="$(CC_VERSION_TEXT)"; \
++	fi; \
++	if [ "$$using" != "$$built" ]; then \
+ 		echo >&2 "warning: the compiler differs from the one used to build the kernel"; \
+ 		echo >&2 "  The kernel was built by: $(CONFIG_CC_VERSION_TEXT)"; \
+ 		echo >&2 "  You are using:           $(CC_VERSION_TEXT)"; \
