@@ -1,0 +1,31 @@
+builddeb: install the Raspberry Pi overlay README into linux-image
+
+raspi-firmware's kernel hook (/etc/kernel/postinst.d/z50-raspi-firmware)
+copies /usr/lib/linux-image-<release>/overlays/*.dtb* and README into
+/boot/firmware/overlays with a single rsync. dtbs_install installs the
+overlays but not their README, so for a package built with bindeb-pkg the
+rsync fails and the hook stops before it copies the kernel to
+/boot/firmware/kernel8.img.
+
+Only the packaging script changes; the kernel and its modules do not.
+
+---
+diff --git a/scripts/package/builddeb b/scripts/package/builddeb
+index fb686fd..5a8b775 100755
+--- a/scripts/package/builddeb
++++ b/scripts/package/builddeb
+@@ -31,6 +31,14 @@ install_linux_image () {
+ 	# Only some architectures with OF support have this target
+ 	if is_enabled CONFIG_OF_EARLY_FLATTREE && [ -d "${srctree}/arch/${SRCARCH}/boot/dts" ]; then
+ 		${MAKE} -f ${srctree}/Makefile INSTALL_DTBS_PATH="${pdir}/usr/lib/linux-image-${KERNELRELEASE}" dtbs_install
++		# raspi-firmware's kernel hook copies the overlays to
++		# /boot/firmware/overlays together with their README, and fails
++		# when the README is missing.
++		overlay_readme="${srctree}/arch/${SRCARCH}/boot/dts/overlays/README"
++		overlay_dir="${pdir}/usr/lib/linux-image-${KERNELRELEASE}/overlays"
++		if [ -f "${overlay_readme}" ] && [ -d "${overlay_dir}" ]; then
++			install -m 0644 "${overlay_readme}" "${overlay_dir}/README"
++		fi
+ 	fi
+ 
+ 	${MAKE} -f ${srctree}/Makefile INSTALL_MOD_PATH="${pdir}" INSTALL_MOD_STRIP=1 modules_install
