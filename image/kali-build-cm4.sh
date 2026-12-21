@@ -39,8 +39,9 @@ Usage: $0 build --kernel-debs|-k DIR [--with-4g|-4] [--force|-f] [--workdir|-w D
                     command.
   --kernel-debs, -k DIR
                     Folder with the uConsole kernel packages to install:
-                    one linux-image-*-rpi-v8 and its linux-headers package,
-                    as ../kernel builds them (required).
+                    one linux-image-<release> of the rpi-v8 flavour, its
+                    linux-headers package and the two meta packages, as
+                    ../kernel builds them (required).
   --with-4g, -4     Install pppoe + uconsole-4g-util-cm4 and blacklist
                     qmi_wwan/cdc_wdm for the uConsole 4G extension.
   --force, -f       Re-download the Kali image even if a (possibly
@@ -141,9 +142,10 @@ if [ ${#MISSING[@]} -gt 0 ]; then
 fi
 
 # The kernel packages are checked before the long download: exactly one
-# linux-image package of the rpi-v8 flavour, and the linux-headers package
-# of the same release and version (DKMS needs it to build modules such as
-# Kali's nexmon Wi-Fi driver).
+# linux-image package of the rpi-v8 flavour, the linux-headers package of
+# the same release and version (DKMS needs it to build modules such as
+# Kali's nexmon Wi-Fi driver), and the two meta packages of that version,
+# through which apt upgrades to later kernel versions.
 if [ -z "$KERNEL_DEBS" ]; then
 	echo "--kernel-debs is required: the folder with the uConsole kernel packages (see ../kernel)." >&2
 	exit 1
@@ -153,26 +155,37 @@ if [ ! -d "$KERNEL_DEBS" ]; then
 	exit 1
 fi
 KERNEL_IMAGE_DEB=""
-for f in "$KERNEL_DEBS"/linux-image-*-rpi-v8_*_arm64.deb; do
+# A kernel release starts with its version number; the meta packages'
+# names (linux-image-uconsole-rpi-v8) do not.
+for f in "$KERNEL_DEBS"/linux-image-[0-9]*-rpi-v8_*_arm64.deb; do
 	[ -f "$f" ] || continue
 	if [ -n "$KERNEL_IMAGE_DEB" ]; then
-		echo "More than one linux-image-*-rpi-v8 package in $KERNEL_DEBS; keep only the one to install." >&2
+		echo "More than one linux-image-<release>-rpi-v8 package in $KERNEL_DEBS; keep only the one to install." >&2
 		exit 1
 	fi
 	KERNEL_IMAGE_DEB="$f"
 done
 if [ -z "$KERNEL_IMAGE_DEB" ]; then
-	echo "No linux-image-*-rpi-v8_*_arm64.deb in $KERNEL_DEBS. Build the kernel first (../kernel)." >&2
+	echo "No linux-image-<release>-rpi-v8 package in $KERNEL_DEBS. Build the kernel first (../kernel)." >&2
 	exit 1
 fi
 KERNEL_IMAGE_PKG="$(dpkg-deb -f "$KERNEL_IMAGE_DEB" Package)"
 KERNEL_PKG_VERSION="$(dpkg-deb -f "$KERNEL_IMAGE_DEB" Version)"
 KREL="${KERNEL_IMAGE_PKG#linux-image-}"
 KERNEL_HEADERS_DEB="$KERNEL_DEBS/linux-headers-${KREL}_${KERNEL_PKG_VERSION}_arm64.deb"
-if [ ! -f "$KERNEL_HEADERS_DEB" ]; then
-	echo "$(basename "$KERNEL_IMAGE_DEB") has no matching $(basename "$KERNEL_HEADERS_DEB") in $KERNEL_DEBS." >&2
-	exit 1
-fi
+# The meta packages are named after the release without its version:
+# uconsole-rpi-v8.
+KERNEL_FLAVOUR="${KREL#*-}"
+KERNEL_META_DEBS=(
+	"$KERNEL_DEBS/linux-image-${KERNEL_FLAVOUR}_${KERNEL_PKG_VERSION}_arm64.deb"
+	"$KERNEL_DEBS/linux-headers-${KERNEL_FLAVOUR}_${KERNEL_PKG_VERSION}_arm64.deb"
+)
+for f in "$KERNEL_HEADERS_DEB" "${KERNEL_META_DEBS[@]}"; do
+	if [ ! -f "$f" ]; then
+		echo "$(basename "$KERNEL_IMAGE_DEB") has no matching $(basename "$f") in $KERNEL_DEBS." >&2
+		exit 1
+	fi
+done
 echo "Kernel to install: $KREL, package version $KERNEL_PKG_VERSION"
 
 # The commit this build comes from, recorded in the image's .info file so a
@@ -526,7 +539,7 @@ chroot "$MNT" apt-get update
 
 echo "== Installing the uConsole kernel $KREL =="
 mkdir -p "$MNT/tmp/uconsole-kernel"
-cp "$KERNEL_IMAGE_DEB" "$KERNEL_HEADERS_DEB" "$MNT/tmp/uconsole-kernel/"
+cp "$KERNEL_IMAGE_DEB" "$KERNEL_HEADERS_DEB" "${KERNEL_META_DEBS[@]}" "$MNT/tmp/uconsole-kernel/"
 # DKMS runs one compiler job per CPU. On a non-arm64 host every job in the
 # chroot runs under emulation, and Kali's nexmon Wi-Fi module then needs up
 # to about 380 MiB per job, so many CPUs with little memory (a Docker
@@ -541,13 +554,28 @@ DKMS_JOBS_CONF="$MNT/etc/dkms/framework.conf.d/zz-image-build-jobs.conf"
 mkdir -p "$(dirname "$DKMS_JOBS_CONF")"
 echo "parallel_jobs=$DKMS_JOBS" >"$DKMS_JOBS_CONF"
 echo "DKMS compiler jobs during the build: $DKMS_JOBS"
+KERNEL_INSTALL=(
+	"/tmp/uconsole-kernel/$(basename "$KERNEL_IMAGE_DEB")"
+	"/tmp/uconsole-kernel/$(basename "$KERNEL_HEADERS_DEB")"
+	"/tmp/uconsole-kernel/$(basename "${KERNEL_META_DEBS[0]}")"
+	"/tmp/uconsole-kernel/$(basename "${KERNEL_META_DEBS[1]}")"
+)
+# The kernel packages name older versions of packages that do not work
+# with them in their Breaks field, such as a DKMS module that no longer
+# builds for the kernel; apt upgrades those from Kali's archive along with
+# the kernel. Where the archive has no fixed version, apt would remove the
+# package instead, so installing the kernel must not remove any package.
+REMOVED_PKGS="$(chroot "$MNT" apt-get -s install "${KERNEL_INSTALL[@]}" | awk '/^(Purg|Remv) / {print $2}')"
+if [ -n "$REMOVED_PKGS" ]; then
+	echo "Installing the uConsole kernel would remove these packages:" >&2
+	echo "$REMOVED_PKGS" >&2
+	exit 1
+fi
 # The kernel's postinst runs the hooks in /etc/kernel/postinst.d: DKMS
 # builds its modules for the new kernel, initramfs-tools writes its
 # initramfs, and raspi-firmware copies kernel, initramfs, device trees and
 # overlays into /boot/firmware.
-chroot "$MNT" apt-get install -y \
-	"/tmp/uconsole-kernel/$(basename "$KERNEL_IMAGE_DEB")" \
-	"/tmp/uconsole-kernel/$(basename "$KERNEL_HEADERS_DEB")"
+chroot "$MNT" apt-get install -y "${KERNEL_INSTALL[@]}"
 rm -rf "$MNT/tmp/uconsole-kernel"
 # Builds any DKMS module the kernel's own hook could not yet build because
 # the headers were configured after the kernel.
@@ -694,16 +722,18 @@ Pin-Priority: -1
 EOL
 
 echo "== Checking the installed kernel =="
-# Installed kernels: only the uConsole one, in /boot and in dpkg.
+# Installed kernels: only the uConsole one, in /boot and in dpkg, where
+# its meta package is the only other linux-image package.
 BOOT_KERNELS="$({ cd "$MNT/boot" && ls vmlinuz-* 2>/dev/null || true; } | tr '\n' ' ')"
 if [ "$BOOT_KERNELS" != "vmlinuz-$KREL " ]; then
 	echo "/boot should hold only vmlinuz-$KREL, but holds: $BOOT_KERNELS" >&2
 	exit 1
 fi
 INSTALLED_KERNEL_PKGS="$({ chroot "$MNT" dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' \
-	'linux-image-*' 2>/dev/null || true; } | awk '$1 ~ /^.i/ {print $2}' | tr '\n' ' ')"
-if [ "$INSTALLED_KERNEL_PKGS" != "linux-image-$KREL " ]; then
-	echo "Only linux-image-$KREL should be installed, installed: $INSTALLED_KERNEL_PKGS" >&2
+	'linux-image-*' 2>/dev/null || true; } | awk '$1 ~ /^.i/ {print $2}' | sort | tr '\n' ' ')"
+EXPECTED_KERNEL_PKGS="$(printf '%s\n' "linux-image-$KREL" "linux-image-$KERNEL_FLAVOUR" | sort | tr '\n' ' ')"
+if [ "$INSTALLED_KERNEL_PKGS" != "$EXPECTED_KERNEL_PKGS" ]; then
+	echo "The installed linux-image packages should be $EXPECTED_KERNEL_PKGS but are: $INSTALLED_KERNEL_PKGS" >&2
 	exit 1
 fi
 
@@ -751,7 +781,9 @@ check_boot_firmware
 
 # Every DKMS module, such as Kali's nexmon Wi-Fi driver, is built and
 # installed for the uConsole kernel. Their build logs go into this build's
-# log for review.
+# log for review. The kernel is built with the GCC major version of Kali's
+# gcc, which DKMS compiles with, so no module build may find that the
+# compiler differs from the kernel's.
 DKMS_STATUS="$(chroot "$MNT" dkms status)"
 echo "$DKMS_STATUS"
 for module in $(sed -n -E 's#^([^/,:]+/[^,:]+)[,:].*#\1#p' <<<"$DKMS_STATUS" | sort -u); do
@@ -763,6 +795,10 @@ for module in $(sed -n -E 's#^([^/,:]+/[^,:]+)[,:].*#\1#p' <<<"$DKMS_STATUS" | s
 		[ -f "$make_log" ] || continue
 		echo "---- DKMS build log of $module for $KREL ----"
 		cat "$make_log"
+		if grep -q 'the compiler differs' "$make_log"; then
+			echo "DKMS built $module for $KREL with a compiler of another GCC major version than the kernel's" >&2
+			exit 1
+		fi
 	done
 done
 
@@ -781,7 +817,8 @@ echo "== Writing build info: $(basename "$BUILD_INFO_PATH") =="
 	echo "4G extension support: $([ "$WITH_4G" = 1 ] && echo yes || echo no)"
 	echo "Kernel: $KREL, package version $KERNEL_PKG_VERSION"
 	echo "Kernel packages:"
-	(cd "$KERNEL_DEBS" && sha256sum -- "$(basename "$KERNEL_IMAGE_DEB")" "$(basename "$KERNEL_HEADERS_DEB")") | sed 's/^/  /'
+	(cd "$KERNEL_DEBS" && sha256sum -- "$(basename "$KERNEL_IMAGE_DEB")" "$(basename "$KERNEL_HEADERS_DEB")" \
+		"$(basename "${KERNEL_META_DEBS[0]}")" "$(basename "${KERNEL_META_DEBS[1]}")") | sed 's/^/  /'
 	if [ -f "$KERNEL_DEBS/BUILDINFO" ]; then
 		echo "Kernel build info:"
 		sed 's/^/  /' "$KERNEL_DEBS/BUILDINFO"

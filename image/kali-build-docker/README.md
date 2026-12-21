@@ -4,7 +4,11 @@
 Raspberry Pi arm64 image into a uConsole CM4 image. It replaces Kali's
 kernels with the uConsole kernel packages built in [`../../kernel`](../../kernel),
 adds the hardware overlays, sets the screen rotation and, with
-`--with-4g`, adds support for the 4G extension. It then checks that
+`--with-4g`, adds support for the 4G extension. When the kernel packages
+name an older version of an installed package as incompatible (their
+`Breaks` field, for example for Kali's nexmon Wi-Fi driver), that package
+is upgraded from Kali's archive along with the kernel; the build stops if
+it would have to be removed instead. It then checks that
 raspi-firmware installed that kernel into `/boot/firmware`, that
 reinstalling raspi-firmware works, that every DKMS module is built for
 the kernel, and that the compressed image decompresses to exactly the
