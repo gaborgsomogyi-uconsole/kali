@@ -11,7 +11,8 @@ kernel hooks and every kernel header directory on the system. On Kali
 that breaks `apt upgrade` the next time raspi-firmware is updated, and
 DKMS can't build modules such as Kali's nexmon Wi-Fi driver.
 
-Here the same kernel is built as standard `linux-image` and
+Here the uConsole kernel, Raspberry Pi's kernel with the community's
+uConsole drivers on top, is built as standard `linux-image` and
 `linux-headers` packages, which raspi-firmware's hooks install like Kali's
 own kernels, and the image is built with those.
 
@@ -45,10 +46,6 @@ Engine on Linux.
   no Kali package provides.
 - 4G extension: the `uconsole-4g-cm4` helper switches the modem on and off
   with `pinctrl` too, so it can't work on Kali as it is.
-- Kernel updates through apt: the packages are installed from local files;
-  an apt repository for them is the next step.
-- Module compiler: the kernel is built with Ubuntu 22.04's GCC 11, but
-  DKMS builds modules on the uConsole with Kali's GCC 16, so every module
-  build warns that the compiler differs. The next kernel version will be
-  built with Kali's compiler; see
-  [kernel/README.md](kernel/README.md#open-work).
+- Kernel updates through apt: the packages are installed from local files.
+  An apt repository for them is the next step; the image already has the
+  meta packages through which apt then brings new kernel versions.
