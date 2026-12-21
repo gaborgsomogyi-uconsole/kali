@@ -132,7 +132,7 @@ fi
 
 MISSING=()
 for cmd in curl sha256sum xz dd truncate df sfdisk losetup mknod mount umount \
-	chroot e2fsck resize2fs tune2fs python3 pbzip2 dpkg-deb cmp; do
+	chroot e2fsck resize2fs tune2fs python3 pbzip2 dpkg-deb cmp md5sum; do
 	command -v "$cmd" >/dev/null 2>&1 || MISSING+=("$cmd")
 done
 if [ ${#MISSING[@]} -gt 0 ]; then
@@ -616,6 +616,54 @@ logind-check-graphical=false
 [Seat:*]
 greeter-setup-script=/etc/lightdm/setup.sh
 EOL
+
+echo "== Moving Kali's SSH root login setting into a drop-in =="
+# On first boot, Kali's runonce script 03-check-ssh-keys sets
+# PermitRootLogin no by editing /etc/ssh/sshd_config. openssh-server
+# manages that file with ucf, so every upgrade that changes the default
+# file stops to ask whether to keep the edited one or replace it. The
+# setting goes into a drop-in instead, which upgrades leave alone, and the
+# script is removed: no package owns it, so no upgrade brings it back.
+SSH_RUNONCE="$MNT/etc/runonce.d/03-check-ssh-keys"
+SSH_RUNONCE_EDIT="sed -re's/^#?PermitRootLogin.*/PermitRootLogin no/g' -i /etc/ssh/sshd_config"
+if [ ! -f "$SSH_RUNONCE" ] ||
+	[ "$(grep -v -E '^[[:space:]]*(#|$)' "$SSH_RUNONCE")" != "$SSH_RUNONCE_EDIT" ]; then
+	echo "Kali's $SSH_RUNONCE should exist and do nothing but run:" >&2
+	echo "  $SSH_RUNONCE_EDIT" >&2
+	exit 1
+fi
+rm "$SSH_RUNONCE"
+cat >"$MNT/etc/ssh/sshd_config.d/90-no-root-login.conf" <<'EOL'
+# No root login over SSH, as Kali sets it. sshd uses the first value it
+# reads for a setting and reads this folder in name order, so a file that
+# sorts before this one overrides it.
+PermitRootLogin no
+EOL
+# sshd_config stays exactly as openssh-server installed it, so upgrades
+# replace it without asking: it matches the version ucf recorded, and no
+# first-boot script edits it.
+SSHD_CONFIG_SUM="$(md5sum <"$MNT/etc/ssh/sshd_config" | cut -d' ' -f1)"
+SSHD_CONFIG_UCF_SUM="$(awk '$2 == "/etc/ssh/sshd_config" {print $1}' "$MNT/var/lib/ucf/hashfile")"
+if [ "$SSHD_CONFIG_SUM" != "$SSHD_CONFIG_UCF_SUM" ]; then
+	echo "/etc/ssh/sshd_config ($SSHD_CONFIG_SUM) is not the version ucf recorded ($SSHD_CONFIG_UCF_SUM)" >&2
+	exit 1
+fi
+for script in "$MNT"/etc/runonce.d/*; do
+	# A line that is not a comment and names sshd_config.
+	if awk '!/^[[:space:]]*(#|$)/ && /sshd_config/ {found = 1} END {exit !found}' "$script"; then
+		echo "The first-boot script ${script#"$MNT"} edits sshd_config" >&2
+		exit 1
+	fi
+done
+# sshd reads the setting from the drop-in. sshd -G prints the settings it
+# would run with, without needing host keys, which the image gets on first
+# boot.
+SSHD_ROOT_LOGIN="$(chroot "$MNT" /usr/sbin/sshd -G | awk 'tolower($1) == "permitrootlogin" {print $2}')" || true
+if [ "$SSHD_ROOT_LOGIN" != no ]; then
+	echo "sshd reads PermitRootLogin ${SSHD_ROOT_LOGIN:-(none)}, expected no" >&2
+	exit 1
+fi
+echo "sshd_config matches ucf's record; sshd reads PermitRootLogin no"
 
 if [ "$WITH_4G" = 1 ]; then
 	echo "== Installing 4G extension support =="
