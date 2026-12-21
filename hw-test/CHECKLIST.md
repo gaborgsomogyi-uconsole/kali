@@ -32,4 +32,4 @@ is no longer loaded or a new kernel warning or error, needs a look.
 | Bluetooth | Pair a device | Pairs and works |
 | Speaker and headphone jack | Play a sound with and without headphones plugged in | Note which output plays in each case; the image does not install ClockworkPi's switching service (`clockworkpi-audio`) |
 | 4G (images with 4G support) | `sudo uconsole-4g-cm4 enable`, then `mmcli -L` | Note the result; the helper switches the modem with `pinctrl`, which neither the image nor Kali's repositories provide |
-| Kernel updates | `sudo apt update && sudo apt full-upgrade` | Finishes without errors, raspi-firmware included |
+| Upgrade | `sudo apt update && sudo apt full-upgrade`, then reboot | Finishes without errors, raspi-firmware included, and asks nothing about `/etc/ssh/sshd_config` (note any other configuration file it asks about). After the reboot `uname -r` still ends in `-uconsole-rpi-v8`, and the screen and keyboard work |
