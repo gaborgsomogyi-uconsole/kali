@@ -7,17 +7,21 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPTS_DIR="$(dirname "$HERE")"
+REPO_DIR="$(dirname "$SCRIPTS_DIR")"
 IMAGE_TAG="uconsole-kali-builder"
 WORKDIR="$SCRIPTS_DIR/kali-build-work"
+KERNEL_DEBS="$REPO_DIR/kernel/out"
 ARGS=()
 
 usage() {
 	cat <<EOF
-Usage: $0 build [--with-4g] [--workdir DIR] [other options]
+Usage: $0 build [--with-4g] [--kernel-debs DIR] [--workdir DIR] [other options]
 
 Runs kali-build-cm4.sh in a privileged Docker container. All files (the
 downloaded Kali image, the working image and the finished image) go to the
 workdir on this machine, default: $WORKDIR
+The uConsole kernel packages are taken from --kernel-debs, a folder on this
+machine, default: $KERNEL_DEBS (where ../../kernel/build.sh puts them)
 
 Options of kali-build-cm4.sh, all passed through:
 
@@ -33,6 +37,14 @@ while [ $# -gt 0 ]; do
 			exit 1
 		fi
 		WORKDIR="$2"
+		shift
+		;;
+	--kernel-debs | -k)
+		if [ $# -lt 2 ]; then
+			echo "$1 needs a directory" >&2
+			exit 1
+		fi
+		KERNEL_DEBS="$2"
 		shift
 		;;
 	--help | -h)
@@ -60,6 +72,11 @@ fi
 
 mkdir -p "$WORKDIR"
 WORKDIR="$(cd "$WORKDIR" && pwd)"
+if [ ! -d "$KERNEL_DEBS" ]; then
+	echo "Kernel package folder not found: $KERNEL_DEBS. Build the kernel first (kernel/build.sh)." >&2
+	exit 1
+fi
+KERNEL_DEBS="$(cd "$KERNEL_DEBS" && pwd)"
 
 echo "== Building the $IMAGE_TAG container image =="
 docker build -t "$IMAGE_TAG" "$HERE"
@@ -91,7 +108,8 @@ docker run --rm --init --privileged \
 	${OWNER_ARGS[@]+"${OWNER_ARGS[@]}"} \
 	-e "BUILD_COMMIT=$BUILD_COMMIT" \
 	-v "$WORKDIR:/work" \
+	-v "$KERNEL_DEBS:/kernel-debs:ro" \
 	-v "$SCRIPTS_DIR/kali-build-cm4.sh:/src/kali-build-cm4.sh:ro" \
-	"$IMAGE_TAG" --workdir /work "${ARGS[@]}"
+	"$IMAGE_TAG" --workdir /work --kernel-debs /kernel-debs "${ARGS[@]}"
 
 echo "Output files are in $WORKDIR"

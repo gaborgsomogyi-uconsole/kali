@@ -1,8 +1,10 @@
 #!/bin/bash
 #
-# Build a Kali Linux image for the uConsole CM4, following ClockworkPi's
-# official process (see wiki/Kali-linux-image-for-uConsole-cm4.md in this
-# repo), updated for the current Kali RPi arm64 image.
+# Build a Kali Linux image for the uConsole CM4 from the official Kali
+# Linux Raspberry Pi arm64 image: replace Kali's Raspberry Pi kernels with
+# the uConsole kernel packages built in ../kernel, add the uConsole
+# hardware overlays to config.txt, then check that raspi-firmware put that
+# kernel, its device trees and overlays into /boot/firmware.
 #
 # Runs directly on a Linux host as root, or on any Docker host through the
 # wrappers in kali-build-docker/ (see kali-build-docker/README.md).
@@ -17,7 +19,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 
 IMG_URL="https://kali.download/arm-images/kali-2026.3/kali-linux-2026.3-raspberry-pi-arm64.img.xz"
 IMG_SHA256="85906ae2758c9cc969553579161ff80bbac1130701b24bc375e6100b73ee4843"
+# The 4G extension's enable/disable script and service, as ClockworkPi
+# publishes it. Pinned by checksum.
+FOURG_DEB_URL="https://raw.githubusercontent.com/clockworkpi/apt/main/bookworm/pool/main/u/uconsole-4g-util-cm4/uconsole-4g-util-cm4_0.2_arm64.deb"
+FOURG_DEB_SHA256="fbcdef403bdd45fb19a7c9801f1a32bbb7827940a031fc4fba4ed6bbd577c385"
 WORKDIR="$SCRIPT_DIR/kali-build-work"
+KERNEL_DEBS=""
 WITH_4G=0
 FORCE=0
 EXTRA_SIZE_GB=8
@@ -25,10 +32,14 @@ COMMAND=""
 
 usage() {
 	cat <<EOF
-Usage: $0 build [--with-4g|-4] [--force|-f] [--workdir|-w DIR] [--image-url|-u URL] [--extra-size|-s GB]
+Usage: $0 build --kernel-debs|-k DIR [--with-4g|-4] [--force|-f] [--workdir|-w DIR] [--image-url|-u URL] [--extra-size|-s GB]
 
   build             Required command. This is currently the only supported
                     command.
+  --kernel-debs, -k DIR
+                    Folder with the uConsole kernel packages to install:
+                    one linux-image-*-rpi-v8 and its linux-headers package,
+                    as ../kernel builds them (required).
   --with-4g, -4     Install pppoe + uconsole-4g-util-cm4 and blacklist
                     qmi_wwan/cdc_wdm for the uConsole 4G extension.
   --force, -f       Re-download the Kali image even if a (possibly
@@ -54,6 +65,10 @@ while [ $# -gt 0 ]; do
 	case "$1" in
 	--with-4g | -4) WITH_4G=1 ;;
 	--force | -f) FORCE=1 ;;
+	--kernel-debs | -k)
+		KERNEL_DEBS="$2"
+		shift
+		;;
 	--workdir | -w)
 		WORKDIR="$2"
 		shift
@@ -105,13 +120,48 @@ fi
 
 MISSING=()
 for cmd in curl sha256sum xz dd truncate df sfdisk losetup mknod mount umount \
-	chroot e2fsck resize2fs tune2fs python3 pbzip2; do
+	chroot e2fsck resize2fs tune2fs python3 pbzip2 dpkg-deb cmp; do
 	command -v "$cmd" >/dev/null 2>&1 || MISSING+=("$cmd")
 done
 if [ ${#MISSING[@]} -gt 0 ]; then
 	echo "Missing required commands: ${MISSING[*]}" >&2
 	exit 1
 fi
+
+# The kernel packages are checked before the long download: exactly one
+# linux-image package of the rpi-v8 flavour, and the linux-headers package
+# of the same release and version (DKMS needs it to build modules such as
+# Kali's nexmon Wi-Fi driver).
+if [ -z "$KERNEL_DEBS" ]; then
+	echo "--kernel-debs is required: the folder with the uConsole kernel packages (see ../kernel)." >&2
+	exit 1
+fi
+if [ ! -d "$KERNEL_DEBS" ]; then
+	echo "Kernel package folder not found: $KERNEL_DEBS" >&2
+	exit 1
+fi
+KERNEL_IMAGE_DEB=""
+for f in "$KERNEL_DEBS"/linux-image-*-rpi-v8_*_arm64.deb; do
+	[ -f "$f" ] || continue
+	if [ -n "$KERNEL_IMAGE_DEB" ]; then
+		echo "More than one linux-image-*-rpi-v8 package in $KERNEL_DEBS; keep only the one to install." >&2
+		exit 1
+	fi
+	KERNEL_IMAGE_DEB="$f"
+done
+if [ -z "$KERNEL_IMAGE_DEB" ]; then
+	echo "No linux-image-*-rpi-v8_*_arm64.deb in $KERNEL_DEBS. Build the kernel first (../kernel)." >&2
+	exit 1
+fi
+KERNEL_IMAGE_PKG="$(dpkg-deb -f "$KERNEL_IMAGE_DEB" Package)"
+KERNEL_PKG_VERSION="$(dpkg-deb -f "$KERNEL_IMAGE_DEB" Version)"
+KREL="${KERNEL_IMAGE_PKG#linux-image-}"
+KERNEL_HEADERS_DEB="$KERNEL_DEBS/linux-headers-${KREL}_${KERNEL_PKG_VERSION}_arm64.deb"
+if [ ! -f "$KERNEL_HEADERS_DEB" ]; then
+	echo "$(basename "$KERNEL_IMAGE_DEB") has no matching $(basename "$KERNEL_HEADERS_DEB") in $KERNEL_DEBS." >&2
+	exit 1
+fi
+echo "Kernel to install: $KREL, package version $KERNEL_PKG_VERSION"
 
 # The commit this build comes from, recorded in the image's .info file so a
 # release can be tied to exact sources. The Docker wrappers pass it in (the
@@ -166,6 +216,8 @@ mkdir -p "$WORKDIR" "$MNT"
 
 BUILD_IMG_PATH=""
 BUILD_INFO_PATH=""
+BUILD_LOG_PATH=""
+LOG_TEE_PID=""
 BOOT_LOOP=""
 ROOT_LOOP=""
 MOUNTED_BOOT=0
@@ -204,11 +256,18 @@ cleanup() {
 	[ "$MOUNTED_ROOT" = 1 ] && umount "$MNT" 2>/dev/null && MOUNTED_ROOT=0
 	[ -n "$BOOT_LOOP" ] && losetup -d "$BOOT_LOOP" 2>/dev/null
 	[ -n "$ROOT_LOOP" ] && losetup -d "$ROOT_LOOP" 2>/dev/null
+	[ "$rc" -ne 0 ] && [ -n "$BUILD_LOG_PATH" ] && echo "Build failed. The full log is $BUILD_LOG_PATH"
+	# The log's tee gets end-of-file and finishes writing before the owner
+	# changes below.
+	if [ -n "$LOG_TEE_PID" ]; then
+		exec 1>&3 2>&4
+		wait "$LOG_TEE_PID" 2>/dev/null
+	fi
 	# OUTPUT_OWNER (uid:gid) hands the workdir files to a non-root user,
 	# e.g. the Docker wrapper's caller, instead of leaving them root-owned.
 	if [ -n "${OUTPUT_OWNER:-}" ]; then
 		local f
-		for f in "$WORKDIR" "$IMG_XZ_PATH" "$BUILD_IMG_PATH" "$BUILD_IMG_PATH.bz2" "$BUILD_INFO_PATH"; do
+		for f in "$WORKDIR" "$IMG_XZ_PATH" "$BUILD_IMG_PATH" "$BUILD_IMG_PATH.bz2" "$BUILD_INFO_PATH" "$BUILD_LOG_PATH" "$WORKDIR/$(basename "$FOURG_DEB_URL")"; do
 			[ -n "$f" ] && [ -e "$f" ] && chown "$OUTPUT_OWNER" "$f"
 		done
 		[ "$MOUNTED_ROOT" = 0 ] && chown "$OUTPUT_OWNER" "$MNT"
@@ -248,6 +307,14 @@ CONFIG_SUFFIX=""
 BUILD_IMG_NAME="kali-linux-${KALI_VERSION}-uconsole-cm4-arm64${CONFIG_SUFFIX}.img"
 BUILD_IMG_PATH="$WORKDIR/$BUILD_IMG_NAME"
 BUILD_INFO_PATH="${BUILD_IMG_PATH%.img}.info"
+BUILD_LOG_PATH="${BUILD_IMG_PATH%.img}.log"
+
+# From here on everything this script prints also goes to the build log,
+# kept next to the image for reviewing warnings after the build.
+exec 3>&1 4>&2
+exec > >(tee "$BUILD_LOG_PATH") 2>&1
+LOG_TEE_PID=$!
+echo "Build log: $BUILD_LOG_PATH"
 
 echo "== Checking free space in $WORKDIR =="
 IMG_BYTES=$(xz --robot --list "$IMG_XZ_PATH" | awk -F'\t' '$1 == "totals" {print $5}')
@@ -297,7 +364,7 @@ print(json.load(sys.stdin)["partitiontable"]["id"])
 # cmdline.txt hardcodes root=PARTUUID=<disk-id>-02, so the disk identifier
 # must survive every partition table change, or the kernel hangs forever
 # at rootwait (no journal, no cloud-init log, not even a display, since it
-# never reaches userspace). Learned this the hard way on real hardware.
+# never reaches userspace).
 DISK_ID="$(disk_id)"
 echo "Disk identifier: $DISK_ID"
 check_disk_id() {
@@ -349,11 +416,9 @@ mount "$ROOT_LOOP" "$MNT"
 MOUNTED_ROOT=1
 # This image's fstab mounts the FAT boot partition at /boot/firmware, not
 # /boot (/boot itself lives on the rootfs, holding vmlinuz-*/initrd.img-*
-# for Debian's kernel package tooling). Mounting at the wrong path left
-# raspi-firmware's kernel postinst hook unable to see /boot/firmware as a
-# real mountpoint, silently breaking kernel8.img sync and leaving Kali's
-# stock kernel actually booting despite uconsole-kernel-cm4-rpi installing
-# cleanly.
+# for Debian's kernel package tooling). raspi-firmware's hooks copy the
+# kernel, initramfs, device trees and overlays into /boot/firmware, so the
+# boot partition has to be mounted exactly there.
 mkdir -p "$MNT/boot/firmware"
 mount "$BOOT_LOOP" "$MNT/boot/firmware"
 MOUNTED_BOOT=1
@@ -388,40 +453,70 @@ fi
 # deleted afterwards, as apt does, instead of staying in the image.
 export DEBIAN_FRONTEND=noninteractive
 
-echo "== Removing Kali's stock rpi-v8 kernel packages =="
-# As of Kali 2026.2 the RPi image ships upstream Raspberry Pi Foundation
-# kernel packages directly (linux-image-rpi-v8 etc.) rather than the old
-# kalipi-kernel meta-package the ClockworkPi wiki was written against.
-# Glob on the "-rpi-v8" (arm64 v8 / Pi3-4-400-class, which covers CM4)
-# packages instead of hardcoding the kernel version, since that changes
-# with every Kali release. The separate rpi-2712 (Pi5/500) packages are
-# left alone as irrelevant to CM4.
-chroot "$MNT" /bin/bash -c "apt-get remove -y 'linux-image-*rpi-v8*' 'linux-headers-*rpi-v8*' 'linux-headers-*common-rpi*'"
+echo "== Removing Kali's Raspberry Pi kernels =="
+# Every Kali kernel goes, the rpi-2712 (Pi 5) flavour too: for each
+# installed flavour, raspi-firmware's hook copies that kernel's device
+# trees and overlays into /boot/firmware, which the flavours share, so a
+# leftover Kali kernel could overwrite the uConsole kernel's ones.
+# dpkg-query fails when a pattern matches no package; the packages it does
+# find are still listed.
+KALI_KERNEL_PKGS="$({ chroot "$MNT" dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' \
+	'linux-image-*' 'linux-headers-*' 'linux-kbuild-*' 2>/dev/null || true; } |
+	awk '$1 ~ /^.i/ {print $2}' | tr '\n' ' ')"
+if [ -n "${KALI_KERNEL_PKGS// /}" ]; then
+	echo "Kernel packages: $KALI_KERNEL_PKGS"
+	# Purging them must not take any other package along, for example a
+	# metapackage that depends on a kernel.
+	# shellcheck disable=SC2086
+	OTHER_PKGS="$(chroot "$MNT" apt-get -s purge $KALI_KERNEL_PKGS |
+		awk '/^(Purg|Remv) / {print $2}' | grep -v -E '^linux-(image|headers|kbuild)-' || true)"
+	if [ -n "$OTHER_PKGS" ]; then
+		echo "Removing Kali's kernels would also remove these packages:" >&2
+		echo "$OTHER_PKGS" >&2
+		exit 1
+	fi
+	# shellcheck disable=SC2086
+	chroot "$MNT" apt-get purge -y $KALI_KERNEL_PKGS
+fi
 
-echo "== Adding ClockworkPi apt repo =="
-# The wiki this script is based on used the "debian" channel of
-# clockworkpi/apt, but that only serves uconsole-kernel-cm4-rpi v0.13
-# (Linux 5.10.17 from ~2021) - wildly incompatible with Kali rolling's
-# current systemd, which needs kernel features that didn't exist yet
-# (caused every unit's mandatory credential-setup step to fail with
-# "Invalid argument" and drop to emergency mode). pi-gen's own
-# clockworkpi.list uses the "bookworm" channel instead, which serves a
-# current 6.12.62-v8+ build - use that one instead. Both channels share
-# the same signing key.
-chroot "$MNT" /bin/bash -c 'wget -q -O- https://raw.githubusercontent.com/clockworkpi/apt/main/bookworm/KEY.gpg | gpg --dearmor > /etc/apt/trusted.gpg.d/clockworkpi.gpg'
-chroot "$MNT" /bin/bash -c 'echo "deb https://raw.githubusercontent.com/clockworkpi/apt/main/bookworm stable main" > /etc/apt/sources.list.d/clockworkpi.list'
-chroot "$MNT" /bin/bash -c 'apt-get update'
+echo "== Updating the package lists =="
+chroot "$MNT" apt-get update
 
-echo "== Installing uConsole CM4 kernel =="
-chroot "$MNT" /bin/bash -c 'apt-get install -y -o APT::Keep-Downloaded-Packages=false uconsole-kernel-cm4-rpi'
+echo "== Installing the uConsole kernel $KREL =="
+mkdir -p "$MNT/tmp/uconsole-kernel"
+cp "$KERNEL_IMAGE_DEB" "$KERNEL_HEADERS_DEB" "$MNT/tmp/uconsole-kernel/"
+# DKMS runs one compiler job per CPU. On a non-arm64 host every job in the
+# chroot runs under emulation, and Kali's nexmon Wi-Fi module then needs up
+# to about 380 MiB per job, so many CPUs with little memory (a Docker
+# Desktop VM) end in the out-of-memory killer stopping the build. While the
+# image is built, DKMS runs one job per 512 MiB of available memory instead.
+# The setting is removed once the modules are built, so on the uConsole
+# DKMS keeps its own default.
+DKMS_JOBS="$(awk '/^MemAvailable:/ {print int($2 / (512 * 1024))}' /proc/meminfo)"
+[ "$DKMS_JOBS" -ge 1 ] || DKMS_JOBS=1
+[ "$DKMS_JOBS" -le "$(nproc)" ] || DKMS_JOBS="$(nproc)"
+DKMS_JOBS_CONF="$MNT/etc/dkms/framework.conf.d/zz-image-build-jobs.conf"
+mkdir -p "$(dirname "$DKMS_JOBS_CONF")"
+echo "parallel_jobs=$DKMS_JOBS" >"$DKMS_JOBS_CONF"
+echo "DKMS compiler jobs during the build: $DKMS_JOBS"
+# The kernel's postinst runs the hooks in /etc/kernel/postinst.d: DKMS
+# builds its modules for the new kernel, initramfs-tools writes its
+# initramfs, and raspi-firmware copies kernel, initramfs, device trees and
+# overlays into /boot/firmware.
+chroot "$MNT" apt-get install -y \
+	"/tmp/uconsole-kernel/$(basename "$KERNEL_IMAGE_DEB")" \
+	"/tmp/uconsole-kernel/$(basename "$KERNEL_HEADERS_DEB")"
+rm -rf "$MNT/tmp/uconsole-kernel"
+# Builds any DKMS module the kernel's own hook could not yet build because
+# the headers were configured after the kernel.
+chroot "$MNT" dkms autoinstall -k "$KREL"
+rm -f "$DKMS_JOBS_CONF"
 
 echo "== Adding uConsole hardware overlays to config.txt =="
-# uconsole-kernel-cm4-rpi (unlike the old wiki-era kalipi-kernel package)
-# doesn't ship its own config.txt, and Kali's stock one only has generic
-# vc4-kms-v3d/dwc2 overlays - nothing for the uConsole's DSI panel,
-# keyboard, PMU/battery, or backlight GPIO. Without this, the kernel/repo
-# fix alone still leaves you with a Kali screen on some fallback output
-# and no uConsole screen or keyboard.
+# The kernel packages don't touch config.txt, and Kali's stock one has
+# only the generic vc4-kms-v3d/dwc2 overlays, nothing for the uConsole's
+# DSI panel, keyboard, PMU/battery or backlight GPIO. Without these lines
+# the uConsole's own screen and keyboard stay dark.
 if ! grep -q '^dtoverlay=clockworkpi-uconsole$' "$MNT/boot/firmware/config.txt"; then
 	python3 - "$MNT/boot/firmware/config.txt" <<'PYEOF'
 import sys
@@ -482,27 +577,104 @@ EOL
 
 if [ "$WITH_4G" = 1 ]; then
 	echo "== Installing 4G extension support =="
-	chroot "$MNT" /bin/bash -c 'apt-get install -y -o APT::Keep-Downloaded-Packages=false pppoe uconsole-4g-util-cm4'
+	FOURG_DEB_NAME="$(basename "$FOURG_DEB_URL")"
+	FOURG_DEB_PATH="$WORKDIR/$FOURG_DEB_NAME"
+	if [ ! -f "$FOURG_DEB_PATH" ]; then
+		curl -L --fail -o "$FOURG_DEB_PATH.part" "$FOURG_DEB_URL"
+		mv "$FOURG_DEB_PATH.part" "$FOURG_DEB_PATH"
+	fi
+	echo "$FOURG_DEB_SHA256  $FOURG_DEB_PATH" | sha256sum -c -
+	cp "$FOURG_DEB_PATH" "$MNT/tmp/$FOURG_DEB_NAME"
+	chroot "$MNT" apt-get install -y -o APT::Keep-Downloaded-Packages=false pppoe "/tmp/$FOURG_DEB_NAME"
+	rm -f "$MNT/tmp/$FOURG_DEB_NAME"
 	cat >"$MNT/etc/modprobe.d/blacklist-qmi.conf" <<'EOL'
 blacklist qmi_wwan
 blacklist cdc_wdm
 EOL
 fi
 
-echo "== Pinning Kali's rpi-v8 kernel packages to prevent reinstall =="
-cat >"$MNT/etc/apt/preferences.d/kali-rpi-v8-kernel" <<'EOL'
-Package: linux-image-*rpi-v8*
-Pin: release *
-Pin-Priority: -1
-
-Package: linux-headers-*rpi-v8*
-Pin: release *
-Pin-Priority: -1
-
-Package: linux-headers-*common-rpi*
-Pin: release *
+echo "== Keeping Kali's kernels from coming back =="
+# Pinned by origin, so only Kali's kernel packages are refused; the
+# uConsole kernel packages have other origins.
+cat >"$MNT/etc/apt/preferences.d/uconsole-kernel" <<'EOL'
+# The uConsole kernel replaces Kali's kernels: never install those again.
+Package: linux-image-* linux-headers-* linux-kbuild-*
+Pin: release o=Kali
 Pin-Priority: -1
 EOL
+
+echo "== Checking the installed kernel =="
+# Installed kernels: only the uConsole one, in /boot and in dpkg.
+BOOT_KERNELS="$({ cd "$MNT/boot" && ls vmlinuz-* 2>/dev/null || true; } | tr '\n' ' ')"
+if [ "$BOOT_KERNELS" != "vmlinuz-$KREL " ]; then
+	echo "/boot should hold only vmlinuz-$KREL, but holds: $BOOT_KERNELS" >&2
+	exit 1
+fi
+INSTALLED_KERNEL_PKGS="$({ chroot "$MNT" dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' \
+	'linux-image-*' 2>/dev/null || true; } | awk '$1 ~ /^.i/ {print $2}' | tr '\n' ' ')"
+if [ "$INSTALLED_KERNEL_PKGS" != "linux-image-$KREL " ]; then
+	echo "Only linux-image-$KREL should be installed, installed: $INSTALLED_KERNEL_PKGS" >&2
+	exit 1
+fi
+
+# Every file raspi-firmware's hooks manage in /boot/firmware must be
+# byte-identical to the one the uConsole kernel package installed.
+check_boot_firmware() {
+	local src="$MNT/usr/lib/linux-image-$KREL" fw="$MNT/boot/firmware" f bad=0 count=0
+	cmp "$MNT/boot/vmlinuz-$KREL" "$fw/kernel8.img" || bad=1
+	cmp "$MNT/boot/initrd.img-$KREL" "$fw/initramfs8" || bad=1
+	for f in "$src"/broadcom/bcm27*.dtb; do
+		cmp "$f" "$fw/$(basename "$f")" || bad=1
+		count=$((count + 1))
+	done
+	for f in "$src"/overlays/*.dtb* "$src/overlays/README"; do
+		cmp "$f" "$fw/overlays/$(basename "$f")" || bad=1
+		count=$((count + 1))
+	done
+	if [ "$bad" = 0 ]; then
+		echo "kernel8.img, initramfs8 and $count device tree and overlay files match the kernel package"
+	fi
+	return "$bad"
+}
+check_boot_firmware
+
+# The overlays config.txt asks for must exist.
+for overlay in $(sed -n -E 's/^[[:space:]]*dtoverlay=([^,[:space:]]+).*/\1/p' "$MNT/boot/firmware/config.txt"); do
+	if [ ! -f "$MNT/boot/firmware/overlays/$overlay.dtbo" ]; then
+		echo "config.txt loads overlay $overlay, but /boot/firmware/overlays/$overlay.dtbo is missing" >&2
+		exit 1
+	fi
+	echo "config.txt overlay present: $overlay"
+done
+
+# raspi-firmware keeps its hooks, and reinstalling it (what every upgrade
+# of it does) succeeds and leaves /boot/firmware matching the kernel.
+for hook in /etc/kernel/postinst.d/z50-raspi-firmware /etc/kernel/postrm.d/z50-raspi-firmware \
+	/etc/initramfs/post-update.d/z50-raspi-firmware; do
+	if [ ! -f "$MNT$hook" ]; then
+		echo "raspi-firmware's hook $hook is missing" >&2
+		exit 1
+	fi
+done
+chroot "$MNT" apt-get install --reinstall -y -o APT::Keep-Downloaded-Packages=false raspi-firmware
+check_boot_firmware
+
+# Every DKMS module, such as Kali's nexmon Wi-Fi driver, is built and
+# installed for the uConsole kernel. Their build logs go into this build's
+# log for review.
+DKMS_STATUS="$(chroot "$MNT" dkms status)"
+echo "$DKMS_STATUS"
+for module in $(sed -n -E 's#^([^/,:]+/[^,:]+)[,:].*#\1#p' <<<"$DKMS_STATUS" | sort -u); do
+	if ! grep -q -E "^${module}, ${KREL}, [^:]+: installed" <<<"$DKMS_STATUS"; then
+		echo "DKMS module $module is not installed for $KREL" >&2
+		exit 1
+	fi
+	for make_log in "$MNT/var/lib/dkms/$module/$KREL/"*/log/make.log; do
+		[ -f "$make_log" ] || continue
+		echo "---- DKMS build log of $module for $KREL ----"
+		cat "$make_log"
+	done
+done
 
 echo "== Clearing bash history =="
 rm -f "$MNT/root/.bash_history"
@@ -517,6 +689,13 @@ echo "== Writing build info: $(basename "$BUILD_INFO_PATH") =="
 	echo "Base image: $IMG_URL"
 	echo "Base image SHA256: ${IMG_SHA256:-not checked}"
 	echo "4G extension support: $([ "$WITH_4G" = 1 ] && echo yes || echo no)"
+	echo "Kernel: $KREL, package version $KERNEL_PKG_VERSION"
+	echo "Kernel packages:"
+	(cd "$KERNEL_DEBS" && sha256sum -- "$(basename "$KERNEL_IMAGE_DEB")" "$(basename "$KERNEL_HEADERS_DEB")") | sed 's/^/  /'
+	if [ -f "$KERNEL_DEBS/BUILDINFO" ]; then
+		echo "Kernel build info:"
+		sed 's/^/  /' "$KERNEL_DEBS/BUILDINFO"
+	fi
 	echo
 	echo "Packages:"
 	chroot "$MNT" dpkg -l
@@ -540,9 +719,9 @@ umount "$MNT"
 MOUNTED_ROOT=0
 
 echo "== Shrinking image to minimum size =="
-# The +${EXTRA_SIZE_GB}G growth earlier was only ever needed as headroom
-# during the build (apt installs, kernel swap, etc.) - reclaim it now so
-# the distributed image is as small as possible to download/flash.
+# The +${EXTRA_SIZE_GB}G growth is only headroom for the build (apt
+# installs, the kernel swap, DKMS builds); it is reclaimed here so the
+# distributed image is as small as possible to download and flash.
 # cloud-init's growpart+resizefs (confirmed present and enabled in this
 # image) will grow it back to fill whatever card it's flashed onto on
 # first real boot, so shrinking here is safe.
@@ -565,11 +744,10 @@ BOOT_LOOP=""
 losetup -d "$ROOT_LOOP"
 ROOT_LOOP=""
 
-# sfdisk, not "parted --script", which prints a "shrinking can cause data
-# loss" confirmation prompt that --script does NOT suppress in this
-# parted version - it silently no-ops instead of resizing, which (learned
-# the hard way) leaves the partition table claiming a larger size than a
-# subsequent truncate actually provides. The label-id line keeps the disk
+# sfdisk, not "parted --script": parted asks for a "shrinking can cause
+# data loss" confirmation that --script does not suppress, and without it
+# silently skips the resize, leaving a partition table that claims more
+# space than the truncated file has. The label-id line keeps the disk
 # identifier, which sfdisk would otherwise regenerate at random.
 sfdisk "$BUILD_IMG_PATH" <<SFEOF
 label: dos

@@ -96,7 +96,7 @@ prepare() {
 		sha256sum "$img" >>"$out/SHA256SUMS"
 
 		[ -n "$version" ] || version="$(sed -n '1s/^Kali Linux \([^ ]*\) .*/\1/p' "$info")"
-		[ -n "$kernel" ] || kernel="$(awk '$2 == "uconsole-kernel-cm4-rpi" {sub(/-.*/, "", $3); print $3}' "$info")"
+		[ -n "$kernel" ] || kernel="$(sed -n 's/^Kernel: \([0-9][0-9.]*\)-.*/\1/p' "$info")"
 		[ "$(card_gb "$(stat -c %s "$img")")" -gt "$card" ] && card="$(card_gb "$(stat -c %s "$img")")"
 		with4g=no
 		grep -qx '4G extension support: yes' "$info" && with4g=yes
@@ -145,11 +145,13 @@ prepare() {
 			echo "Kali Linux $version for the ClockworkPi uConsole with a CM4."
 		fi
 		echo
-		echo "Built from the official Kali $version Raspberry Pi image, with ClockworkPi's"
+		echo "Built from the official Kali $version Raspberry Pi image, with this project's"
 		if [ "$with4g" = yes ]; then
-			echo "uConsole kernel ($kernel) for the screen, keyboard, battery and 4G modem."
+			echo "build of the uConsole kernel (Linux $kernel) for the screen, keyboard, battery"
+			echo "and 4G modem."
 		else
-			echo "uConsole kernel ($kernel) for the screen, keyboard and battery."
+			echo "build of the uConsole kernel (Linux $kernel) for the screen, keyboard and"
+			echo "battery."
 		fi
 		echo "You need a microSD card of $card GB or more."
 		echo

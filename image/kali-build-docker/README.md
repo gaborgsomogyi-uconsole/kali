@@ -1,21 +1,28 @@
 # Building the uConsole CM4 Kali image with Docker
 
 [`../kali-build-cm4.sh`](../kali-build-cm4.sh) turns the official Kali Linux
-Raspberry Pi arm64 image into a uConsole CM4 image. It installs the uConsole
-kernel, adds the hardware overlays, sets the screen rotation and, with
-`--with-4g`, adds support for the 4G extension. It needs a Linux host. The
-wrappers in this folder run the same script inside a Docker container, so
-the build works on Windows, macOS and Linux alike and needs nothing on the
-host besides Docker.
+Raspberry Pi arm64 image into a uConsole CM4 image. It replaces Kali's
+kernels with the uConsole kernel packages built in [`../../kernel`](../../kernel),
+adds the hardware overlays, sets the screen rotation and, with
+`--with-4g`, adds support for the 4G extension. It then checks that
+raspi-firmware installed that kernel into `/boot/firmware`, that
+reinstalling raspi-firmware works, and that every DKMS module is built for
+the kernel. It needs a Linux host. The wrappers in this folder run the
+same script inside a Docker container, so the build works on Windows,
+macOS and Linux alike and needs nothing on the host besides Docker.
 
 ## Quick start
 
+Build the kernel packages first ([`../../kernel`](../../kernel)): the
+image build takes them from `kernel/out` unless `--kernel-debs` names
+another folder.
+
 | Host | Command (from the repo root) |
 |---|---|
-| Windows (Docker Desktop) | `Code\scripts\kali-build-docker\build.cmd build --with-4g` |
-| macOS (Docker Desktop) | `Code/scripts/kali-build-docker/build.sh build --with-4g` |
-| Linux (Docker Engine) | `Code/scripts/kali-build-docker/build.sh build --with-4g` |
-| Linux, without Docker | `sudo Code/scripts/kali-build-cm4.sh build --with-4g` |
+| Windows (Docker Desktop) | `image\kali-build-docker\build.cmd build --with-4g` |
+| macOS (Docker Desktop) | `image/kali-build-docker/build.sh build --with-4g` |
+| Linux (Docker Engine) | `image/kali-build-docker/build.sh build --with-4g` |
+| Linux, without Docker | `sudo image/kali-build-cm4.sh build --kernel-debs kernel/out --with-4g` |
 
 Leave out `--with-4g` for an image without 4G extension support. The result
 is `kali-linux-<version>-uconsole-cm4-arm64[-4g].img` plus a bzip2-compressed
@@ -36,7 +43,7 @@ execution policy.
 ## Where the files go and how much disk it takes
 
 Everything is stored in one **workdir** on your own disk, not inside
-Docker. The default is `Code/scripts/kali-build-work` in this repo (ignored
+Docker. The default is `image/kali-build-work` in this repo (ignored
 by git). Pick another folder, for example on a bigger drive, with
 `--workdir`:
 
@@ -49,6 +56,8 @@ build.cmd build --with-4g --workdir E:\kali-build
 | `kali-linux-<version>-raspberry-pi-arm64.img.xz` | 3.3 GB | Downloaded once, reused by later builds (delete it any time) |
 | `kali-linux-<version>-uconsole-cm4-arm64[-4g].img` | 23.9 GB while building, 15.9 GB when done | Replaced by the next build of the same config |
 | `kali-linux-<version>-uconsole-cm4-arm64[-4g].img.bz2` | 4.6 GB | Replaced by the next build of the same config |
+| `kali-linux-<version>-uconsole-cm4-arm64[-4g].info` and `.log` | small | The build info (sources, kernel, every installed package) and the full build log |
+| `uconsole-4g-util-cm4_<version>_arm64.deb` | small | Downloaded once for `--with-4g`, checked against its pinned SHA-256 |
 | `mnt/` | empty | Mount point used during the build |
 
 So a build needs about **28 GB free** at its peak, download included, and
@@ -104,16 +113,22 @@ Run `release.cmd --help` or `release.sh --help` for every option.
    required: the build attaches the Kali image as loop devices, mounts its
    partitions and chroots into them, and none of that is allowed in a normal
    container.
-3. The workdir is mounted at `/work` in the container, and the repo's
-   `kali-build-cm4.sh` at `/src`. Editing the script needs no image rebuild.
+3. The workdir is mounted at `/work` in the container, the kernel package
+   folder at `/kernel-debs` (read-only), and the repo's `kali-build-cm4.sh`
+   at `/src`. Editing the script needs no image rebuild.
 4. The chroot steps run arm64 programs from the Kali image. On an arm64
    host (Apple Silicon Mac, arm64 Linux) they run natively. On an x86 host
-   they run under qemu emulation; a full build still takes about 8 minutes
-   on an x86 Windows PC:
+   they run under qemu emulation; a full build takes about 25 minutes on
+   an x86 Windows PC:
    - Docker Desktop (Windows, Intel Mac) has the emulation set up already.
    - Docker Engine on x86 Linux needs it registered once per boot:
      `docker run --privileged --rm tonistiigi/binfmt --install arm64`.
      The build checks for it and prints this command if it's missing.
+5. DKMS compiles Kali's nexmon Wi-Fi driver for the uConsole kernel inside
+   the chroot. Under emulation each compiler job needs up to about
+   380 MiB, so the build runs one job per 512 MiB of memory available in
+   the Docker VM, and the step is faster with more memory. Docker Desktop's
+   memory limit is in its Settings, under Resources.
 
 ## Troubleshooting
 
