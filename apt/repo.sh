@@ -17,13 +17,14 @@ PUBLIC_KEY="$HERE/keyring/signing-key.asc"
 PREVIOUS_DIR=""
 SITE_DIR=""
 IMAGE_FILE=""
+PUBLISHED=0
 
 usage() {
 	cat <<EOF
 Usage: $0 keygen [--key-dir DIR] [--out DIR]
        $0 build [--packages DIR] [--previous DIR] [--key-dir DIR] [--out DIR]
        $0 test [--packages DIR] [--site DIR] [--out DIR]
-       $0 upgrade-test --image FILE [--site DIR] [--out DIR]
+       $0 upgrade-test --image FILE [--site DIR] [--published] [--out DIR]
 
   keygen        Makes the repository's signing key in the key folder and
                 puts its public key into keyring/signing-key.asc. Asks for
@@ -35,7 +36,9 @@ Usage: $0 keygen [--key-dir DIR] [--out DIR]
                 to <out>/test-site. With --site, checks a built repository
                 against keyring/signing-key.asc.
   upgrade-test  Upgrades the kernel of a uConsole image from a repository,
-                by default <out>/test-site, the way a uConsole does it.
+                by default <out>/test-site, the way a uConsole does it. With
+                --published, from the published repository, of which
+                --site names the copy.
 
   --packages DIR  Kernel packages, default: $PACKAGES_DIR
   --key-dir DIR   Signing key folder, default: $KEY_DIR
@@ -90,6 +93,7 @@ while [ $# -gt 0 ]; do
 		esac
 		shift
 		;;
+	--published) PUBLISHED=1 ;;
 	--help | -h)
 		usage
 		exit 0
@@ -181,6 +185,9 @@ upgrade-test)
 		-v "$REPO_DIR/image/kali-build-cm4.sh:/s/kali-build-cm4.sh:ro"
 		-v "$BUILD_VOLUME:/build")
 	TOOL_ARGS+=("/w/$(basename "$IMAGE_FILE")")
+	if [ "$PUBLISHED" = 1 ]; then
+		TOOL_ARGS+=(--published)
+	fi
 	;;
 esac
 

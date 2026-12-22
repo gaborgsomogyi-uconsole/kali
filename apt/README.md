@@ -5,9 +5,9 @@ and upgrades the uConsole kernel, built in [`../kernel`](../kernel). A
 uConsole is set up for the repository with one package; from then on
 `apt upgrade` brings each new kernel version.
 
-The repository goes to `https://gaborgsomogyi-uconsole.github.io/apt`, the
-GitHub Pages of the `apt` repository; it is not published there yet (see
-[Open work](#open-work)).
+The repository is published at `https://gaborgsomogyi-uconsole.github.io/apt`,
+the GitHub Pages of
+[gaborgsomogyi-uconsole/apt](https://github.com/gaborgsomogyi-uconsole/apt).
 
 ## Using it on a uConsole
 
@@ -91,9 +91,12 @@ container; the command waits until you answer yes.
 |---|---|---|
 | Once: make the signing key | `apt\repo.cmd keygen` | `apt/repo.sh keygen` |
 | Check the tool | `apt\repo.cmd test` | `apt/repo.sh test` |
-| Assemble and sign the repository from `kernel/out` | `apt\repo.cmd build` | `apt/repo.sh build` |
+| Copy the published repository | `git clone --depth 1 https://github.com/gaborgsomogyi-uconsole/apt.git apt\out\published` | the same, with `apt/out/published` |
+| Assemble and sign the repository from `kernel/out` | `apt\repo.cmd build --previous apt\out\published` | `apt/repo.sh build --previous apt/out/published` |
 | Check the signed repository | `apt\repo.cmd test --site apt\out\site` | `apt/repo.sh test --site apt/out/site` |
 | Upgrade a uConsole image from it | `apt\repo.cmd upgrade-test --image <image> --site apt\out\site` | `apt/repo.sh upgrade-test --image <image> --site apt/out/site` |
+| Publish it | the commands below, in Git Bash | the commands below |
+| Upgrade a uConsole image from the published repository | `apt\repo.cmd upgrade-test --image <image> --site apt\out\site --published` | `apt/repo.sh upgrade-test --image <image> --site apt/out/site --published` |
 
 `keygen` and `build` ask for the passphrase, so they run in a terminal.
 `build` takes the kernel packages from `kernel/out` (`--packages` names
@@ -106,6 +109,23 @@ the build: a rebuild of a kernel version needs a new package revision
 `upgrade-test` needs a uConsole image as the image build makes it, with an
 older uConsole kernel. It attaches the image read-only and works in an
 overlay in the image build's Docker volume, so the image stays as it is.
+
+Publishing replaces the `main` branch of the `apt` repository with one
+commit that holds `apt/out/site`, so the repository holds only what is
+published; GitHub Pages serves it about a minute later. The commit
+message names the kernel release and package version, and the commits of
+this repository that the packages and the repository were made from.
+`core.autocrlf false` keeps every file as it was signed:
+
+```
+git init -b main apt/out/publish
+cp -a apt/out/site/. apt/out/publish/
+cd apt/out/publish
+git config core.autocrlf false
+git add -A
+git commit -m "Kernel <release>, package version <version>"
+git push --force https://github.com/gaborgsomogyi-uconsole/apt.git main
+```
 
 ## What the tests check
 
@@ -145,7 +165,10 @@ install the new kernel and `apt-get upgrade` keeps it back; installing the
 meta packages installs it without removing any package; DKMS builds every
 module for it without the compiler warning; and `/boot/firmware` holds the
 new kernel after the install, after the old kernel is purged and after
-raspi-firmware is reinstalled.
+raspi-firmware is reinstalled. With `--published`, it gets the keyring
+package from the published repository, as a uConsole does, checks that it
+is the file of the copy that `--site` names, and installs the kernel from
+the published repository.
 
 Two messages in the `upgrade-test` log come from the test, not from the
 packages:
@@ -162,9 +185,7 @@ packages:
 
 ## Open work
 
-- Publishing: the repository is not on GitHub Pages yet; the next step
-  makes the `apt` repository, pushes the site and turns Pages on, and then
-  runs `upgrade-test` against the published URL.
+- Publishing has no command of its own: it is the git commands above.
 - Extending the key before it expires, and replacing it if it is lost or
   leaked, have no command yet. Extending means a new expiry on the key and
   the subkey, the public key exported again into `keyring/signing-key.asc`,

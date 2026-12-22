@@ -14,13 +14,14 @@ $publicKey = Join-Path (Join-Path $here 'keyring') 'signing-key.asc'
 $previousDir = ''
 $siteDir = ''
 $imageFile = ''
+$published = $false
 
 function Show-Usage {
 	Write-Host @"
 Usage: repo.cmd keygen [--key-dir DIR] [--out DIR]
        repo.cmd build [--packages DIR] [--previous DIR] [--key-dir DIR] [--out DIR]
        repo.cmd test [--packages DIR] [--site DIR] [--out DIR]
-       repo.cmd upgrade-test --image FILE [--site DIR] [--out DIR]
+       repo.cmd upgrade-test --image FILE [--site DIR] [--published] [--out DIR]
 
   keygen        Makes the repository's signing key in the key folder and
                 puts its public key into keyring\signing-key.asc. Asks for
@@ -32,7 +33,9 @@ Usage: repo.cmd keygen [--key-dir DIR] [--out DIR]
                 to <out>\test-site. With --site, checks a built repository
                 against keyring\signing-key.asc.
   upgrade-test  Upgrades the kernel of a uConsole image from a repository,
-                by default <out>\test-site, the way a uConsole does it.
+                by default <out>\test-site, the way a uConsole does it. With
+                --published, from the published repository, of which
+                --site names the copy.
 
   --packages DIR  Kernel packages, default: $packagesDir
   --key-dir DIR   Signing key folder, default: $keyDir
@@ -75,6 +78,9 @@ for ($i = 1; $i -lt $args.Count; $i++) {
 			'--image' { $imageFile = $value }
 			'--out' { $outDir = $value }
 		}
+	}
+	elseif ($arg -ceq '--published') {
+		$published = $true
 	}
 	elseif ($arg -ceq '--help' -or $arg -ceq '-h') {
 		Show-Usage
@@ -171,6 +177,9 @@ switch -CaseSensitive ($command) {
 			'-v', "$(Join-Path (Join-Path $repoDir 'image') 'kali-build-cm4.sh'):/s/kali-build-cm4.sh:ro",
 			'-v', "${buildVolume}:/build")
 		$toolArgs += "/w/$(Split-Path -Leaf $imageFile)"
+		if ($published) {
+			$toolArgs += '--published'
+		}
 	}
 }
 $runArgs += $imageTag

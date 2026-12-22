@@ -17,15 +17,19 @@
 # Runs in a privileged uconsole-kali-builder container, started by repo.ps1
 # or repo.sh, with:
 #   /w                    the folder with the image (read-only)
-#   /site                 the repository, served to apt from 127.0.0.1:8080
+#   /site                 the repository, served to apt from 127.0.0.1:8080;
+#                         with --published, the copy of the repository that
+#                         is published at REPO_URL, from where apt gets it
 #   /src                  this directory (apt/), for repo.env
 #   /s/kali-build-cm4.sh  the image build script, for its /boot/firmware check
 #   /build                the build volume, for the overlay
 #
-# Usage: upgrade-test.sh /w/<image file>
+# Usage: upgrade-test.sh /w/<image file> [--published]
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
-IMG="${1:?usage: upgrade-test.sh /w/<image file>}"
+IMG="${1:?usage: upgrade-test.sh /w/<image file> [--published]}"
+PUBLISHED=0
+[ "${2:-}" != --published ] || PUBLISHED=1
 T=/build/upgrade-test
 R=/r
 SERVER=http://127.0.0.1:8080
@@ -194,28 +198,40 @@ echo "DKMS modules installed for $OLD_KREL: $(tr '\n' ' ' <<<"$OLD_DKMS")"
 echo "Versions in the image: $(chroot "$R" dpkg-query -W -f '${Package} ${Version}, ' apt dkms gcc initramfs-tools raspi-firmware sqv)"
 
 echo "== Setting the image up for the repository =="
-python3 -m http.server 8080 --bind 127.0.0.1 --directory /site >/dev/null 2>&1 &
-SERVER_PID=$!
-for _ in $(seq 50); do
-	python3 -c "import urllib.request; urllib.request.urlopen('$SERVER/')" 2>/dev/null && break
-	sleep 0.2
-done
-cp "/site/$KEYRING_PACKAGE.deb" "$R/tmp/"
+if [ "$PUBLISHED" = 1 ]; then
+	REPO="$REPO_URL"
+	# As on a uConsole, the keyring package comes from the published repository.
+	python3 -c 'import sys, urllib.request; urllib.request.urlretrieve(sys.argv[1], sys.argv[2])' \
+		"$REPO_URL/$KEYRING_PACKAGE.deb" "$R/tmp/$KEYRING_PACKAGE.deb"
+	expect "The published keyring package against the repository's copy" \
+		"$(sha256sum <"/site/$KEYRING_PACKAGE.deb")" "$(sha256sum <"$R/tmp/$KEYRING_PACKAGE.deb")"
+else
+	REPO="$SERVER"
+	python3 -m http.server 8080 --bind 127.0.0.1 --directory /site >/dev/null 2>&1 &
+	SERVER_PID=$!
+	for _ in $(seq 50); do
+		python3 -c "import urllib.request; urllib.request.urlopen('$SERVER/')" 2>/dev/null && break
+		sleep 0.2
+	done
+	cp "/site/$KEYRING_PACKAGE.deb" "$R/tmp/"
+fi
 chroot "$R" dpkg -i "/tmp/$KEYRING_PACKAGE.deb"
 expect "The apt source entry the keyring package installs" \
 	"$(printf '%s\n' "Types: deb" "URIs: $REPO_URL" "Suites: $REPO_SUITE" "Components: $REPO_COMPONENT" \
 		"Architectures: $REPO_ARCHITECTURES" "Signed-By: /usr/share/keyrings/$KEYRING_PACKAGE.gpg")" \
 	"$(cat "$R$SOURCES_PATH")"
-# The repository is not published yet: apt reaches it on the local server.
-sed -i "s#^URIs: .*#URIs: $SERVER#" "$R$SOURCES_PATH"
+if [ "$PUBLISHED" = 0 ]; then
+	# The local server stands in for the published repository.
+	sed -i "s#^URIs: .*#URIs: $SERVER#" "$R$SOURCES_PATH"
+fi
 out="$(apt_get update 2>&1)" || { echo "$out"; fail "apt-get update failed"; }
-if grep -E '^(E|Err):' <<<"$out" || grep -E "^W:.*${SERVER#http://}" <<<"$out"; then
+if grep -E '^(E|Err):' <<<"$out" || grep -E '^W:' <<<"$out" | grep -F "${REPO#*://}"; then
 	fail "apt-get update reported the lines above"
 fi
 echo "apt-get update: the repository and its signature are accepted"
 chroot "$R" env LC_ALL=C apt-cache policy "linux-image-$FLAVOUR" "linux-headers-$FLAVOUR"
 expect "Where the meta packages come from" \
-	"$(printf '%s\n' "linux-headers-$FLAVOUR $SERVER $REPO_SUITE/$REPO_COMPONENT" "linux-image-$FLAVOUR $SERVER $REPO_SUITE/$REPO_COMPONENT")" \
+	"$(printf '%s\n' "linux-headers-$FLAVOUR $REPO $REPO_SUITE/$REPO_COMPONENT" "linux-image-$FLAVOUR $REPO $REPO_SUITE/$REPO_COMPONENT")" \
 	"$(for p in "linux-headers-$FLAVOUR" "linux-image-$FLAVOUR"; do
 		echo "$p $(chroot "$R" env LC_ALL=C apt-cache policy "$p" | awk '$1 == 500 && $2 ~ /^http/ {print $2, $3; exit}')"
 	done)"

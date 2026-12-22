@@ -47,8 +47,8 @@ Engine on Linux.
   no Kali package provides.
 - 4G extension: the `uconsole-4g-cm4` helper switches the modem on and off
   with `pinctrl` too, so it can't work on Kali as it is.
-- Kernel updates through apt: [apt/](apt/) makes the signed repository,
-  but it is not published yet, so the image installs the kernel packages
-  from local files. Publishing it on GitHub Pages is the next step; the
-  image already has the meta packages through which apt then brings new
-  kernel versions.
+- Kernel updates through apt: the signed repository that [apt/](apt/)
+  makes is published at https://gaborgsomogyi-uconsole.github.io/apt, and
+  a uConsole moves over to it with one package. The image build still
+  installs the kernel packages from local files; installing them from the
+  repository is the next step.
