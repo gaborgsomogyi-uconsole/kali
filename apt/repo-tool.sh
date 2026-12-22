@@ -5,17 +5,20 @@
 #
 #   keygen          makes the signing key, once
 #   build           assembles the repository from the kernel packages and
-#                   signs it
+#                   the support packages, and signs it
 #   test            runs keygen and build with a throwaway key and checks
 #                   the result, with apt among others
 #   test --site     checks a built repository against keyring/signing-key.asc
 #   upgrade-test    upgrades a uConsole image's kernel from a repository
-#                   (upgrade-test.sh; the container runs privileged)
+#                   and installs the support packages (upgrade-test.sh; the
+#                   container runs privileged)
 #
 # The wrappers mount:
 #   /src        this directory (apt/), read-only
 #   /key        the signing key's GnuPG home: keygen writes it, build reads it
 #   /packages   the kernel packages to publish (kernel/out), read-only
+#   /support-packages
+#               the support packages to publish (packages/out), read-only
 #   /previous   the published repository, whose kernels are kept (optional)
 #   /site       the repository that test --site and upgrade-test use
 #   /out        where the repository, the public key and the test repository go
@@ -29,6 +32,7 @@ SELF="$(readlink -f "$0")"
 SRC=${SRC:-/src}
 KEY_DIR=${KEY_DIR:-/key}
 PACKAGES_DIR=${PACKAGES_DIR:-/packages}
+SUPPORT_DIR=${SUPPORT_DIR:-/support-packages}
 PREVIOUS_DIR=${PREVIOUS_DIR:-/previous}
 OUT_DIR=${OUT_DIR:-/out}
 PUBLIC_KEY=${PUBLIC_KEY:-$SRC/keyring/signing-key.asc}
@@ -54,7 +58,7 @@ hand_over() {
 # shellcheck source=repo.env
 . <(tr -d '\r' <"$SRC/repo.env")
 for var in REPO_URL REPO_ORIGIN REPO_LABEL REPO_SUITE REPO_CODENAME REPO_COMPONENT \
-	REPO_ARCHITECTURES REPO_DESCRIPTION REPO_HOMEPAGE REPO_KEEP_KERNELS REPO_KERNEL_PACKAGES KEY_UID KEY_EXPIRE \
+	REPO_ARCHITECTURES REPO_DESCRIPTION REPO_HOMEPAGE REPO_KEEP_KERNELS REPO_KERNEL_PACKAGES REPO_SUPPORT_PACKAGES KEY_UID KEY_EXPIRE \
 	KEYRING_PACKAGE KEYRING_VERSION MAINTAINER; do
 	[ -n "${!var:-}" ] || fail "$var is not set in repo.env"
 done
@@ -135,7 +139,7 @@ cmd_build() {
 # keyring package under a name without version for the first download, and
 # a web page. Signing comes after.
 build_site() { # <site folder> <public key>
-	local site="$1" pub="$2" work deb n=0
+	local site="$1" pub="$2" work deb n=0 pkg names
 	log "Assembling the repository"
 	work="$(mktemp -d)"
 	mkdir "$work/candidates"
@@ -148,6 +152,19 @@ build_site() { # <site folder> <public key>
 		cp "$deb" "$work/candidates/new-$n.deb"
 	done
 	[ "$n" -gt 0 ] || fail "no kernel packages in $PACKAGES_DIR"
+	# The support packages: exactly those of REPO_SUPPORT_PACKAGES.
+	for deb in "$SUPPORT_DIR"/*.deb; do
+		[ -f "$deb" ] || continue
+		pkg="$(dpkg-deb -f "$deb" Package)"
+		[[ " $REPO_SUPPORT_PACKAGES " == *" $pkg "* ]] ||
+			fail "$SUPPORT_DIR holds $pkg, which REPO_SUPPORT_PACKAGES does not name"
+		n=$((n + 1))
+		cp "$deb" "$work/candidates/new-$n.deb"
+	done
+	names="$(for deb in "$work"/candidates/new-*.deb; do dpkg-deb -f "$deb" Package; done)"
+	for pkg in $REPO_SUPPORT_PACKAGES; do
+		grep -q -x -F "$pkg" <<<"$names" || fail "no $pkg package in $SUPPORT_DIR"
+	done
 	if [ -d "$PREVIOUS_DIR/pool" ]; then
 		while IFS= read -r -d '' deb; do
 			n=$((n + 1))
@@ -213,9 +230,9 @@ EOF
 
 # The repository keeps the kernel and headers packages of the newest
 # REPO_KEEP_KERNELS kernel versions, and of every other package (the meta
-# packages, the keyring package) only the newest version. A package name
-# and version stand for one file: the same pair with other content is a
-# rebuild that needs a new package revision.
+# packages, the support packages, the keyring package) only the newest
+# version. A package name and version stand for one file: the same pair
+# with other content is a rebuild that needs a new package revision.
 select_packages() { # <candidates folder> <pool folder>
 	local deb name version sha key v i start keep
 	local -A file_of=() sha_of=() newest_of=()
@@ -300,16 +317,16 @@ write_web_page() { # <site folder> <key fingerprint>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>uConsole kernel apt repository</title>
+<title>uConsole apt repository</title>
 </head>
 <body>
-<h1>uConsole kernel apt repository</h1>
+<h1>uConsole apt repository</h1>
 <p>$REPO_DESCRIPTION, built by <a href="$REPO_HOMEPAGE">$REPO_HOMEPAGE</a>.</p>
 <h2>Using it on a uConsole</h2>
 <pre>curl -fLO $REPO_URL/$KEYRING_PACKAGE.deb
 sudo apt install ./$KEYRING_PACKAGE.deb
 sudo apt update
-sudo apt install ${metas% }</pre>
+sudo apt install ${metas% } $REPO_SUPPORT_PACKAGES</pre>
 <p>The first package installs the key that signs this repository and the
 repository's apt source entry. Key fingerprint: <code>$fpr</code></p>
 </body>
@@ -371,14 +388,17 @@ check_site() { # <site folder> <public key>
 		"$(gzip -dc "$site/$INDEX_DIR/Packages.gz" | sha256sum | cut -d' ' -f1) $(xz -dc "$site/$INDEX_DIR/Packages.xz" | sha256sum | cut -d' ' -f1)"
 
 	# The packages: the kernel packages given to build, without
-	# linux-libc-dev, and the keyring package.
-	expected="$(for f in "$PACKAGES_DIR"/*.deb; do
+	# linux-libc-dev, the support packages and the keyring package.
+	expected="$(for f in "$PACKAGES_DIR"/*.deb "$SUPPORT_DIR"/*.deb; do
 		[ "$(dpkg-deb -f "$f" Package)" = linux-libc-dev ] || echo "$(dpkg-deb -f "$f" Package) $(dpkg-deb -f "$f" Version)"
 	done; echo "$KEYRING_PACKAGE $KEYRING_VERSION")"
 	actual="$(awk '/^Package: / {p = $2} /^Version: / {print p, $2}' "$site/$INDEX_DIR/Packages")"
 	expect "Packages in the repository" "$(sort <<<"$expected")" "$(sort <<<"$actual")"
 	expected="$(tr ' ' '\n' <<<"$REPO_KERNEL_PACKAGES" | sort)"
 	expect "The meta packages of REPO_KERNEL_PACKAGES in the repository" "$expected" \
+		"$(awk '/^Package: / {print $2}' "$site/$INDEX_DIR/Packages" | grep -x -F "$expected" | sort -u)"
+	expected="$(tr ' ' '\n' <<<"$REPO_SUPPORT_PACKAGES" | sort)"
+	expect "The support packages of REPO_SUPPORT_PACKAGES in the repository" "$expected" \
 		"$(awk '/^Package: / {print $2}' "$site/$INDEX_DIR/Packages" | grep -x -F "$expected" | sort -u)"
 
 	# The keyring package: the public key and the source entry, nothing else.
@@ -465,7 +485,8 @@ resign_with_other_key() { # signs the served Release with a key of its own
 }
 
 check_apt() { # <site folder> <public key>
-	local site="$1" pub="$2" server meta version out deb
+	local site="$1" pub="$2" server meta out deb pkg target
+	local -a targets names
 	log "Checking the repository with apt"
 	dpkg --add-architecture "$REPO_ARCHITECTURES"
 	mkdir -p "$APT_TEST/sources" "$APT_TEST/keyring" "$APT_TEST/download"
@@ -488,18 +509,29 @@ check_apt() { # <site folder> <public key>
 		fail "apt-get update reported the lines above"
 	fi
 	echo "apt-get update: the repository and its signature are accepted"
+	# apt's candidate for a meta package and for each support package is the
+	# version in the pool, and what apt downloads is the pool's file. A
+	# package of architecture all goes by its plain name.
 	deb="$(ls "$site/$POOL_DIR"/linux-image-[!0-9]*.deb | head -n 1)"
 	meta="$(dpkg-deb -f "$deb" Package)"
-	version="$(dpkg-deb -f "$deb" Version)"
-	expect "apt's candidate for $meta" "$version" \
-		"$(apt_cache_test policy "$meta:$REPO_ARCHITECTURES" | awk '$1 == "Candidate:" {print $2}')"
-	for deb in "$KEYRING_PACKAGE" "$meta:$REPO_ARCHITECTURES"; do
-		(cd "$APT_TEST/download" && apt_test download "$deb" >/dev/null 2>&1) ||
-			fail "apt-get download $deb failed"
+	targets=("$KEYRING_PACKAGE")
+	names=("$KEYRING_PACKAGE")
+	for pkg in "$meta" $REPO_SUPPORT_PACKAGES; do
+		deb="$(ls "$site/$POOL_DIR/${pkg}"_*.deb)"
+		target="$pkg"
+		[ "$(dpkg-deb -f "$deb" Architecture)" = all ] || target="$pkg:$REPO_ARCHITECTURES"
+		expect "apt's candidate for $target" "$(dpkg-deb -f "$deb" Version)" \
+			"$(apt_cache_test policy "$target" | awk '$1 == "Candidate:" {print $2}')"
+		targets+=("$target")
+		names+=("$pkg")
+	done
+	for target in "${targets[@]}"; do
+		(cd "$APT_TEST/download" && apt_test download "$target" >/dev/null 2>&1) ||
+			fail "apt-get download $target failed"
 	done
 	expect "Downloaded packages, identical to the pool's" \
-		"$(cd "$site/$POOL_DIR" && sha256sum "${KEYRING_PACKAGE}"_*.deb "${meta}"_*.deb | cut -d' ' -f1)" \
-		"$(cd "$APT_TEST/download" && sha256sum "${KEYRING_PACKAGE}"_*.deb "${meta}"_*.deb | cut -d' ' -f1)"
+		"$(cd "$site/$POOL_DIR" && for pkg in "${names[@]}"; do sha256sum "${pkg}"_*.deb; done)" \
+		"$(cd "$APT_TEST/download" && for pkg in "${names[@]}"; do sha256sum "${pkg}"_*.deb; done)"
 
 	serve "$site"
 	sed -i 's/uConsole/uConsoIe/' "$SERVED/$INDEX_DIR/Packages"
@@ -526,11 +558,12 @@ check_apt() { # <site folder> <public key>
 }
 
 # Which packages build keeps, with stand-ins for an earlier repository
-# holding two older kernel versions: the newest REPO_KEEP_KERNELS kernel
-# versions stay, the meta packages only at the newest version, and the
-# same package version with other content stops the build.
+# holding two older kernel versions and an older version of the first
+# support package: the newest REPO_KEEP_KERNELS kernel versions stay, the
+# meta and support packages only at the newest version, and the same
+# package version with other content stops the build.
 check_selection() {
-	local tmp image_deb flavour new expected v kind meta
+	local tmp image_deb flavour new expected v kind meta support f
 	log "Checking which packages the repository keeps"
 	tmp="$(mktemp -d)"
 	image_deb="$(ls "$PACKAGES_DIR"/linux-image-[0-9]*.deb | head -n 1)"
@@ -553,15 +586,18 @@ check_selection() {
 			standin "linux-$kind-$flavour" "$v" "$tmp/previous/pool/main"
 		done
 	done
+	read -r support _ <<<"$REPO_SUPPORT_PACKAGES"
+	standin "$support" 0.1-1 "$tmp/previous/pool/main"
 	PREVIOUS_DIR="$tmp/previous" build_site "$tmp/site" "$PUBLIC_KEY" >/dev/null
 	expected="$(
 		for v in 6.12.110-1 "$new"; do
 			for kind in image headers; do echo "linux-$kind-${v%-*}-$flavour $v"; done
 		done
 		for kind in image headers; do echo "linux-$kind-$flavour $new"; done
+		for f in "$SUPPORT_DIR"/*.deb; do echo "$(dpkg-deb -f "$f" Package) $(dpkg-deb -f "$f" Version)"; done
 		echo "$KEYRING_PACKAGE $KEYRING_VERSION"
 	)"
-	expect "Packages kept with two older kernel versions in the repository" "$(sort <<<"$expected")" \
+	expect "Packages kept with two older kernel versions and an older $support in the repository" "$(sort <<<"$expected")" \
 		"$(for f in "$tmp/site/$POOL_DIR"/*.deb; do echo "$(dpkg-deb -f "$f" Package) $(dpkg-deb -f "$f" Version)"; done | sort)"
 
 	meta="linux-image-${new%-*}-$flavour"

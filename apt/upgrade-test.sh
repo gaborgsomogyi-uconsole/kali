@@ -8,11 +8,12 @@
 #    brings the new kernel (simulated);
 #  - without them, installing the meta packages brings the new kernel, the
 #    way a uConsole moves over to the repository (carried out);
-#  - the old kernel is purged and raspi-firmware reinstalled.
-# After each step /boot/firmware has to hold the new kernel, and DKMS has
-# to have built every module for it. The image stays as it is: it is
-# attached read-only, and every change goes into an overlay on the build
-# volume.
+#  - the old kernel is purged and raspi-firmware reinstalled;
+#  - the support packages install from the repository.
+# After each kernel step /boot/firmware has to hold the new kernel, and
+# DKMS has to have built every module for it. The image stays as it is:
+# it is attached read-only, and every change goes into an overlay on the
+# build volume.
 #
 # Runs in a privileged uconsole-kali-builder container, started by repo.ps1
 # or repo.sh, with:
@@ -311,9 +312,34 @@ apt_get install --reinstall -y raspi-firmware
 echo "raspi-firmware $(chroot "$R" dpkg-query -W -f '${Version}' raspi-firmware) was configured again"
 KREL="$NEW_KREL" check_boot_firmware || fail "/boot/firmware does not hold $NEW_KREL"
 
-echo "== Nothing left to do for the kernel =="
+echo "== Installing the support packages =="
+# As on a uConsole that moves over to the repository: apt installs them
+# from it and removes nothing, uconsole-audio's service is enabled, which
+# on Kali takes the package's systemd preset (policy-rc.d keeps it from
+# starting in the chroot), and the pinctrl that uconsole-audio and the 4G
+# extension's helper call is the package's.
+read -r -a SUPPORT <<<"$REPO_SUPPORT_PACKAGES"
+simulate apt-get -s install "${SUPPORT[@]}"
+expect "Packages installing them removes" "" "$(grep -E '^(Purg|Remv) ' <<<"$SIM" || true)"
+apt_get install -y "${SUPPORT[@]}"
+expect "Each support package: installed version, candidate version, where it comes from" \
+	"$(for p in "${SUPPORT[@]}"; do
+		v="$(dpkg-deb -f "$(ls "/site/pool/$REPO_COMPONENT/${p}"_*.deb)" Version)"
+		echo "$p $v $v $REPO"
+	done)" \
+	"$(for p in "${SUPPORT[@]}"; do
+		echo "$p $(chroot "$R" env LC_ALL=C apt-cache policy "$p" |
+			awk '$1 == "Installed:" {i = $2} $1 == "Candidate:" {c = $2} $1 == 500 && $2 ~ /^http/ && !u {u = $2} END {print i, c, u}')"
+	done)"
+expect "The package of /usr/bin/pinctrl" "pinctrl: /usr/bin/pinctrl" "$(chroot "$R" dpkg -S /usr/bin/pinctrl)"
+expect "uconsole-audio.service, as systemctl sees it" "enabled" \
+	"$(chroot "$R" systemctl --root=/ is-enabled uconsole-audio.service 2>&1 || true)"
+
+echo "== Nothing left to do for the kernel and the support packages =="
 simulate apt-get -s full-upgrade
 expect "What apt full-upgrade does to the kernel packages" "" "$(kernel_actions)"
+expect "What apt full-upgrade does to the support packages" "" \
+	"$(for p in "${SUPPORT[@]}"; do grep -E "^(Inst|Remv|Purg) $p " <<<"$SIM" || true; done)"
 
 echo "== Size of /boot/firmware against its partition =="
 echo "files: $(du -sb "$T/firmware" | cut -f1) bytes; partition: $(df -B1 --output=size /bootlower | tail -n 1 | tr -d ' ') bytes"

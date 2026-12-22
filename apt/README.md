@@ -1,9 +1,10 @@
 # The uConsole apt repository
 
 This folder makes the signed apt repository from which a uConsole installs
-and upgrades the uConsole kernel, built in [`../kernel`](../kernel). A
-uConsole is set up for the repository with one package; from then on
-`apt upgrade` brings each new kernel version.
+and upgrades the uConsole kernel, built in [`../kernel`](../kernel), and
+the support packages `pinctrl` and `uconsole-audio`, built in
+[`../packages`](../packages). A uConsole is set up for the repository with
+one package; from then on `apt upgrade` brings each new kernel version.
 
 The repository is published at `https://gaborgsomogyi-uconsole.github.io/apt`,
 the GitHub Pages of
@@ -15,7 +16,7 @@ the GitHub Pages of
 curl -fLO https://gaborgsomogyi-uconsole.github.io/apt/gaborgsomogyi-uconsole-archive-keyring.deb
 sudo apt install ./gaborgsomogyi-uconsole-archive-keyring.deb
 sudo apt update
-sudo apt install linux-image-uconsole-rpi-v8 linux-headers-uconsole-rpi-v8
+sudo apt install linux-image-uconsole-rpi-v8 linux-headers-uconsole-rpi-v8 pinctrl uconsole-audio
 ```
 
 Images built with [`../image`](../image) have this done already. The
@@ -25,7 +26,9 @@ and the repository's apt source entry as
 `/etc/apt/sources.list.d/gaborgsomogyi-uconsole.sources`. The two meta
 packages then bring the newest kernel and its headers. Later, `apt upgrade`
 and `apt full-upgrade` install each new kernel version; `apt-get upgrade`
-keeps it back, as it installs no new packages.
+keeps it back, as it installs no new packages. `pinctrl` switches the
+uConsole's GPIO lines, and `uconsole-audio` switches the sound between the
+speaker and the headphones; see [`../packages`](../packages).
 
 ## What the repository holds
 
@@ -33,18 +36,20 @@ keeps it back, as it installs no new packages.
 |---|---|
 | `linux-image-<release>`, `linux-headers-<release>` | The newest two kernel versions (`REPO_KEEP_KERNELS`), so the one before stays installable |
 | `linux-image-uconsole-rpi-v8`, `linux-headers-uconsole-rpi-v8` | The newest |
+| `pinctrl`, `uconsole-audio` | The newest |
 | `gaborgsomogyi-uconsole-archive-keyring` | The newest |
 
 `linux-libc-dev`, which the kernel build makes too, stays out: Kali has
 its own package of that name, and ours would compete with it.
 
 `REPO_KERNEL_PACKAGES` in [repo.env](repo.env) names the meta packages a
-uConsole installs from the repository; the image build installs them.
-repo.env also sets the repository's identity: its URL, and the
-Release fields Origin `gaborgsomogyi-uconsole`, Label `uConsole`, Suite and
-Codename `kali`, Component `main` and Architectures `arm64`. apt on a
-device records these and asks before it accepts different ones, so they
-do not change.
+uConsole installs from the repository, and `REPO_SUPPORT_PACKAGES` the
+support packages; the image build installs both. repo.env also sets the
+repository's identity: its URL, and the Release fields Origin
+`gaborgsomogyi-uconsole`, Label `uConsole`, Suite and Codename `kali`,
+Component `main` and Architectures `arm64`. apt on a device records the
+Origin, Label and Codename and asks before it accepts different ones, so
+these do not change.
 
 The published files:
 
@@ -95,7 +100,7 @@ container; the command waits until you answer yes.
 | Once: make the signing key | `apt\repo.cmd keygen` | `apt/repo.sh keygen` |
 | Check the tool | `apt\repo.cmd test` | `apt/repo.sh test` |
 | Copy the published repository | `git clone --depth 1 https://github.com/gaborgsomogyi-uconsole/apt.git apt\out\published` | the same, with `apt/out/published` |
-| Assemble and sign the repository from `kernel/out` | `apt\repo.cmd build --previous apt\out\published` | `apt/repo.sh build --previous apt/out/published` |
+| Assemble and sign the repository from `kernel/out` and `packages/out` | `apt\repo.cmd build --previous apt\out\published` | `apt/repo.sh build --previous apt/out/published` |
 | Check the signed repository | `apt\repo.cmd test --site apt\out\site` | `apt/repo.sh test --site apt/out/site` |
 | Upgrade a uConsole image from it | `apt\repo.cmd upgrade-test --image <image> --site apt\out\site` | `apt/repo.sh upgrade-test --image <image> --site apt/out/site` |
 | Publish it | the commands below, in Git Bash | the commands below |
@@ -103,7 +108,8 @@ container; the command waits until you answer yes.
 
 `keygen` and `build` ask for the passphrase, so they run in a terminal.
 `build` takes the kernel packages from `kernel/out` (`--packages` names
-another folder) and writes the repository to `apt/out/site`. With
+another folder) and the support packages from `packages/out`
+(`--support-packages`), and writes the repository to `apt/out/site`. With
 `--previous` naming a copy of the published repository, build keeps its
 earlier kernel version. The same package version with other content stops
 the build: a rebuild of a kernel version needs a new package revision
@@ -143,19 +149,22 @@ of these fails:
   every index file it lists.
 - The index lists every package file in the pool once, with its size and
   SHA256, and no other file; the packages are those of `kernel/out`
-  without `linux-libc-dev`, and the keyring package.
+  without `linux-libc-dev`, those of `packages/out`, and the keyring
+  package.
 - The keyring package holds the public key and the apt source entry,
   nothing else, and marks the entry as a configuration file.
 - `InRelease` and `Release.gpg` carry valid signatures of the key, checked
   with gpg.
 - apt, with sqv as on the uConsole, accepts the repository from a web
-  server with the keyring package's key, offers the meta packages, and
-  downloads packages identical to the pool's.
+  server with the keyring package's key, offers the meta and support
+  packages in the pool's versions, and downloads packages identical to the
+  pool's.
 - apt refuses the repository when an index changed after signing, when
   another key signed the Release, and when the Release has no signature,
   and refuses a package changed after signing.
-- With two older kernel versions in the earlier repository, the newest two
-  stay and the meta packages only in the newest version.
+- With two older kernel versions and an older `pinctrl` in the earlier
+  repository, the newest two kernel versions stay, and the meta and support
+  packages only in the newest version.
 
 `test --site` runs the file and apt checks on a built repository, against
 `keyring/signing-key.asc`.
@@ -168,10 +177,13 @@ install the new kernel and `apt-get upgrade` keeps it back; installing the
 meta packages installs it without removing any package; DKMS builds every
 module for it without the compiler warning; and `/boot/firmware` holds the
 new kernel after the install, after the old kernel is purged and after
-raspi-firmware is reinstalled. With `--published`, it gets the keyring
-package from the published repository, as a uConsole does, checks that it
-is the file of the copy that `--site` names, and installs the kernel from
-the published repository.
+raspi-firmware is reinstalled. Then it installs the support packages from
+the repository, without removing any package, and checks that
+`/usr/bin/pinctrl` belongs to the `pinctrl` package and that `systemctl`
+reports `uconsole-audio.service` as enabled. With `--published`, it gets
+the keyring package from the published repository, as a uConsole does,
+checks that it is the file of the copy that `--site` names, and installs
+the kernel from the published repository.
 
 Two messages in the `upgrade-test` log come from the test, not from the
 packages:
@@ -189,6 +201,11 @@ packages:
 ## Open work
 
 - Publishing has no command of its own: it is the git commands above.
+- `test --site` expects exactly the packages of `kernel/out` and
+  `packages/out` and the keyring package. After a `build --previous` that
+  keeps an older kernel version, it reports that version's packages as
+  unexpected; it does not yet know which packages the earlier repository
+  added.
 - Extending the key before it expires, and replacing it if it is lost or
   leaked, have no command yet. Extending means a new expiry on the key and
   the subkey, the public key exported again into `keyring/signing-key.asc`,

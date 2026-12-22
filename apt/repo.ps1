@@ -9,6 +9,7 @@ $imageTag = 'uconsole-apt-tool'
 $buildVolume = 'uconsole-kali-build'
 $outDir = Join-Path $here 'out'
 $packagesDir = Join-Path (Join-Path $repoDir 'kernel') 'out'
+$supportDir = Join-Path (Join-Path $repoDir 'packages') 'out'
 $keyDir = Join-Path $env:USERPROFILE '.uconsole-apt-key'
 $publicKey = Join-Path (Join-Path $here 'keyring') 'signing-key.asc'
 $previousDir = ''
@@ -19,25 +20,29 @@ $published = $false
 function Show-Usage {
 	Write-Host @"
 Usage: repo.cmd keygen [--key-dir DIR] [--out DIR]
-       repo.cmd build [--packages DIR] [--previous DIR] [--key-dir DIR] [--out DIR]
-       repo.cmd test [--packages DIR] [--site DIR] [--out DIR]
+       repo.cmd build [--packages DIR] [--support-packages DIR] [--previous DIR] [--key-dir DIR] [--out DIR]
+       repo.cmd test [--packages DIR] [--support-packages DIR] [--site DIR] [--out DIR]
        repo.cmd upgrade-test --image FILE [--site DIR] [--published] [--out DIR]
 
   keygen        Makes the repository's signing key in the key folder and
                 puts its public key into keyring\signing-key.asc. Asks for
                 a passphrase. Run it once.
-  build         Assembles the repository from the kernel packages into
-                <out>\site and signs it. Asks for the key's passphrase.
+  build         Assembles the repository from the kernel packages and the
+                support packages into <out>\site and signs it. Asks for
+                the key's passphrase.
   test          Runs keygen and build with a throwaway key and checks the
                 result, with apt among others; the repository it makes goes
                 to <out>\test-site. With --site, checks a built repository
                 against keyring\signing-key.asc.
   upgrade-test  Upgrades the kernel of a uConsole image from a repository,
-                by default <out>\test-site, the way a uConsole does it. With
+                by default <out>\test-site, the way a uConsole does it, and
+                installs the support packages. With
                 --published, from the published repository, of which
                 --site names the copy.
 
   --packages DIR  Kernel packages, default: $packagesDir
+  --support-packages DIR
+                  Support packages, default: $supportDir
   --key-dir DIR   Signing key folder, default: $keyDir
   --previous DIR  The published repository, whose kernels are kept
   --site DIR      A built repository
@@ -63,7 +68,7 @@ if (@('keygen', 'build', 'test', 'upgrade-test') -cnotcontains $command) {
 }
 for ($i = 1; $i -lt $args.Count; $i++) {
 	$arg = [string]$args[$i]
-	if (@('--packages', '--key-dir', '--previous', '--site', '--image', '--out') -ccontains $arg) {
+	if (@('--packages', '--support-packages', '--key-dir', '--previous', '--site', '--image', '--out') -ccontains $arg) {
 		if ($i + 1 -ge $args.Count) {
 			Write-Error "$arg needs a value"
 			exit 1
@@ -72,6 +77,7 @@ for ($i = 1; $i -lt $args.Count; $i++) {
 		$value = [string]$args[$i]
 		switch -CaseSensitive ($arg) {
 			'--packages' { $packagesDir = $value }
+			'--support-packages' { $supportDir = $value }
 			'--key-dir' { $keyDir = $value }
 			'--previous' { $previousDir = $value }
 			'--site' { $siteDir = $value }
@@ -144,7 +150,8 @@ switch -CaseSensitive ($command) {
 	'build' {
 		$keyDir = Resolve-Folder $keyDir 'Key folder'
 		$packagesDir = Resolve-Folder $packagesDir 'Kernel package folder'
-		$runArgs += @('-v', "${keyDir}:/key:ro", '-v', "${packagesDir}:/packages:ro")
+		$supportDir = Resolve-Folder $supportDir 'Support package folder'
+		$runArgs += @('-v', "${keyDir}:/key:ro", '-v', "${packagesDir}:/packages:ro", '-v', "${supportDir}:/support-packages:ro")
 		if ($previousDir) {
 			$previousDir = Resolve-Folder $previousDir 'Published repository folder'
 			$runArgs += @('-v', "${previousDir}:/previous:ro")
@@ -152,7 +159,8 @@ switch -CaseSensitive ($command) {
 	}
 	'test' {
 		$packagesDir = Resolve-Folder $packagesDir 'Kernel package folder'
-		$runArgs += @('-v', "${packagesDir}:/packages:ro")
+		$supportDir = Resolve-Folder $supportDir 'Support package folder'
+		$runArgs += @('-v', "${packagesDir}:/packages:ro", '-v', "${supportDir}:/support-packages:ro")
 		if ($siteDir) {
 			$siteDir = Resolve-Folder $siteDir 'Repository folder'
 			$runArgs += @('-v', "${siteDir}:/site:ro")

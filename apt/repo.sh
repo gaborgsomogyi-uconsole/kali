@@ -12,6 +12,7 @@ IMAGE_TAG="uconsole-apt-tool"
 BUILD_VOLUME="uconsole-kali-build"
 OUT_DIR="$HERE/out"
 PACKAGES_DIR="$REPO_DIR/kernel/out"
+SUPPORT_DIR="$REPO_DIR/packages/out"
 KEY_DIR="$HOME/.uconsole-apt-key"
 PUBLIC_KEY="$HERE/keyring/signing-key.asc"
 PREVIOUS_DIR=""
@@ -22,25 +23,29 @@ PUBLISHED=0
 usage() {
 	cat <<EOF
 Usage: $0 keygen [--key-dir DIR] [--out DIR]
-       $0 build [--packages DIR] [--previous DIR] [--key-dir DIR] [--out DIR]
-       $0 test [--packages DIR] [--site DIR] [--out DIR]
+       $0 build [--packages DIR] [--support-packages DIR] [--previous DIR] [--key-dir DIR] [--out DIR]
+       $0 test [--packages DIR] [--support-packages DIR] [--site DIR] [--out DIR]
        $0 upgrade-test --image FILE [--site DIR] [--published] [--out DIR]
 
   keygen        Makes the repository's signing key in the key folder and
                 puts its public key into keyring/signing-key.asc. Asks for
                 a passphrase. Run it once.
-  build         Assembles the repository from the kernel packages into
-                <out>/site and signs it. Asks for the key's passphrase.
+  build         Assembles the repository from the kernel packages and the
+                support packages into <out>/site and signs it. Asks for
+                the key's passphrase.
   test          Runs keygen and build with a throwaway key and checks the
                 result, with apt among others; the repository it makes goes
                 to <out>/test-site. With --site, checks a built repository
                 against keyring/signing-key.asc.
   upgrade-test  Upgrades the kernel of a uConsole image from a repository,
-                by default <out>/test-site, the way a uConsole does it. With
+                by default <out>/test-site, the way a uConsole does it, and
+                installs the support packages. With
                 --published, from the published repository, of which
                 --site names the copy.
 
   --packages DIR  Kernel packages, default: $PACKAGES_DIR
+  --support-packages DIR
+                  Support packages, default: $SUPPORT_DIR
   --key-dir DIR   Signing key folder, default: $KEY_DIR
   --previous DIR  The published repository, whose kernels are kept
   --site DIR      A built repository
@@ -78,13 +83,14 @@ keygen | build | test | upgrade-test) ;;
 esac
 while [ $# -gt 0 ]; do
 	case "$1" in
-	--packages | --key-dir | --previous | --site | --image | --out)
+	--packages | --support-packages | --key-dir | --previous | --site | --image | --out)
 		if [ $# -lt 2 ]; then
 			echo "$1 needs a value" >&2
 			exit 1
 		fi
 		case "$1" in
 		--packages) PACKAGES_DIR="$2" ;;
+		--support-packages) SUPPORT_DIR="$2" ;;
 		--key-dir) KEY_DIR="$2" ;;
 		--previous) PREVIOUS_DIR="$2" ;;
 		--site) SITE_DIR="$2" ;;
@@ -155,7 +161,8 @@ keygen)
 build)
 	KEY_DIR="$(folder "$KEY_DIR" "Key folder")"
 	PACKAGES_DIR="$(folder "$PACKAGES_DIR" "Kernel package folder")"
-	RUN_ARGS+=(-v "$KEY_DIR:/key:ro" -v "$PACKAGES_DIR:/packages:ro")
+	SUPPORT_DIR="$(folder "$SUPPORT_DIR" "Support package folder")"
+	RUN_ARGS+=(-v "$KEY_DIR:/key:ro" -v "$PACKAGES_DIR:/packages:ro" -v "$SUPPORT_DIR:/support-packages:ro")
 	if [ -n "$PREVIOUS_DIR" ]; then
 		PREVIOUS_DIR="$(folder "$PREVIOUS_DIR" "Published repository folder")"
 		RUN_ARGS+=(-v "$PREVIOUS_DIR:/previous:ro")
@@ -163,7 +170,8 @@ build)
 	;;
 test)
 	PACKAGES_DIR="$(folder "$PACKAGES_DIR" "Kernel package folder")"
-	RUN_ARGS+=(-v "$PACKAGES_DIR:/packages:ro")
+	SUPPORT_DIR="$(folder "$SUPPORT_DIR" "Support package folder")"
+	RUN_ARGS+=(-v "$PACKAGES_DIR:/packages:ro" -v "$SUPPORT_DIR:/support-packages:ro")
 	if [ -n "$SITE_DIR" ]; then
 		SITE_DIR="$(folder "$SITE_DIR" "Repository folder")"
 		RUN_ARGS+=(-v "$SITE_DIR:/site:ro")
