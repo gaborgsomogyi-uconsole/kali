@@ -11,7 +11,8 @@ REPO_DIR="$(dirname "$SCRIPTS_DIR")"
 IMAGE_TAG="uconsole-kali-builder"
 BUILD_VOLUME="uconsole-kali-build"
 WORKDIR="$SCRIPTS_DIR/kali-build-work"
-KERNEL_DEBS="$REPO_DIR/kernel/out"
+KERNEL_REPO="$REPO_DIR/apt"
+KERNEL_DEBS=""
 ARGS=()
 
 usage() {
@@ -23,8 +24,10 @@ Kali image and the finished image go to the workdir on this machine,
 default: $WORKDIR
 The working image is built in the workdir with Docker Engine on Linux,
 and in the Docker volume $BUILD_VOLUME with Docker Desktop.
-The uConsole kernel packages are taken from --kernel-debs, a folder on this
-machine, default: $KERNEL_DEBS (where ../../kernel/build.sh puts them)
+The uConsole kernel comes from its apt repository, as $KERNEL_REPO
+describes it, and the image keeps that repository as an apt source. With
+--kernel-debs it comes from a folder of kernel packages on this machine
+instead, such as kernel/out, where ../../kernel/build.sh puts them.
 
 Options of kali-build-cm4.sh, all passed through:
 
@@ -79,11 +82,18 @@ fi
 
 mkdir -p "$WORKDIR"
 WORKDIR="$(cd "$WORKDIR" && pwd)"
-if [ ! -d "$KERNEL_DEBS" ]; then
-	echo "Kernel package folder not found: $KERNEL_DEBS. Build the kernel first (kernel/build.sh)." >&2
-	exit 1
+if [ -n "$KERNEL_DEBS" ]; then
+	if [ ! -d "$KERNEL_DEBS" ]; then
+		echo "Kernel package folder not found: $KERNEL_DEBS. Build the kernel first (kernel/build.sh)." >&2
+		exit 1
+	fi
+	KERNEL_DEBS="$(cd "$KERNEL_DEBS" && pwd)"
+	KERNEL_ARGS=(-v "$KERNEL_DEBS:/kernel-debs:ro")
+	KERNEL_SCRIPT_ARGS=(--kernel-debs /kernel-debs)
+else
+	KERNEL_ARGS=(-v "$KERNEL_REPO:/apt:ro")
+	KERNEL_SCRIPT_ARGS=(--kernel-repo /apt)
 fi
-KERNEL_DEBS="$(cd "$KERNEL_DEBS" && pwd)"
 
 echo "== Building the $IMAGE_TAG container image =="
 docker build -t "$IMAGE_TAG" "$HERE"
@@ -129,9 +139,9 @@ docker run --rm --init --privileged \
 	-e "BUILD_COMMIT=$BUILD_COMMIT" \
 	-v "$WORKDIR:/work" \
 	${BUILD_DIR_ARGS[@]+"${BUILD_DIR_ARGS[@]}"} \
-	-v "$KERNEL_DEBS:/kernel-debs:ro" \
+	"${KERNEL_ARGS[@]}" \
 	-v "$SCRIPTS_DIR/kali-build-cm4.sh:/src/kali-build-cm4.sh:ro" \
 	"$IMAGE_TAG" --workdir /work ${SCRIPT_BUILD_DIR_ARGS[@]+"${SCRIPT_BUILD_DIR_ARGS[@]}"} \
-	--kernel-debs /kernel-debs "${ARGS[@]}"
+	"${KERNEL_SCRIPT_ARGS[@]}" "${ARGS[@]}"
 
 echo "Output files are in $WORKDIR"

@@ -18,7 +18,8 @@ sudo apt update
 sudo apt install linux-image-uconsole-rpi-v8 linux-headers-uconsole-rpi-v8
 ```
 
-The first package, the keyring package, installs the key that signs the
+Images built with [`../image`](../image) have this done already. The
+first package, the keyring package, installs the key that signs the
 repository as `/usr/share/keyrings/gaborgsomogyi-uconsole-archive-keyring.gpg`
 and the repository's apt source entry as
 `/etc/apt/sources.list.d/gaborgsomogyi-uconsole.sources`. The two meta
@@ -37,7 +38,9 @@ keeps it back, as it installs no new packages.
 `linux-libc-dev`, which the kernel build makes too, stays out: Kali has
 its own package of that name, and ours would compete with it.
 
-[repo.env](repo.env) sets the repository's identity: its URL, and the
+`REPO_KERNEL_PACKAGES` in [repo.env](repo.env) names the meta packages a
+uConsole installs from the repository; the image build installs them.
+repo.env also sets the repository's identity: its URL, and the
 Release fields Origin `gaborgsomogyi-uconsole`, Label `uConsole`, Suite and
 Codename `kali`, Component `main` and Architectures `arm64`. apt on a
 device records these and asks before it accepts different ones, so they

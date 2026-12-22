@@ -2,9 +2,12 @@
 
 [`../kali-build-cm4.sh`](../kali-build-cm4.sh) turns the official Kali Linux
 Raspberry Pi arm64 image into a uConsole CM4 image. It replaces Kali's
-kernels with the uConsole kernel packages built in [`../../kernel`](../../kernel),
-adds the hardware overlays, sets the screen rotation and, with
-`--with-4g`, adds support for the 4G extension. When the kernel packages
+kernels with the uConsole kernel from its signed apt repository
+([`../../apt`](../../apt)), adds the hardware overlays, sets the screen
+rotation and, with `--with-4g`, adds support for the 4G extension. The
+repository's keyring package has to carry exactly the key in
+`apt/keyring/signing-key.asc`; it stays installed, so apt on the uConsole
+upgrades the kernel from the repository. When the kernel packages
 name an older version of an installed package as incompatible (their
 `Breaks` field, for example for Kali's nexmon Wi-Fi driver), that package
 is upgraded from Kali's archive along with the kernel; the build stops if
@@ -18,16 +21,17 @@ macOS and Linux alike and needs nothing on the host besides Docker.
 
 ## Quick start
 
-Build the kernel packages first ([`../../kernel`](../../kernel)): the
-image build takes them from `kernel/out` unless `--kernel-debs` names
-another folder.
+The kernel comes from the published apt repository, so no kernel build
+is needed. To build the image with kernel packages from a folder instead,
+for example an unpublished kernel from `kernel/out`, add `--kernel-debs`
+with that folder; the image then gets no apt source for the kernel.
 
 | Host | Command (from the repo root) |
 |---|---|
 | Windows (Docker Desktop) | `image\kali-build-docker\build.cmd build --with-4g` |
 | macOS (Docker Desktop) | `image/kali-build-docker/build.sh build --with-4g` |
 | Linux (Docker Engine) | `image/kali-build-docker/build.sh build --with-4g` |
-| Linux, without Docker | `sudo image/kali-build-cm4.sh build --kernel-debs kernel/out --with-4g` |
+| Linux, without Docker | `sudo image/kali-build-cm4.sh build --kernel-repo apt --with-4g` |
 
 Leave out `--with-4g` for an image without 4G extension support. The result
 is `kali-linux-<version>-uconsole-cm4-arm64[-4g].img` plus a bzip2-compressed
@@ -134,9 +138,10 @@ Run `release.cmd --help` or `release.sh --help` for every option.
    required: the build attaches the Kali image as loop devices, mounts its
    partitions and chroots into them, and none of that is allowed in a normal
    container.
-3. The workdir is mounted at `/work` in the container, the kernel package
-   folder at `/kernel-debs` (read-only), and the repo's `kali-build-cm4.sh`
-   at `/src`. With Docker Desktop the `uconsole-kali-build` volume is
+3. The workdir is mounted at `/work` in the container, the repo's `apt`
+   folder at `/apt` (with `--kernel-debs`, the kernel package folder at
+   `/kernel-debs` instead), both read-only, and the repo's
+   `kali-build-cm4.sh` at `/src`. With Docker Desktop the `uconsole-kali-build` volume is
    mounted at `/build`, where the working image is built. Editing the
    script needs no image rebuild.
 4. The chroot steps run arm64 programs from the Kali image. On an arm64
@@ -156,8 +161,8 @@ Run `release.cmd --help` or `release.sh --help` for every option.
 ## Troubleshooting
 
 - **The build waits right after it starts**: Docker Desktop may ask
-  whether it may share the workdir, the kernel package folder and the
-  script with the container; answer yes. It keeps the approved folders in
+  whether it may share the workdir, the `apt` folder (or the kernel
+  package folder) and the script with the container; answer yes. It keeps the approved folders in
   its settings.
 - **"Not enough free space"**: the message names the folder. For the
   workdir, point `--workdir` at a drive with more room. For Docker's volume

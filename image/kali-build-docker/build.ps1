@@ -11,7 +11,8 @@ $repoDir = Split-Path -Parent $scriptsDir
 $imageTag = 'uconsole-kali-builder'
 $buildVolume = 'uconsole-kali-build'
 $workDir = Join-Path $scriptsDir 'kali-build-work'
-$kernelDebs = Join-Path (Join-Path $repoDir 'kernel') 'out'
+$kernelRepo = Join-Path $repoDir 'apt'
+$kernelDebs = ''
 $buildArgs = @()
 
 function Show-Usage {
@@ -23,13 +24,15 @@ Runs kali-build-cm4.sh in a privileged Docker container. The downloaded
 Kali image and the finished image go to the workdir on this machine,
 default: $workDir
 The working image is built in the Docker volume $buildVolume.
-The uConsole kernel packages are taken from --kernel-debs, a folder on this
-machine, default: $kernelDebs (where kernel\build.cmd puts them)
+The uConsole kernel comes from its apt repository, as $kernelRepo
+describes it, and the image keeps that repository as an apt source. With
+--kernel-debs it comes from a folder of kernel packages on this machine
+instead, such as kernel\out, where kernel\build.cmd puts them.
 
 Options of kali-build-cm4.sh, all passed through:
   build               Required command.
   --with-4g, -4       Add support for the uConsole 4G extension.
-  --kernel-debs, -k DIR  Folder with the uConsole kernel packages.
+  --kernel-debs, -k DIR  Folder with the uConsole kernel packages, instead of the apt repository.
   --force, -f         Re-download the Kali image.
   --workdir, -w DIR   Where the download and the finished image go (a folder on this machine).
   --image-url, -u URL Kali RPi arm64 image URL (skips the checksum check).
@@ -85,11 +88,19 @@ if ($LASTEXITCODE -ne 0) {
 
 New-Item -ItemType Directory -Force -Path $workDir | Out-Null
 $workDir = (Resolve-Path -LiteralPath $workDir).Path
-if (-not (Test-Path -LiteralPath $kernelDebs -PathType Container)) {
+if ($kernelDebs -and -not (Test-Path -LiteralPath $kernelDebs -PathType Container)) {
 	Write-Error "Kernel package folder not found: $kernelDebs. Build the kernel first (kernel\build.cmd)."
 	exit 1
 }
-$kernelDebs = (Resolve-Path -LiteralPath $kernelDebs).Path
+if ($kernelDebs) {
+	$kernelDebs = (Resolve-Path -LiteralPath $kernelDebs).Path
+	$kernelArgs = @('-v', "${kernelDebs}:/kernel-debs:ro")
+	$kernelScriptArgs = @('--kernel-debs', '/kernel-debs')
+}
+else {
+	$kernelArgs = @('-v', "${kernelRepo}:/apt:ro")
+	$kernelScriptArgs = @('--kernel-repo', '/apt')
+}
 
 Write-Host "== Building the $imageTag container image =="
 & docker build -t $imageTag $here
@@ -117,10 +128,11 @@ $runArgs += @(
 	'-e', "BUILD_COMMIT=$buildCommit",
 	'-v', "${workDir}:/work",
 	'-v', "${buildVolume}:/build",
-	'-v', "${kernelDebs}:/kernel-debs:ro",
-	'-v', "$(Join-Path $scriptsDir 'kali-build-cm4.sh'):/src/kali-build-cm4.sh:ro",
-	$imageTag, '--workdir', '/work', '--build-dir', '/build', '--kernel-debs', '/kernel-debs'
+	'-v', "$(Join-Path $scriptsDir 'kali-build-cm4.sh'):/src/kali-build-cm4.sh:ro"
 )
+$runArgs += $kernelArgs
+$runArgs += @($imageTag, '--workdir', '/work', '--build-dir', '/build')
+$runArgs += $kernelScriptArgs
 $runArgs += $buildArgs
 
 Write-Host "== Running the build (workdir $workDir is /work in the container) =="

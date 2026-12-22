@@ -14,7 +14,8 @@ DKMS can't build modules such as Kali's nexmon Wi-Fi driver.
 Here the uConsole kernel, Raspberry Pi's kernel with the community's
 uConsole drivers on top, is built as standard `linux-image` and
 `linux-headers` packages, which raspi-firmware's hooks install like Kali's
-own kernels, and the image is built with those.
+own kernels. They are published in a signed apt repository, from which the
+image gets the kernel and the uConsole later gets new kernel versions.
 
 ## What is where
 
@@ -30,15 +31,17 @@ own kernels, and the image is built with those.
 Everything runs in Docker: Docker Desktop on Windows and macOS, Docker
 Engine on Linux.
 
-1. Build the kernel packages: `kernel\build.cmd` on Windows,
-   `kernel/build.sh` on Linux and macOS. They go to `kernel/out/`.
-2. Build the image: `image\kali-build-docker\build.cmd build --with-4g` on
+1. Build the image: `image\kali-build-docker\build.cmd build --with-4g` on
    Windows, `image/kali-build-docker/build.sh build --with-4g` on Linux and
    macOS. Leave out `--with-4g` for an image without 4G extension support.
-   See [image/kali-build-docker/README.md](image/kali-build-docker/README.md)
+   The kernel comes from the published apt repository; see
+   [image/kali-build-docker/README.md](image/kali-build-docker/README.md)
    for disk space and options.
-3. Write the image to a microSD card, boot the uConsole and go through
+2. Write the image to a microSD card, boot the uConsole and go through
    [hw-test/CHECKLIST.md](hw-test/CHECKLIST.md).
+
+A new kernel version is built in [kernel/](kernel/) and published with
+[apt/](apt/).
 
 ## Open work
 
@@ -47,8 +50,3 @@ Engine on Linux.
   no Kali package provides.
 - 4G extension: the `uconsole-4g-cm4` helper switches the modem on and off
   with `pinctrl` too, so it can't work on Kali as it is.
-- Kernel updates through apt: the signed repository that [apt/](apt/)
-  makes is published at https://gaborgsomogyi-uconsole.github.io/apt, and
-  a uConsole moves over to it with one package. The image build still
-  installs the kernel packages from local files; installing them from the
-  repository is the next step.

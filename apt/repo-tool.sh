@@ -54,7 +54,7 @@ hand_over() {
 # shellcheck source=repo.env
 . <(tr -d '\r' <"$SRC/repo.env")
 for var in REPO_URL REPO_ORIGIN REPO_LABEL REPO_SUITE REPO_CODENAME REPO_COMPONENT \
-	REPO_ARCHITECTURES REPO_DESCRIPTION REPO_HOMEPAGE REPO_KEEP_KERNELS KEY_UID KEY_EXPIRE \
+	REPO_ARCHITECTURES REPO_DESCRIPTION REPO_HOMEPAGE REPO_KEEP_KERNELS REPO_KERNEL_PACKAGES KEY_UID KEY_EXPIRE \
 	KEYRING_PACKAGE KEYRING_VERSION MAINTAINER; do
 	[ -n "${!var:-}" ] || fail "$var is not set in repo.env"
 done
@@ -377,6 +377,9 @@ check_site() { # <site folder> <public key>
 	done; echo "$KEYRING_PACKAGE $KEYRING_VERSION")"
 	actual="$(awk '/^Package: / {p = $2} /^Version: / {print p, $2}' "$site/$INDEX_DIR/Packages")"
 	expect "Packages in the repository" "$(sort <<<"$expected")" "$(sort <<<"$actual")"
+	expected="$(tr ' ' '\n' <<<"$REPO_KERNEL_PACKAGES" | sort)"
+	expect "The meta packages of REPO_KERNEL_PACKAGES in the repository" "$expected" \
+		"$(awk '/^Package: / {print $2}' "$site/$INDEX_DIR/Packages" | grep -x -F "$expected" | sort -u)"
 
 	# The keyring package: the public key and the source entry, nothing else.
 	tmp="$(mktemp -d)"

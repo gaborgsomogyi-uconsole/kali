@@ -26,6 +26,7 @@ FOURG_DEB_SHA256="fbcdef403bdd45fb19a7c9801f1a32bbb7827940a031fc4fba4ed6bbd577c3
 WORKDIR="$SCRIPT_DIR/kali-build-work"
 BUILD_DIR=""
 KERNEL_DEBS=""
+KERNEL_REPO=""
 WITH_4G=0
 FORCE=0
 EXTRA_SIZE_GB=8
@@ -33,15 +34,23 @@ COMMAND=""
 
 usage() {
 	cat <<EOF
-Usage: $0 build --kernel-debs|-k DIR [--with-4g|-4] [--force|-f] [--workdir|-w DIR] [--build-dir|-b DIR] [--image-url|-u URL] [--extra-size|-s GB]
+Usage: $0 build (--kernel-repo|-r DIR | --kernel-debs|-k DIR) [--with-4g|-4] [--force|-f] [--workdir|-w DIR] [--build-dir|-b DIR] [--image-url|-u URL] [--extra-size|-s GB]
 
   build             Required command. This is currently the only supported
                     command.
+  --kernel-repo, -r DIR
+                    Install the uConsole kernel from its apt repository,
+                    described by DIR, the ../apt folder: repo.env names the
+                    repository, and keyring/signing-key.asc is the key that
+                    the repository's keyring package has to carry. The
+                    image keeps the repository as an apt source, so apt
+                    upgrades the kernel from it.
   --kernel-debs, -k DIR
-                    Folder with the uConsole kernel packages to install:
+                    Instead, install the uConsole kernel packages in DIR:
                     one linux-image-<release> of the rpi-v8 flavour, its
                     linux-headers package and the two meta packages, as
-                    ../kernel builds them (required).
+                    ../kernel builds them. The image gets no apt source
+                    for them.
   --with-4g, -4     Install pppoe + uconsole-4g-util-cm4 and blacklist
                     qmi_wwan/cdc_wdm for the uConsole 4G extension.
   --force, -f       Re-download the Kali image even if a (possibly
@@ -76,6 +85,10 @@ while [ $# -gt 0 ]; do
 	--force | -f) FORCE=1 ;;
 	--kernel-debs | -k)
 		KERNEL_DEBS="$2"
+		shift
+		;;
+	--kernel-repo | -r)
+		KERNEL_REPO="$2"
 		shift
 		;;
 	--workdir | -w)
@@ -141,52 +154,127 @@ if [ ${#MISSING[@]} -gt 0 ]; then
 	exit 1
 fi
 
-# The kernel packages are checked before the long download: exactly one
-# linux-image package of the rpi-v8 flavour, the linux-headers package of
-# the same release and version (DKMS needs it to build modules such as
-# Kali's nexmon Wi-Fi driver), and the two meta packages of that version,
-# through which apt upgrades to later kernel versions.
-if [ -z "$KERNEL_DEBS" ]; then
-	echo "--kernel-debs is required: the folder with the uConsole kernel packages (see ../kernel)." >&2
+if [ -n "$KERNEL_REPO" ] && [ -n "$KERNEL_DEBS" ]; then
+	echo "Give either --kernel-repo or --kernel-debs, not both." >&2
 	exit 1
 fi
-if [ ! -d "$KERNEL_DEBS" ]; then
-	echo "Kernel package folder not found: $KERNEL_DEBS" >&2
+if [ -z "$KERNEL_REPO" ] && [ -z "$KERNEL_DEBS" ]; then
+	echo "--kernel-repo or --kernel-debs is required: where the uConsole kernel comes from." >&2
 	exit 1
 fi
-KERNEL_IMAGE_DEB=""
-# A kernel release starts with its version number; the meta packages'
-# names (linux-image-uconsole-rpi-v8) do not.
-for f in "$KERNEL_DEBS"/linux-image-[0-9]*-rpi-v8_*_arm64.deb; do
-	[ -f "$f" ] || continue
-	if [ -n "$KERNEL_IMAGE_DEB" ]; then
-		echo "More than one linux-image-<release>-rpi-v8 package in $KERNEL_DEBS; keep only the one to install." >&2
+
+# The repository's keyring package is fetched and checked before the long
+# download. It installs the repository's key and apt source entry in the
+# image, so it has to carry exactly the key that this checkout names:
+# keyring/signing-key.asc, whose armored body is the keyring file.
+check_keyring_package() { # <keyring package> <armored public key>
+	local root
+	root="$(mktemp -d)"
+	dpkg-deb -x "$1" "$root"
+	python3 - "$2" "$root/usr/share/keyrings/$KEYRING_PACKAGE.gpg" <<'PYEOF'
+import base64, sys
+armored, keyring = sys.argv[1], sys.argv[2]
+body, state = [], "before"
+for line in open(armored, encoding="ascii").read().splitlines():
+    if state == "before":
+        if line.startswith("-----BEGIN PGP PUBLIC KEY BLOCK-----"):
+            state = "headers"
+    elif state == "headers":
+        if line.strip() == "":
+            state = "body"
+    elif line.startswith("=") or line.startswith("-----END"):
+        break
+    else:
+        body.append(line.strip())
+try:
+    carried = open(keyring, "rb").read()
+except OSError:
+    carried = None
+if not body or base64.b64decode("".join(body)) != carried:
+    sys.exit("The keyring package does not carry the key of " + armored)
+PYEOF
+	rm -rf "$root"
+}
+
+if [ -n "$KERNEL_REPO" ]; then
+	for f in "$KERNEL_REPO/repo.env" "$KERNEL_REPO/keyring/signing-key.asc"; do
+		if [ ! -f "$f" ]; then
+			echo "Not found: $f. --kernel-repo names the apt folder of this repository." >&2
+			exit 1
+		fi
+	done
+	# repo.env may have CRLF line endings in a Windows checkout. Only the
+	# values the image build needs are taken from it.
+	{
+		read -r KERNEL_REPO_URL
+		read -r KEYRING_PACKAGE
+		read -r KERNEL_META_PKGS
+	} < <(set -a && . <(tr -d '\r' <"$KERNEL_REPO/repo.env") &&
+		printf '%s\n' "${REPO_URL:-}" "${KEYRING_PACKAGE:-}" "${REPO_KERNEL_PACKAGES:-}")
+	if [ -z "$KERNEL_REPO_URL" ] || [ -z "$KEYRING_PACKAGE" ] || [ -z "$KERNEL_META_PKGS" ]; then
+		echo "$KERNEL_REPO/repo.env must set REPO_URL, KEYRING_PACKAGE and REPO_KERNEL_PACKAGES." >&2
 		exit 1
 	fi
-	KERNEL_IMAGE_DEB="$f"
-done
-if [ -z "$KERNEL_IMAGE_DEB" ]; then
-	echo "No linux-image-<release>-rpi-v8 package in $KERNEL_DEBS. Build the kernel first (../kernel)." >&2
-	exit 1
-fi
-KERNEL_IMAGE_PKG="$(dpkg-deb -f "$KERNEL_IMAGE_DEB" Package)"
-KERNEL_PKG_VERSION="$(dpkg-deb -f "$KERNEL_IMAGE_DEB" Version)"
-KREL="${KERNEL_IMAGE_PKG#linux-image-}"
-KERNEL_HEADERS_DEB="$KERNEL_DEBS/linux-headers-${KREL}_${KERNEL_PKG_VERSION}_arm64.deb"
-# The meta packages are named after the release without its version:
-# uconsole-rpi-v8.
-KERNEL_FLAVOUR="${KREL#*-}"
-KERNEL_META_DEBS=(
-	"$KERNEL_DEBS/linux-image-${KERNEL_FLAVOUR}_${KERNEL_PKG_VERSION}_arm64.deb"
-	"$KERNEL_DEBS/linux-headers-${KERNEL_FLAVOUR}_${KERNEL_PKG_VERSION}_arm64.deb"
-)
-for f in "$KERNEL_HEADERS_DEB" "${KERNEL_META_DEBS[@]}"; do
-	if [ ! -f "$f" ]; then
-		echo "$(basename "$KERNEL_IMAGE_DEB") has no matching $(basename "$f") in $KERNEL_DEBS." >&2
+	# The meta packages are named after the release without its version:
+	# linux-image-uconsole-rpi-v8.
+	KERNEL_FLAVOUR="$(tr ' ' '\n' <<<"$KERNEL_META_PKGS" | sed -n 's/^linux-image-//p')"
+	if [ -z "$KERNEL_FLAVOUR" ]; then
+		echo "REPO_KERNEL_PACKAGES in $KERNEL_REPO/repo.env names no linux-image package." >&2
 		exit 1
 	fi
-done
-echo "Kernel to install: $KREL, package version $KERNEL_PKG_VERSION"
+	KEYRING_DEB="$(mktemp -d)/$KEYRING_PACKAGE.deb"
+	echo "Fetching the keyring package: $KERNEL_REPO_URL/$KEYRING_PACKAGE.deb"
+	curl -fsSL -o "$KEYRING_DEB" "$KERNEL_REPO_URL/$KEYRING_PACKAGE.deb"
+	check_keyring_package "$KEYRING_DEB" "$KERNEL_REPO/keyring/signing-key.asc"
+	echo "The keyring package carries the key of keyring/signing-key.asc"
+	echo "Kernel to install: the newest in $KERNEL_REPO_URL, through $KERNEL_META_PKGS"
+fi
+
+# With --kernel-debs, the kernel packages are checked before the long
+# download: exactly one linux-image package of the rpi-v8 flavour, the
+# linux-headers package of the same release and version (DKMS needs it to
+# build modules such as Kali's nexmon Wi-Fi driver), and the two meta
+# packages of that version, through which apt upgrades to later kernel
+# versions.
+if [ -n "$KERNEL_DEBS" ]; then
+	if [ ! -d "$KERNEL_DEBS" ]; then
+		echo "Kernel package folder not found: $KERNEL_DEBS" >&2
+		exit 1
+	fi
+	KERNEL_IMAGE_DEB=""
+	# A kernel release starts with its version number; the meta packages'
+	# names (linux-image-uconsole-rpi-v8) do not.
+	for f in "$KERNEL_DEBS"/linux-image-[0-9]*-rpi-v8_*_arm64.deb; do
+		[ -f "$f" ] || continue
+		if [ -n "$KERNEL_IMAGE_DEB" ]; then
+			echo "More than one linux-image-<release>-rpi-v8 package in $KERNEL_DEBS; keep only the one to install." >&2
+			exit 1
+		fi
+		KERNEL_IMAGE_DEB="$f"
+	done
+	if [ -z "$KERNEL_IMAGE_DEB" ]; then
+		echo "No linux-image-<release>-rpi-v8 package in $KERNEL_DEBS. Build the kernel first (../kernel)." >&2
+		exit 1
+	fi
+	KERNEL_IMAGE_PKG="$(dpkg-deb -f "$KERNEL_IMAGE_DEB" Package)"
+	KERNEL_PKG_VERSION="$(dpkg-deb -f "$KERNEL_IMAGE_DEB" Version)"
+	KREL="${KERNEL_IMAGE_PKG#linux-image-}"
+	KERNEL_HEADERS_DEB="$KERNEL_DEBS/linux-headers-${KREL}_${KERNEL_PKG_VERSION}_arm64.deb"
+	# The meta packages are named after the release without its version:
+	# uconsole-rpi-v8.
+	KERNEL_FLAVOUR="${KREL#*-}"
+	KERNEL_META_DEBS=(
+		"$KERNEL_DEBS/linux-image-${KERNEL_FLAVOUR}_${KERNEL_PKG_VERSION}_arm64.deb"
+		"$KERNEL_DEBS/linux-headers-${KERNEL_FLAVOUR}_${KERNEL_PKG_VERSION}_arm64.deb"
+	)
+	for f in "$KERNEL_HEADERS_DEB" "${KERNEL_META_DEBS[@]}"; do
+		if [ ! -f "$f" ]; then
+			echo "$(basename "$KERNEL_IMAGE_DEB") has no matching $(basename "$f") in $KERNEL_DEBS." >&2
+			exit 1
+		fi
+	done
+	echo "Kernel to install: $KREL, package version $KERNEL_PKG_VERSION"
+fi
 
 # The commit this build comes from, recorded in the image's .info file so a
 # release can be tied to exact sources. The Docker wrappers pass it in (the
@@ -537,9 +625,25 @@ fi
 echo "== Updating the package lists =="
 chroot "$MNT" apt-get update
 
-echo "== Installing the uConsole kernel $KREL =="
-mkdir -p "$MNT/tmp/uconsole-kernel"
-cp "$KERNEL_IMAGE_DEB" "$KERNEL_HEADERS_DEB" "${KERNEL_META_DEBS[@]}" "$MNT/tmp/uconsole-kernel/"
+if [ -n "$KERNEL_REPO" ]; then
+	echo "== Installing the uConsole kernel from $KERNEL_REPO_URL =="
+	# The keyring package adds the repository's key and apt source entry.
+	cp "$KEYRING_DEB" "$MNT/tmp/"
+	chroot "$MNT" apt-get install -y "/tmp/$KEYRING_PACKAGE.deb"
+	rm -f "$MNT/tmp/$KEYRING_PACKAGE.deb"
+	chroot "$MNT" apt-get update
+	read -r -a KERNEL_INSTALL <<<"$KERNEL_META_PKGS"
+else
+	echo "== Installing the uConsole kernel $KREL =="
+	mkdir -p "$MNT/tmp/uconsole-kernel"
+	cp "$KERNEL_IMAGE_DEB" "$KERNEL_HEADERS_DEB" "${KERNEL_META_DEBS[@]}" "$MNT/tmp/uconsole-kernel/"
+	KERNEL_INSTALL=(
+		"/tmp/uconsole-kernel/$(basename "$KERNEL_IMAGE_DEB")"
+		"/tmp/uconsole-kernel/$(basename "$KERNEL_HEADERS_DEB")"
+		"/tmp/uconsole-kernel/$(basename "${KERNEL_META_DEBS[0]}")"
+		"/tmp/uconsole-kernel/$(basename "${KERNEL_META_DEBS[1]}")"
+	)
+fi
 # DKMS runs one compiler job per CPU. On a non-arm64 host every job in the
 # chroot runs under emulation, and Kali's nexmon Wi-Fi module then needs up
 # to about 380 MiB per job, so many CPUs with little memory (a Docker
@@ -554,12 +658,6 @@ DKMS_JOBS_CONF="$MNT/etc/dkms/framework.conf.d/zz-image-build-jobs.conf"
 mkdir -p "$(dirname "$DKMS_JOBS_CONF")"
 echo "parallel_jobs=$DKMS_JOBS" >"$DKMS_JOBS_CONF"
 echo "DKMS compiler jobs during the build: $DKMS_JOBS"
-KERNEL_INSTALL=(
-	"/tmp/uconsole-kernel/$(basename "$KERNEL_IMAGE_DEB")"
-	"/tmp/uconsole-kernel/$(basename "$KERNEL_HEADERS_DEB")"
-	"/tmp/uconsole-kernel/$(basename "${KERNEL_META_DEBS[0]}")"
-	"/tmp/uconsole-kernel/$(basename "${KERNEL_META_DEBS[1]}")"
-)
 # The kernel packages name older versions of packages that do not work
 # with them in their Breaks field, such as a DKMS module that no longer
 # builds for the kernel; apt upgrades those from Kali's archive along with
@@ -575,8 +673,20 @@ fi
 # builds its modules for the new kernel, initramfs-tools writes its
 # initramfs, and raspi-firmware copies kernel, initramfs, device trees and
 # overlays into /boot/firmware.
-chroot "$MNT" apt-get install -y "${KERNEL_INSTALL[@]}"
+chroot "$MNT" apt-get install -y -o APT::Keep-Downloaded-Packages=false "${KERNEL_INSTALL[@]}"
 rm -rf "$MNT/tmp/uconsole-kernel"
+if [ -n "$KERNEL_REPO" ]; then
+	# The kernel release and package version are those the installed meta
+	# package depends on: "linux-image-<release> (= <version>)".
+	KERNEL_META_DEPENDS="$(chroot "$MNT" dpkg-query -W -f '${Depends}' "linux-image-$KERNEL_FLAVOUR")"
+	KREL="$(sed -n -E 's/^linux-image-([^ ,]+) \(= [^)]+\)$/\1/p' <<<"$KERNEL_META_DEPENDS")"
+	if [ -z "$KREL" ]; then
+		echo "linux-image-$KERNEL_FLAVOUR depends on '$KERNEL_META_DEPENDS', not on exactly one kernel" >&2
+		exit 1
+	fi
+	KERNEL_PKG_VERSION="$(chroot "$MNT" dpkg-query -W -f '${Version}' "linux-image-$KREL")"
+	echo "Installed kernel: $KREL, package version $KERNEL_PKG_VERSION"
+fi
 # Builds any DKMS module the kernel's own hook could not yet build because
 # the headers were configured after the kernel.
 chroot "$MNT" dkms autoinstall -k "$KREL"
@@ -736,6 +846,25 @@ if [ "$INSTALLED_KERNEL_PKGS" != "$EXPECTED_KERNEL_PKGS" ]; then
 	echo "The installed linux-image packages should be $EXPECTED_KERNEL_PKGS but are: $INSTALLED_KERNEL_PKGS" >&2
 	exit 1
 fi
+# From the repository, the keyring package stays installed, and apt takes
+# the meta packages, and so later kernel versions, from the repository.
+if [ -n "$KERNEL_REPO" ]; then
+	if [ "$(chroot "$MNT" dpkg-query -W -f '${db:Status-Abbrev}' "$KEYRING_PACKAGE" 2>/dev/null)" != "ii " ]; then
+		echo "$KEYRING_PACKAGE is not installed" >&2
+		exit 1
+	fi
+	for pkg in $KERNEL_META_PKGS; do
+		# apt-cache policy lists the source as "500 <URL> <suite>/<component> ...".
+		# Read whole, as grep -q ending the pipe early would fail it under
+		# pipefail.
+		POLICY="$(chroot "$MNT" apt-cache policy "$pkg")"
+		if ! grep -q -F " $KERNEL_REPO_URL " <<<"$POLICY"; then
+			echo "apt does not take $pkg from $KERNEL_REPO_URL" >&2
+			exit 1
+		fi
+	done
+	echo "$KEYRING_PACKAGE is installed; apt takes $KERNEL_META_PKGS from $KERNEL_REPO_URL"
+fi
 
 # Every file raspi-firmware's hooks manage in /boot/firmware must be
 # byte-identical to the one the uConsole kernel package installed.
@@ -816,12 +945,20 @@ echo "== Writing build info: $(basename "$BUILD_INFO_PATH") =="
 	echo "Base image SHA256: ${IMG_SHA256:-not checked}"
 	echo "4G extension support: $([ "$WITH_4G" = 1 ] && echo yes || echo no)"
 	echo "Kernel: $KREL, package version $KERNEL_PKG_VERSION"
-	echo "Kernel packages:"
-	(cd "$KERNEL_DEBS" && sha256sum -- "$(basename "$KERNEL_IMAGE_DEB")" "$(basename "$KERNEL_HEADERS_DEB")" \
-		"$(basename "${KERNEL_META_DEBS[0]}")" "$(basename "${KERNEL_META_DEBS[1]}")") | sed 's/^/  /'
-	if [ -f "$KERNEL_DEBS/BUILDINFO" ]; then
-		echo "Kernel build info:"
-		sed 's/^/  /' "$KERNEL_DEBS/BUILDINFO"
+	if [ -n "$KERNEL_REPO" ]; then
+		echo "Kernel repository: $KERNEL_REPO_URL"
+		echo "Kernel packages, with their SHA256 from the repository's signed index:"
+		for pkg in "linux-image-$KREL" "linux-headers-$KREL" $KERNEL_META_PKGS "$KEYRING_PACKAGE"; do
+			echo "  $(chroot "$MNT" apt-cache show --no-all-versions "$pkg" | sed -n 's/^SHA256: //p' | head -n 1)  $pkg"
+		done
+	else
+		echo "Kernel packages:"
+		(cd "$KERNEL_DEBS" && sha256sum -- "$(basename "$KERNEL_IMAGE_DEB")" "$(basename "$KERNEL_HEADERS_DEB")" \
+			"$(basename "${KERNEL_META_DEBS[0]}")" "$(basename "${KERNEL_META_DEBS[1]}")") | sed 's/^/  /'
+		if [ -f "$KERNEL_DEBS/BUILDINFO" ]; then
+			echo "Kernel build info:"
+			sed 's/^/  /' "$KERNEL_DEBS/BUILDINFO"
+		fi
 	fi
 	echo
 	echo "Packages:"
