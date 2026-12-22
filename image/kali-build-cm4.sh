@@ -685,15 +685,25 @@ chroot "$MNT" apt-get update
 echo "== Upgrading every package to Kali rolling's current version =="
 # Kali's release image is as old as its release. The upgrade brings every
 # package to the version the uConsole gets with its first full upgrade,
-# so the image is tested as it will run. A package the upgrade would
-# remove stops the build: each removal needs a decision. Configuration
-# files changed in Kali's image stay as they are (--force-confold); those
-# left unchanged take the new version (--force-confdef).
-REMOVED_PKGS="$(chroot "$MNT" apt-get -s full-upgrade | awk '/^(Purg|Remv) / {print $2}')"
-if [ -n "$REMOVED_PKGS" ]; then
-	echo "Upgrading would remove these packages:" >&2
-	echo "$REMOVED_PKGS" >&2
+# so the image is tested as it will run. Kali rolling replaces libraries
+# as their versions change, so the upgrade removes packages that apt
+# installed only as dependencies (automatically installed ones). A
+# package installed for its own sake (apt-mark showmanual: the base
+# system, Kali's metapackages and the tools it chose) that the upgrade
+# would remove stops the build: that needs a decision. Configuration files
+# changed in Kali's image stay as they are (--force-confold); those left
+# unchanged take the new version (--force-confdef).
+REMOVED_PKGS="$(chroot "$MNT" apt-get -s full-upgrade | awk '/^(Purg|Remv) / {print $2}' | sort)"
+MANUAL_PKGS="$(chroot "$MNT" apt-mark showmanual | sort)"
+REMOVED_MANUAL="$(comm -12 <(printf '%s\n' "$REMOVED_PKGS") <(printf '%s\n' "$MANUAL_PKGS") | sed '/^$/d')"
+if [ -n "$REMOVED_MANUAL" ]; then
+	echo "Upgrading would remove these packages, which were installed for their own sake:" >&2
+	echo "$REMOVED_MANUAL" >&2
 	exit 1
+fi
+if [ -n "$REMOVED_PKGS" ]; then
+	echo "The upgrade replaces these packages, which were installed only as dependencies:"
+	sed 's/^/  /' <<<"$REMOVED_PKGS"
 fi
 chroot "$MNT" apt-get full-upgrade -y -o APT::Keep-Downloaded-Packages=false \
 	-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold

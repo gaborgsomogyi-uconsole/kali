@@ -3,7 +3,9 @@
 [`../kali-build-cm4.sh`](../kali-build-cm4.sh) turns the official Kali Linux
 Raspberry Pi arm64 image into a uConsole CM4 image. It upgrades every
 package to Kali rolling's current version, so the image is tested as a
-uConsole runs it after its first full upgrade. It replaces Kali's kernels
+uConsole runs it after its first full upgrade; the upgrade may replace
+packages that were installed only as dependencies, but the build stops
+before it removes one installed for its own sake. It replaces Kali's kernels
 with the uConsole kernel from its signed apt repository
 ([`../../apt`](../../apt)), installs the support packages `pinctrl`,
 `uconsole-audio` and `uconsole-check` from there, adds the hardware
