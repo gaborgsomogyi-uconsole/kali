@@ -668,8 +668,41 @@ if [ -n "${KALI_KERNEL_PKGS// /}" ]; then
 	chroot "$MNT" apt-get purge -y $KALI_KERNEL_PKGS
 fi
 
+echo "== Keeping Kali's kernels from coming back =="
+# Pinned by origin, so only Kali's kernel packages are refused; the
+# uConsole kernel packages have other origins. Set before the upgrade, so
+# nothing the upgrade installs can bring one back.
+cat >"$MNT/etc/apt/preferences.d/uconsole-kernel" <<'EOL'
+# The uConsole kernel replaces Kali's kernels: never install those again.
+Package: linux-image-* linux-headers-* linux-kbuild-*
+Pin: release o=Kali
+Pin-Priority: -1
+EOL
+
 echo "== Updating the package lists =="
 chroot "$MNT" apt-get update
+
+echo "== Upgrading every package to Kali rolling's current version =="
+# Kali's release image is as old as its release. The upgrade brings every
+# package to the version the uConsole gets with its first full upgrade,
+# so the image is tested as it will run. A package the upgrade would
+# remove stops the build: each removal needs a decision. Configuration
+# files changed in Kali's image stay as they are (--force-confold); those
+# left unchanged take the new version (--force-confdef).
+REMOVED_PKGS="$(chroot "$MNT" apt-get -s full-upgrade | awk '/^(Purg|Remv) / {print $2}')"
+if [ -n "$REMOVED_PKGS" ]; then
+	echo "Upgrading would remove these packages:" >&2
+	echo "$REMOVED_PKGS" >&2
+	exit 1
+fi
+chroot "$MNT" apt-get full-upgrade -y -o APT::Keep-Downloaded-Packages=false \
+	-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold
+UPGRADABLE="$(chroot "$MNT" apt-get -s full-upgrade | awk '/^Inst / {print $2}')"
+if [ -n "$UPGRADABLE" ]; then
+	echo "These packages are still not at their current version:" >&2
+	echo "$UPGRADABLE" >&2
+	exit 1
+fi
 
 if [ -n "$KERNEL_REPO" ]; then
 	echo "== Installing the uConsole kernel from $KERNEL_REPO_URL =="
@@ -778,7 +811,6 @@ addition = """
 dtoverlay=clockworkpi-uconsole
 dtoverlay=audremap,pins_12_13
 dtparam=ant2
-dtparam=spi=on
 gpio=10=ip,np
 gpio=9=op,dh
 enable_uart=1
@@ -790,6 +822,17 @@ with open(path, "w") as f:
 	f.write(content)
 PYEOF
 fi
+# SPI0 stays off: its pins, GPIO 7 to 11, are the uConsole's SPI4 clock,
+# display reset, backlight, headphone detection and speaker amplifier,
+# and dtparam=spi=on would switch them to SPI0. The uConsole's SPI4
+# (/dev/spidev4.0) comes from the clockworkpi-uconsole overlay.
+SPI_ON_LINES="$(grep -n -E '^[[:space:]]*dtparam=([^#]*,)?spi(=(on|yes|true|1))?([,[:space:]]|$)' "$MNT/boot/firmware/config.txt" || true)"
+if [ -n "$SPI_ON_LINES" ]; then
+	echo "config.txt switches on SPI0, whose pins the uConsole uses for other things:" >&2
+	echo "$SPI_ON_LINES" >&2
+	exit 1
+fi
+echo "config.txt leaves SPI0 off"
 
 echo "== Forcing persistent journal storage =="
 # Default Storage=auto only commits to /var/log/journal once /var is
@@ -872,6 +915,113 @@ if [ "$SSHD_ROOT_LOGIN" != no ]; then
 fi
 echo "sshd_config matches ucf's record; sshd reads PermitRootLogin no"
 
+echo "== Setting the window manager's vsync method to XPresent =="
+# xfwm4's default vsync method, "auto", takes GLX when the GL driver has
+# it, and GLX compositing binds every window to a texture with
+# GLX_EXT_texture_from_pixmap. Mesa 26.3 does not offer that extension on
+# the uConsole: the CM4's display device has no render node, and Mesa's
+# loader then treats the display as another GPU than the one it renders
+# with. xfwm4 calls the function without checking, aborts, and the desktop
+# is left without a window manager. XPresent, xfwm4's other vsync method,
+# does not use GLX. The setting goes into the system default, which
+# kali-themes copies into place only when it is missing, so upgrades keep
+# it; a user's own xfwm4 settings still come first.
+XFWM4_XML=/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml
+XFWM4_OWNER="$(chroot "$MNT" dpkg-query -S "$XFWM4_XML" 2>/dev/null || true)"
+if [ -n "$XFWM4_OWNER" ]; then
+	echo "A package owns $XFWM4_XML ($XFWM4_OWNER): an edit would make dpkg ask about it at upgrades" >&2
+	exit 1
+fi
+python3 - "$MNT$XFWM4_XML" "$XFWM4_XML" <<'PYEOF'
+import sys
+import xml.etree.ElementTree as ET
+
+path, shown = sys.argv[1], sys.argv[2]
+text = open(path, encoding="utf-8").read()
+anchor = '  <property name="general" type="empty">\n'
+if text.count(anchor) != 1:
+    sys.exit(f"{shown}: expected one line {anchor.strip()!r}, found {text.count(anchor)}")
+if "vblank_mode" in text:
+    sys.exit(f"{shown} sets vblank_mode already; review that setting before changing it")
+text = text.replace(anchor, anchor + '    <property name="vblank_mode" type="string" value="xpresent"/>\n', 1)
+with open(path, "w", encoding="utf-8") as f:
+    f.write(text)
+root = ET.parse(path).getroot()
+found = [(p.get("type"), p.get("value"))
+         for p in root.findall("./property[@name='general']/property[@name='vblank_mode']")]
+if root.get("name") != "xfwm4" or found != [("string", "xpresent")]:
+    sys.exit(f"{shown}: channel {root.get('name')!r}, general/vblank_mode {found}")
+print(f"{shown}: general/vblank_mode is the string xpresent")
+PYEOF
+
+echo "== Leaving eth0 to NetworkManager =="
+# Kali's image sets up eth0 for ifupdown with "auto eth0": networking.service
+# then waits for a DHCP lease at every start, about 30 seconds without a
+# cable, and NetworkManager leaves an interface that ifupdown sets up
+# alone. Without the file, NetworkManager manages eth0 like the Wi-Fi.
+ETH0_FILE=/etc/network/interfaces.d/eth0
+if [ -e "$MNT$ETH0_FILE" ]; then
+	if [ "$(cat "$MNT$ETH0_FILE")" != "$(printf 'auto eth0\n    allow-hotplug eth0\n    iface eth0 inet dhcp')" ]; then
+		echo "$ETH0_FILE is not Kali's three-line DHCP setup of eth0:" >&2
+		cat "$MNT$ETH0_FILE" >&2
+		exit 1
+	fi
+	if chroot "$MNT" dpkg-query -S "$ETH0_FILE" >/dev/null 2>&1; then
+		echo "A package owns $ETH0_FILE" >&2
+		exit 1
+	fi
+	rm "$MNT$ETH0_FILE"
+	echo "Removed $ETH0_FILE"
+fi
+ETH0_LINES="$(grep -r -n -w eth0 "$MNT/etc/network/interfaces" "$MNT/etc/network/interfaces.d" || true)"
+if [ -n "$ETH0_LINES" ]; then
+	echo "ifupdown still sets up eth0:" >&2
+	echo "$ETH0_LINES" >&2
+	exit 1
+fi
+echo "ifupdown leaves eth0 to NetworkManager"
+
+echo "== Removing Kali's unpackaged pinctrl =="
+# Kali's image has Raspberry Pi's utilities, built from source, in
+# /usr/local. Their pinctrl comes before /usr/bin in the PATH of services
+# and shells, so it would run instead of the pinctrl package's, and no
+# package updates it.
+for f in /usr/local/bin/pinctrl /usr/local/share/bash-completion/completions/pinctrl; do
+	[ -e "$MNT$f" ] || continue
+	if chroot "$MNT" dpkg-query -S "$f" >/dev/null 2>&1; then
+		echo "A package owns $f" >&2
+		exit 1
+	fi
+	rm "$MNT$f"
+	echo "Removed $f"
+done
+# systemd starts services with this PATH.
+PINCTRL_PATH="$(chroot "$MNT" env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin sh -c 'command -v pinctrl' || true)"
+if [ "$PINCTRL_PATH" != /usr/bin/pinctrl ]; then
+	echo "A service would run pinctrl from '${PINCTRL_PATH:-nowhere}', not from /usr/bin/pinctrl" >&2
+	exit 1
+fi
+echo "A service runs pinctrl from /usr/bin/pinctrl"
+
+echo "== Removing triggerhappy =="
+# Kali's image keeps triggerhappy's service disabled, but its udev rule
+# still runs th-cmd for every input device, which fails without the
+# service and logs an error each time. No other package needs it.
+if [ "$(chroot "$MNT" dpkg-query -W -f '${db:Status-Abbrev}' triggerhappy 2>/dev/null)" = "ii " ]; then
+	REMOVED_PKGS="$(chroot "$MNT" apt-get -s purge triggerhappy | awk '/^(Purg|Remv) / {print $2}')"
+	if [ "$REMOVED_PKGS" != triggerhappy ]; then
+		echo "Removing triggerhappy would remove: $REMOVED_PKGS" >&2
+		exit 1
+	fi
+	chroot "$MNT" apt-get purge -y triggerhappy
+fi
+TRIGGERHAPPY_STATUS="$(chroot "$MNT" dpkg-query -W -f '${db:Status-Abbrev}' triggerhappy 2>/dev/null || true)"
+if [ -n "$TRIGGERHAPPY_STATUS" ] && [ "$TRIGGERHAPPY_STATUS" != "un " ]; then
+	echo "triggerhappy is still installed or has files left (dpkg status '$TRIGGERHAPPY_STATUS')" >&2
+	exit 1
+fi
+echo "triggerhappy is not installed"
+
 if [ "$WITH_4G" = 1 ]; then
 	echo "== Installing 4G extension support =="
 	FOURG_DEB_NAME="$(basename "$FOURG_DEB_URL")"
@@ -889,16 +1039,6 @@ blacklist qmi_wwan
 blacklist cdc_wdm
 EOL
 fi
-
-echo "== Keeping Kali's kernels from coming back =="
-# Pinned by origin, so only Kali's kernel packages are refused; the
-# uConsole kernel packages have other origins.
-cat >"$MNT/etc/apt/preferences.d/uconsole-kernel" <<'EOL'
-# The uConsole kernel replaces Kali's kernels: never install those again.
-Package: linux-image-* linux-headers-* linux-kbuild-*
-Pin: release o=Kali
-Pin-Priority: -1
-EOL
 
 echo "== Checking the installed kernel =="
 # Installed kernels: only the uConsole one, in /boot and in dpkg, where
@@ -1031,6 +1171,53 @@ for module in $(sed -n -E 's#^([^/,:]+/[^,:]+)[,:].*#\1#p' <<<"$DKMS_STATUS" | s
 		fi
 	done
 done
+
+echo "== Checking the image with uconsole-check --static =="
+# uconsole-check, as installed, checks the installed files and packages:
+# kernel, boot partition, config.txt, raspi-firmware's hooks, the Kali
+# kernel pin, the pinctrl services run, the DKMS modules, the window
+# manager's vsync, the uConsole packages and their repository, eth0 and
+# free space. Each of those has to be OK; the checks of the running
+# system are left out. --no-report keeps its report out of the image.
+UCONSOLE_CHECK_RC=0
+UCONSOLE_CHECK="$(chroot "$MNT" uconsole-check --static --no-report)" || UCONSOLE_CHECK_RC=$?
+echo "$UCONSOLE_CHECK"
+# Every line of its list of checks is OK, or a check of the running system
+# that --static leaves out. An image with packages from folders has no apt
+# source for the uConsole repository, which uconsole-check reports.
+UCONSOLE_CHECK_LIST="$(sed -n '/^Checks$/,/^$/p' <<<"$UCONSOLE_CHECK" | sed '1d;/^$/d')"
+UCONSOLE_CHECK_BAD="$(grep -v -E '^  (OK +\S+ |NOT CHECKED +\S+ +not checked with --static$)' <<<"$UCONSOLE_CHECK_LIST" || true)"
+if [ -z "$KERNEL_REPO" ]; then
+	UCONSOLE_CHECK_BAD="$(grep -v -x -F '  WARNING     packages.repository  no /etc/apt/sources.list.d/gaborgsomogyi-uconsole.sources' \
+		<<<"$UCONSOLE_CHECK_BAD" || true)"
+fi
+UCONSOLE_CHECK_OK="$(grep -c -E '^  OK ' <<<"$UCONSOLE_CHECK_LIST" || true)"
+if [ "$UCONSOLE_CHECK_RC" != 0 ] || [ -n "$UCONSOLE_CHECK_BAD" ] || [ "$UCONSOLE_CHECK_OK" = 0 ]; then
+	echo "uconsole-check --static exited with $UCONSOLE_CHECK_RC; checks that are not OK:" >&2
+	echo "${UCONSOLE_CHECK_BAD:-(none, but no check was OK either)}" >&2
+	exit 1
+fi
+if [ -e "$MNT/var/log/uconsole-check" ]; then
+	echo "uconsole-check left reports in the image: $(ls "$MNT/var/log/uconsole-check")" >&2
+	exit 1
+fi
+echo "uconsole-check --static: $UCONSOLE_CHECK_OK checks OK$([ -z "$KERNEL_REPO" ] &&
+	echo "; packages.repository warns that there is no apt source, as an image with packages from folders has none")"
+
+echo "== Recording where this system comes from in /etc/uconsole-image =="
+# uconsole-check reports it, so a report shows which image a uConsole was
+# installed from.
+cat >"$MNT/etc/uconsole-image" <<EOL
+NAME="Kali Linux $KALI_VERSION for the ClockworkPi uConsole CM4"
+BUILD_COMMIT=$BUILD_COMMIT
+BUILT_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+BASE_IMAGE=$IMG_URL
+BASE_IMAGE_SHA256=${IMG_SHA256:-not-checked}
+WITH_4G=$([ "$WITH_4G" = 1 ] && echo yes || echo no)
+KERNEL=$KREL
+KERNEL_PACKAGE_VERSION=$KERNEL_PKG_VERSION
+EOL
+cat "$MNT/etc/uconsole-image"
 
 echo "== Clearing bash history =="
 rm -f "$MNT/root/.bash_history"

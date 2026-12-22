@@ -193,6 +193,17 @@ prepare() {
 		printf '%s\n\n' "$(printf '%s' "$windows")"
 		echo "### Linux"
 		printf '%s\n\n' "$(printf '%s' "$linux")"
+		if [[ ", $support, " == *", uconsole-check, "* ]]; then
+			echo "### After the first start"
+			echo
+			echo "Open a terminal and run"
+			echo
+			echo "    sudo uconsole-check --interactive"
+			echo
+			echo "It checks the uConsole, guides you through the tests that need eyes, ears"
+			echo "and hands, and saves a report in /var/log/uconsole-check."
+			echo
+		fi
 		if [ "$count" -gt 1 ]; then
 			echo "The .info files list how each image was built and every installed package."
 		else

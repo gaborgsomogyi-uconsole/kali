@@ -1,11 +1,31 @@
 # Building the uConsole CM4 Kali image with Docker
 
 [`../kali-build-cm4.sh`](../kali-build-cm4.sh) turns the official Kali Linux
-Raspberry Pi arm64 image into a uConsole CM4 image. It replaces Kali's
-kernels with the uConsole kernel from its signed apt repository
-([`../../apt`](../../apt)), installs the support packages `pinctrl` and
-`uconsole-audio` from there, adds the hardware overlays, sets the screen
-rotation and, with `--with-4g`, adds support for the 4G extension. The
+Raspberry Pi arm64 image into a uConsole CM4 image. It upgrades every
+package to Kali rolling's current version, so the image is tested as a
+uConsole runs it after its first full upgrade. It replaces Kali's kernels
+with the uConsole kernel from its signed apt repository
+([`../../apt`](../../apt)), installs the support packages `pinctrl`,
+`uconsole-audio` and `uconsole-check` from there, adds the hardware
+overlays, sets the screen rotation and, with `--with-4g`, adds support for
+the 4G extension. It also changes what Kali's image does not get right on
+a uConsole:
+
+- the window manager's vsync method is XPresent, because with Mesa 26.3
+  its default GLX method aborts on the CM4 and leaves the desktop without
+  a window manager;
+- eth0 is left to NetworkManager, instead of ifupdown, which waited about
+  30 seconds for a cable at every start;
+- config.txt leaves SPI0 off, whose pins the uConsole uses for its screen,
+  backlight and sound;
+- Kali's unpackaged `pinctrl` in `/usr/local/bin` goes, so services and
+  shells run the package's;
+- `triggerhappy` goes: its service is off in Kali's image, but its udev
+  rule logged an error for every input device;
+- `/etc/uconsole-image` records where the system comes from, for
+  `uconsole-check`'s reports.
+
+The
 repository's keyring package has to carry exactly the key in
 `apt/keyring/signing-key.asc`; it stays installed, so apt on the uConsole
 upgrades the kernel from the repository. When the kernel packages
@@ -15,7 +35,8 @@ is upgraded from Kali's archive along with the kernel; the build stops if
 it would have to be removed instead. It then checks that
 raspi-firmware installed that kernel into `/boot/firmware`, that
 reinstalling raspi-firmware works, that every DKMS module is built for
-the kernel, and that the compressed image decompresses to exactly the
+the kernel, that `uconsole-check --static` finds every installed part as
+it should be, and that the compressed image decompresses to exactly the
 image. It needs a Linux host. The wrappers in this folder run the
 same script inside a Docker container, so the build works on Windows,
 macOS and Linux alike and needs nothing on the host besides Docker.
@@ -46,7 +67,9 @@ sudo dd if=kali-linux-<version>-uconsole-cm4-arm64-4g.img of=/dev/sdX bs=4M stat
 ```
 
 On Windows, flash the `.img` with a tool such as Raspberry Pi Imager or
-balenaEtcher instead of `dd`.
+balenaEtcher instead of `dd`. On the uConsole, `sudo uconsole-check
+--interactive` checks the system and guides through the tests that need a
+person.
 
 Run `build.cmd --help` or `build.sh --help` for every option. `build.cmd` is
 a shortcut for `build.ps1` that works without changing the PowerShell
@@ -131,9 +154,10 @@ release.cmd --tag kali-2026.3-uconsole-1             # create a draft release
   `cat` joins them.
 - **Release notes.** The generated notes say what the image holds (the
   kernel version, the support packages, the apt repository it keeps as a
-  source), the microSD card size it needs, and the steps for Windows and
-  for Linux, and link the open work in this repository's README at the
-  release's commit.
+  source), the microSD card size it needs, the steps for Windows and for
+  Linux, and, for an image with `uconsole-check`, the command that checks
+  the uConsole after its first start; they link the open work in this
+  repository's README at the release's commit.
 - **Needs** the GitHub CLI (`gh`), logged in with `gh auth login`, and
   Docker for compressing and splitting. The parts and notes go to
   `release/<tag>/` in the workdir and can be deleted after uploading.
