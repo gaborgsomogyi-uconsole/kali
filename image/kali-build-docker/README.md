@@ -120,12 +120,20 @@ release.cmd --tag kali-2026.3-uconsole-1             # create a draft release
   packages. The release tag points at that commit. The script refuses
   images built with uncommitted changes, images from different commits, and
   a commit that isn't pushed to GitHub yet.
+- **Checked before upload.** The `.bz2` has to decompress to exactly the
+  `.img`: the SHA-256 of both, each read on its own, have to agree, and
+  that checksum of the `.img` goes into `SHA256SUMS`. Without a `.bz2`
+  the script makes one first. The parts of a split `.bz2`, read back from
+  the disk, have to join into it again.
 - **GitHub's 2 GiB file limit.** An `.img.bz2` over 2 GiB is uploaded in
   2000 MiB parts numbered `.001`, `.002`, ... On Windows, 7-Zip opens the
   `.001` file and extracts the `.img` from all parts in one go; on Linux
-  `cat` joins them. `SHA256SUMS` holds the checksum of each `.img`. The
-  generated release notes give the steps for Windows and for Linux, and the
-  microSD card size the image needs.
+  `cat` joins them.
+- **Release notes.** The generated notes say what the image holds (the
+  kernel version, the support packages, the apt repository it keeps as a
+  source), the microSD card size it needs, and the steps for Windows and
+  for Linux, and link the open work in this repository's README at the
+  release's commit.
 - **Needs** the GitHub CLI (`gh`), logged in with `gh auth login`, and
   Docker for compressing and splitting. The parts and notes go to
   `release/<tag>/` in the workdir and can be deleted after uploading.
