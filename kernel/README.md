@@ -23,7 +23,7 @@ Everything is set in [source.env](source.env).
 
 | Setting | Value | Why |
 |---|---|---|
-| Source | [gaborgsomogyi-uconsole/linux](https://github.com/gaborgsomogyi-uconsole/linux), branch `uconsole/rpi-6.12.y` at `00911dc9` (Linux 6.12.123) | Raspberry Pi's kernel with the uConsole drivers on top; see [The source branch](#the-source-branch) |
+| Source | [gaborgsomogyi-uconsole/linux](https://github.com/gaborgsomogyi-uconsole/linux), branch `uconsole/rpi-6.12.y` at `ae63bc39` (Linux 6.12.123) | Raspberry Pi's kernel with the uConsole drivers on top; see [The source branch](#the-source-branch) |
 | Configuration | [config/cm4.config](config/cm4.config) | ClockworkPi's configuration for its 6.12.62 kernel, carried over to this source and compiler; see [Configuration](#configuration) |
 | Patch 0001 | [patches/0001-builddeb-install-overlay-readme.patch](patches/0001-builddeb-install-overlay-readme.patch) | Adds the overlays' README to the linux-image package. raspi-firmware's hook copies it with the overlays and fails without it. Only the packaging script changes. |
 | Patch 0002 | [patches/0002-kbuild-compare-gcc-major-version.patch](patches/0002-kbuild-compare-gcc-major-version.patch) | Before an external module build, compares only the GCC major version with the kernel's. DKMS on the uConsole compiles with Kali's gcc, whose version text differs from the cross compiler's in the program name and in the package revision even for the same release. The kernel and its modules do not change. |
@@ -52,6 +52,7 @@ those commits names its original.
 | Added support for RPi CM4S for the uConsole | The `clockworkpi-uconsole-cm4` and `clockworkpi-uconsole-cm4s` overlays |
 | Fixed: CM4S overlay for the uConsole | A correction to the CM4S overlay |
 | drm/panel: cwu50: remove unused local variables | Removes five unused local variables the compiler warns about; no change in behaviour |
+| overlays: clockworkpi: name the SPI4 chip-select group spi4_cs_pins | The uConsole, uConsole CM4 and DevTerm overlays named their SPI4 chip-select pin group after SPI0's. The firmware then merged it into SPI0's group and left SPI0 pointing at a node that no longer existed: the kernel reported `prop pinctrl-0 index 1 invalid phandle` and SPI0 had no driver |
 
 Rex's branch has commits the series leaves out:
 
@@ -168,6 +169,15 @@ The build stops with an error when one of these fails:
 - An external module build accepts Kali's native gcc and a GCC 16 of
   another revision without a word about the compiler, and warns that the
   compiler differs for a GCC 15.
+- The overlays apply as `OVERLAY_CHECKS` in [source.env](source.env) lists
+  them: the uConsole CM4 as the image's config.txt sets it up, and each
+  ClockworkPi overlay on the device tree it is made for. Each combination
+  is merged with dtmerge, Raspberry Pi's overlay merge tool, built from
+  Raspberry Pi's utilities at `RPI_UTILS_COMMIT`, and every `pinctrl-N`
+  reference in the result must name an existing node. The kernel reports
+  a reference without a node as `invalid phandle` and leaves that device
+  without a driver. [check-overlays.sh](check-overlays.sh) does this; it
+  takes any linux-image package and lists every combination that fails.
 
 ## Changing the kernel
 

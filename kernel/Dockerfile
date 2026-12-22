@@ -10,7 +10,8 @@ ENV DEBIAN_FRONTEND=noninteractive
 
 # bindeb-pkg checks the build dependencies of the linux-headers package,
 # which include libssl-dev for arm64; Kali's archive has both
-# architectures.
+# architectures. device-tree-compiler and libfdt-dev are for
+# check-overlays.sh, which builds dtmerge and reads the trees it merges.
 RUN dpkg --add-architecture arm64 \
 	&& apt-get update \
 	&& apt-get install -y --no-install-recommends \
@@ -21,12 +22,14 @@ RUN dpkg --add-architecture arm64 \
 		cpio \
 		crossbuild-essential-arm64 \
 		debhelper \
+		device-tree-compiler \
 		dwarves \
 		file \
 		flex \
 		git \
 		kmod \
 		libelf-dev \
+		libfdt-dev \
 		libssl-dev \
 		libssl-dev:arm64 \
 		python3 \

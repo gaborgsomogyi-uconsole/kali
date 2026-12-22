@@ -56,7 +56,7 @@ trap finish EXIT
 # source.env may have CRLF line endings in a Windows checkout.
 # shellcheck source=source.env
 . <(tr -d '\r' <"$SRC/source.env")
-for var in KERNEL_REPO KERNEL_COMMIT KERNEL_PATCHES KERNEL_CONFIG KERNEL_LOCALVERSION KERNEL_PKG_REVISION KERNEL_MAINTAINER; do
+for var in KERNEL_REPO KERNEL_COMMIT KERNEL_PATCHES KERNEL_CONFIG KERNEL_LOCALVERSION KERNEL_PKG_REVISION KERNEL_MAINTAINER RPI_UTILS_REPO RPI_UTILS_COMMIT OVERLAY_CHECKS; do
 	[ -n "${!var:-}" ] || fail "$var is not set in source.env"
 done
 case "$KERNEL_LOCALVERSION" in
@@ -384,6 +384,16 @@ verify_compiler_check() {
 	rm -rf "$tmp"
 }
 
+# The overlays merged into the device trees with Raspberry Pi's dtmerge:
+# see check-overlays.sh and OVERLAY_CHECKS in source.env. dtmerge is built
+# in the volume and reused.
+verify_overlays() {
+	log "Applying the overlays with dtmerge"
+	RPI_UTILS_REPO="$RPI_UTILS_REPO" RPI_UTILS_COMMIT="$RPI_UTILS_COMMIT" OVERLAY_CHECKS="$OVERLAY_CHECKS" \
+		bash <(tr -d '\r' <"$SRC/check-overlays.sh") \
+		"$OUT/linux-image-${RELEASE}_${PKGVER}_arm64.deb" /build/overlay-check
+}
+
 write_buildinfo() {
 	local p
 	{
@@ -398,6 +408,7 @@ write_buildinfo() {
 		echo "Breaks: ${KERNEL_BREAKS:-(none)}"
 		echo "Maintainer: $KERNEL_MAINTAINER"
 		echo "Compiler: $("${CROSS_COMPILE}gcc" --version | head -n1)"
+		echo "Overlays checked with dtmerge from: $RPI_UTILS_REPO $RPI_UTILS_COMMIT"
 		echo "Built from: ${BUILD_COMMIT:-unknown}"
 		echo "Built at: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 		echo "Packages:"
@@ -444,6 +455,7 @@ ls -l "$OUT"/*.deb
 
 verify_packages
 verify_compiler_check
+verify_overlays
 write_buildinfo
 
 log "Done: $RELEASE"
