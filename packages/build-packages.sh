@@ -348,6 +348,14 @@ expect "uconsole-check --version, the package's version" "uconsole-check $CHECK_
 grep -q -x -F '	rm -rf /var/log/uconsole-check' "$X/DEBIAN/postrm" ||
 	fail "uconsole-check's postrm does not remove /var/log/uconsole-check"
 echo "uconsole-check's postrm removes /var/log/uconsole-check on purge"
+# apt reads its configuration before it unpacks the package, so on the
+# first install the postinst says how to check at once; on an upgrade the
+# hook is there already, and it says nothing.
+expect "uconsole-check's postinst on the first install" \
+	"$(printf '%s\n' "uconsole-check checks the uConsole after every apt run, from the next one on." \
+		"To check it now: sudo uconsole-check")" \
+	"$(sh "$X/DEBIAN/postinst" configure '' 2>&1)"
+expect "uconsole-check's postinst on an upgrade" "" "$(sh "$X/DEBIAN/postinst" configure 1.0 2>&1)"
 log "Running uconsole-check's tests on the packaged program"
 python3 "$SRC/uconsole-check/tests/run-tests.py" "$X/usr/bin/uconsole-check" ||
 	fail "uconsole-check's tests failed, listed above"

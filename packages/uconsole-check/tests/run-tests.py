@@ -271,6 +271,16 @@ def ok(out="", rc=0, err=""):
     return {"out": out, "rc": rc, "err": err}
 
 
+def policy(*packages):
+    """apt-cache policy's output for (name, installed, candidate) triples."""
+    out = ""
+    for name, inst, cand in packages:
+        out += (f"{name}:\n  Installed: {inst}\n  Candidate: {cand}\n  Version table:\n"
+                f" *** {inst} 500\n        500 https://gaborgsomogyi-uconsole.github.io/apt kali/main arm64 Packages\n"
+                "        100 /var/lib/dpkg/status\n")
+    return out
+
+
 def healthy_commands():
     return {
         "uname -r": ok(RELEASE + "\n"),
@@ -322,6 +332,10 @@ def healthy_commands():
         "glxinfo": ok(GLXINFO),
         "gpg --homedir * --show-keys --with-colons *": ok(GPG_KEY),
         "timedatectl show -p NTPSynchronized": ok("NTPSynchronized=yes\n"),
+        "apt-cache policy linux-image-uconsole-rpi-v8": ok(policy(("linux-image-uconsole-rpi-v8", PKGVER, PKGVER))),
+        "apt-cache policy pinctrl uconsole-audio uconsole-check gaborgsomogyi-uconsole-archive-keyring": ok(policy(
+            ("pinctrl", "20261215-1", "20261215-1"), ("uconsole-audio", "1.0", "1.0"),
+            ("uconsole-check", "1.1", "1.1"), ("gaborgsomogyi-uconsole-archive-keyring", "2026.12.21", "2026.12.21"))),
         "uname -a": ok(f"Linux kali-raspberrypi {RELEASE} #3 SMP PREEMPT Tue Dec 22 21:30:00 UTC 2026 aarch64 GNU/Linux\n"),
         "lsmod": ok("Module                  Size  Used by\npanel_cwu50            16384  1\nocp8178_bl             12288  0\n"),
         "ip -br link": ok(f"lo               UNKNOWN        00:00:00:00:00:00 <LOOPBACK,UP,LOWER_UP>\n"
@@ -478,7 +492,8 @@ def run(system, *args):
     try:
         system.build(where)
         p = subprocess.run([sys.executable, PROGRAM, "--test-system", where] + list(args),
-                           capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+                           capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL,
+                           env=dict(os.environ, TZ="UTC"))
         reports = sorted(os.listdir(os.path.join(where, "reports"))) if os.path.isdir(
             os.path.join(where, "reports")) else []
         report = ""
@@ -554,7 +569,7 @@ HEALTHY = {
     "desktop.vsync": "OK xfwm4 uses XPresent for vsync",
     "desktop.running": "OK xfwm4 runs in every desktop session",
     "desktop.glx": "OK Mesa does not offer GLX_EXT_texture_from_pixmap (a Mesa bug); XPresent does not need it",
-    "packages.uconsole": "OK the uConsole packages are installed",
+    "packages.uconsole": "OK the uConsole packages are installed and up to date",
     "packages.repository": ("OK apt takes uConsole packages from https://gaborgsomogyi-uconsole.github.io/apt; "
                             "its key is valid until 2029-12-20"),
     "network.ifupdown": "OK NetworkManager manages eth0; no wait for a cable",
@@ -631,7 +646,7 @@ def main():
     expect("healthy system: summary", summary_lines(out) == ["0 problems, 0 warnings, 0 not checked.",
                                                              "Everything that was checked works."],
            repr(summary_lines(out)))
-    expect("healthy system: header", out.splitlines()[0] == f"uConsole check 1.0, 2026-12-23 10:00:00 UTC, kernel {RELEASE}"
+    expect("healthy system: header", out.splitlines()[0] == f"uConsole check 1.1, 2026-12-23 10:00:00 UTC, kernel {RELEASE}"
            and out.splitlines()[1] == "Installed from: Kali Linux 2026.3 for the ClockworkPi uConsole CM4, built "
                                       "2026-12-23T08:00:00Z (commit 0123456789ab)", "\n".join(out.splitlines()[:2]))
     expect("report saved under the start time", reports == ["2026-12-23T10-00-00Z.txt", "latest.txt"], repr(reports))
@@ -643,6 +658,12 @@ def main():
            and "Controller xx:xx:xx:xx:xx:xx (public)" in report, report[:2000])
     expect("the report lists every command and its output", "$ vcgencmd get_throttled" in report
            and "throttled=0x0" in report and "Details of every check" in report, report[-1500:])
+    system = TestSystem()
+    long_log = KERNEL_LOG + "".join(f"[  {100 + i}.000000] kali-raspberrypi kernel: message {i}\n" for i in range(600))
+    system.commands["journalctl -k -b --no-pager -o short-monotonic"] = ok(long_log)
+    _, _, _, _, long_report = run(system)
+    expect("the report keeps the whole kernel log", "message 0\n" in long_report
+           and "message 599\n" in long_report and "more lines" not in long_report, long_report[-500:])
     expect("the report keeps the system snapshot",
            all(t in report for t in ("$ lsmod", "panel_cwu50            16384  1", "$ ip -br link",
                                      "mesa-libgallium 26.3.2-2", "supply vci not found",
@@ -675,8 +696,8 @@ def main():
     case("config.txt lacks the antenna setting",
          set_file("/boot/firmware/config.txt", CONFIG_TXT.replace("dtparam=ant2\n", "")),
          {"boot.config": "WARNING missing dtparam=ant2"},
-         "WARNING     Hardware setup: Wi-Fi uses the CM4's own antenna instead of the uConsole's: config.txt lacks "
-         "dtparam=ant2.", exit_code=0)
+         "WARNING     Hardware setup: Wi-Fi uses the CM4's own antenna instead of the uConsole's. Add the line "
+         "dtparam=ant2 to the [cm4] section of /boot/firmware/config.txt and restart.", exit_code=0)
     case("a dangling pinctrl reference in the running device tree",
          set_file("/proc/device-tree/soc/spi@7e204000/pinctrl-0", cells(0x0e, 0x99)),
          {"boot.devicetree": "PROBLEM broken pin settings"}, exit_code=1)
@@ -688,7 +709,38 @@ def main():
          {"boot.devicetree": "PROBLEM uConsole overlay not applied"}, exit_code=1)
     case("the firmware did not load audremap",
          set_cmd("vclog -m", FIRMWARE_LOG.replace("Loaded overlay 'audremap'", "")),
-         {"boot.firmware-log": "PROBLEM not loaded: audremap"}, exit_code=1)
+         {"boot.firmware-log": "PROBLEM not loaded: audremap"},
+         "PROBLEM     Hardware setup: at the last start the firmware did not load audremap, so the speaker and the "
+         "headphones stay silent. Check that /boot/firmware/config.txt loads them and that their files are in "
+         "/boot/firmware/overlays, then restart.", exit_code=1)
+    case("a hand-made copy of the uConsole overlay",
+         all_of(set_file("/boot/firmware/config.txt", CONFIG_TXT.replace("dtoverlay=clockworkpi-uconsole\n",
+                                                                         "dtoverlay=clockworkpi-uconsole-fixtest\n")),
+                set_file("/boot/firmware/overlays/clockworkpi-uconsole-fixtest.dtbo", b"fixed by hand"),
+                set_cmd("vclog -m", FIRMWARE_LOG.replace("clockworkpi-uconsole", "clockworkpi-uconsole-fixtest"))),
+         {"boot.config": "WARNING line 19 loads clockworkpi-uconsole-fixtest, not the kernel's own uConsole overlay",
+          "boot.firmware-log": "OK the firmware loaded vc4-kms-v3d-pi4, clockworkpi-uconsole-fixtest, audremap"},
+         "WARNING     Hardware setup: config.txt loads the overlay clockworkpi-uconsole-fixtest instead of "
+         "clockworkpi-uconsole, the kernel's own uConsole overlay for a CM4. If the screen, the battery readings and "
+         "the backlight work, that is fine for now, but kernel updates do not update clockworkpi-uconsole-fixtest. "
+         "To use the kernel's overlay, change that line to dtoverlay=clockworkpi-uconsole and restart.", exit_code=0)
+    case("the kernel's CM4 variant of the uConsole overlay",
+         all_of(set_file("/boot/firmware/config.txt", CONFIG_TXT.replace("dtoverlay=clockworkpi-uconsole\n",
+                                                                         "dtoverlay=clockworkpi-uconsole-cm4\n")),
+                set_file("/boot/firmware/overlays/clockworkpi-uconsole-cm4.dtbo", b"cm4 variant"),
+                set_file(f"/usr/lib/linux-image-{RELEASE}/overlays/clockworkpi-uconsole-cm4.dtbo", b"cm4 variant"),
+                set_cmd("vclog -m", FIRMWARE_LOG.replace("clockworkpi-uconsole", "clockworkpi-uconsole-cm4"))),
+         {"boot.firmware-log": "OK the firmware loaded vc4-kms-v3d-pi4, clockworkpi-uconsole-cm4, audremap",
+          "kernel.boot-files": f"OK kernel8.img, initramfs8 and 7 device tree files match the kernel {RELEASE}"},
+         exit_code=0)
+    case("no uConsole overlay at all",
+         all_of(set_file("/boot/firmware/config.txt", CONFIG_TXT.replace("dtoverlay=clockworkpi-uconsole\n", "")),
+                set_cmd("vclog -m", FIRMWARE_LOG.replace("Loaded overlay 'clockworkpi-uconsole'", ""))),
+         {"boot.config": "PROBLEM missing dtoverlay=clockworkpi-uconsole",
+          "boot.firmware-log": "PROBLEM not loaded: clockworkpi-uconsole"},
+         "PROBLEM     Hardware setup: the screen, the battery readings and the backlight need the uConsole overlay, "
+         "which config.txt does not load. Add the line dtoverlay=clockworkpi-uconsole to the [cm4] section of "
+         "/boot/firmware/config.txt and restart.", exit_code=1)
     case("the firmware reports an overlay error",
          set_cmd("vclog -m", FIRMWARE_LOG + "010300.000: Failed to load overlay 'clockworkpi-uconsole'\n"),
          {"boot.firmware-log": "PROBLEM the firmware reported overlay errors"}, exit_code=1)
@@ -718,6 +770,20 @@ def main():
           "wifi.dkms": f"OK brcmfmac-nexmon built for 6.12.124-uconsole-rpi-v8, {RELEASE}"},
          f"WARNING     Kernel: restart the uConsole to start the new kernel 6.12.124-uconsole-rpi-v8 (6.12.124-1); "
          f"{RELEASE} is running now.", exit_code=0)
+    case("a newer kernel is available",
+         set_cmd("apt-cache policy linux-image-uconsole-rpi-v8",
+                 policy(("linux-image-uconsole-rpi-v8", PKGVER, "6.12.123-4"))),
+         {"kernel.installed": "WARNING version 6.12.123-4 of linux-image-uconsole-rpi-v8 is available"},
+         "WARNING     Kernel: a newer uConsole kernel (package version 6.12.123-4) is available. Install it: "
+         "sudo apt full-upgrade, then restart.", exit_code=0)
+    case("a newer uconsole-check is available",
+         set_cmd("apt-cache policy pinctrl uconsole-audio uconsole-check gaborgsomogyi-uconsole-archive-keyring",
+                 policy(("pinctrl", "20261215-1", "20261215-1"), ("uconsole-audio", "1.0", "1.0"),
+                        ("uconsole-check", "1.1", "1.2"),
+                        ("gaborgsomogyi-uconsole-archive-keyring", "2026.12.21", "2026.12.21"))),
+         {"packages.uconsole": "WARNING updates available: uconsole-check (1.1 -> 1.2)"},
+         "WARNING     Software: newer versions of uConsole packages are available (uconsole-check). Install them: "
+         "sudo apt full-upgrade", exit_code=0)
     case("Kali's own kernel is installed too",
          set_cmd(f"{PKG_FMT} linux-image-*", f"linux-image-6.12.34+rpt-rpi-v8\t1:6.12.34-1+rpt1\tii \n"
                                              f"linux-image-{RELEASE}\t{PKGVER}\tii \n"
@@ -819,7 +885,10 @@ def main():
     case("the user's own xfwm4 setting is auto",
          set_file("/home/kali/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml",
                   XFWM4_XML.replace('value="xpresent"', 'value="auto"')),
-         {"desktop.vsync": "WARNING kali uses auto"}, exit_code=0)
+         {"desktop.vsync": "WARNING kali uses auto"},
+         "WARNING     Window manager: for kali it is set to a mode that fails with the current graphics library, so "
+         "after login windows may have no title bars. Fix it as that user, in a terminal on the desktop, without "
+         "sudo: xfconf-query -c xfwm4 -p /general/vblank_mode -s xpresent", exit_code=0)
     case("the system default has no vsync setting",
          set_file("/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml",
                   XFWM4_XML.replace('    <property name="vblank_mode" type="string" value="xpresent"/>\n', "")),

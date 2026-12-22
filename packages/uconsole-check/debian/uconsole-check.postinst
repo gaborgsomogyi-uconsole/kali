@@ -1,0 +1,11 @@
+#!/bin/sh
+set -e
+
+# apt reads its configuration before it unpacks this package, so the apt
+# run that installs it does not end with a check yet.
+if [ "$1" = configure ] && [ -z "$2" ]; then
+	echo "uconsole-check checks the uConsole after every apt run, from the next one on."
+	echo "To check it now: sudo uconsole-check"
+fi
+
+#DEBHELPER#

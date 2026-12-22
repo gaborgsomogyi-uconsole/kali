@@ -1,3 +1,16 @@
+uconsole-check (1.1) kali; urgency=medium
+
+  * Accepts clockworkpi-uconsole-cm4, the kernel's other uConsole overlay
+    for a CM4, and warns about a hand-made copy instead of reporting the
+    uConsole overlay as missing.
+  * Reports newer versions of the kernel and the uConsole packages.
+  * Every problem in the summary says what to do about it.
+  * The report keeps every command's whole output.
+  * Shows the time in the local time zone.
+  * Says after the first install how to check the uConsole at once.
+
+ -- Gabor Somogyi <18561820+gaborgsomogyi@users.noreply.github.com>  Tue, 22 Dec 2026 23:00:00 +0000
+
 uconsole-check (1.0) kali; urgency=medium
 
   * Checks that a uConsole CM4 works and says in plain words what does not.

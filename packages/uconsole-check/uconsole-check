@@ -23,7 +23,7 @@ import tempfile
 import time
 import wave
 
-VERSION = "1.0"
+VERSION = "1.1"
 
 REPO_URL = "https://gaborgsomogyi-uconsole.github.io/apt"
 SOURCES_FILE = "/etc/apt/sources.list.d/gaborgsomogyi-uconsole.sources"
@@ -65,25 +65,40 @@ NOT_CHECKED = "NOT CHECKED"
 RANK = {PROBLEM: 0, WARNING: 1, NOT_CHECKED: 2, OK: 3}
 
 # config.txt lines the uConsole needs, in a section that applies to the
-# CM4, and what goes wrong without each.
+# CM4, and what goes wrong without each and how to fix it.
 CONFIG_NEEDED = (
     ("dtparam", "audio=on", PROBLEM,
-     "There is no sound: config.txt does not switch on the audio (dtparam=audio=on)."),
+     "there is no sound: config.txt does not switch the audio on. Add the line dtparam=audio=on to "
+     "/boot/firmware/config.txt and restart."),
     ("dtoverlay", "vc4-kms-v3d", PROBLEM,
-     "The screen has no graphics driver: config.txt does not load the vc4-kms-v3d overlay."),
+     "the screen has no graphics driver: config.txt does not load it. Add the line dtoverlay=vc4-kms-v3d to "
+     "/boot/firmware/config.txt and restart."),
     ("dtoverlay", "clockworkpi-uconsole", PROBLEM,
-     "The screen, the battery readings and the backlight need the clockworkpi-uconsole overlay, "
-     "which config.txt does not load."),
+     "the screen, the battery readings and the backlight need the uConsole overlay, which config.txt does not "
+     "load. Add the line dtoverlay=clockworkpi-uconsole to the [cm4] section of /boot/firmware/config.txt "
+     "and restart."),
     ("dtoverlay", "audremap,pins_12_13", PROBLEM,
-     "The speaker and the headphones stay silent: config.txt does not send the sound to GPIO 12 and 13 "
-     "(dtoverlay=audremap,pins_12_13)."),
+     "the speaker and the headphones stay silent: config.txt does not send the sound to GPIO 12 and 13. Add the "
+     "line dtoverlay=audremap,pins_12_13 to the [cm4] section of /boot/firmware/config.txt and restart."),
     ("dtparam", "ant2", WARNING,
-     "Wi-Fi uses the CM4's own antenna instead of the uConsole's: config.txt lacks dtparam=ant2."),
+     "Wi-Fi uses the CM4's own antenna instead of the uConsole's. Add the line dtparam=ant2 to the [cm4] "
+     "section of /boot/firmware/config.txt and restart."),
     ("gpio", "10=ip,np", WARNING,
-     "Until the sound service starts, headphone detection is not set up: config.txt lacks gpio=10=ip,np."),
+     "until the sound service starts, headphone detection is not set up. Add the line gpio=10=ip,np to the "
+     "[cm4] section of /boot/firmware/config.txt."),
     ("gpio", "9=op,dh", WARNING,
-     "The backlight may stay dark until the desktop starts: config.txt lacks gpio=9=op,dh."),
+     "the backlight may stay dark until the desktop starts. Add the line gpio=9=op,dh to the [cm4] section of "
+     "/boot/firmware/config.txt."),
 )
+# The uConsole overlays of the kernel package that suit a CM4. Their
+# sources are the same; kernel updates keep both up to date.
+UCONSOLE_OVERLAYS = ("clockworkpi-uconsole", "clockworkpi-uconsole-cm4")
+
+
+def custom_uconsole_overlay(name):
+    """True for an overlay named like the uConsole's that is not one of the
+    kernel package's, such as a copy changed by hand."""
+    return name.startswith("clockworkpi-uconsole") and name not in UCONSOLE_OVERLAYS
 # Sections of config.txt whose lines the firmware applies on a CM4.
 CM4_SECTIONS = ("all", "cm4", "pi4")
 
@@ -167,7 +182,7 @@ class Command:
         lines = [head]
         out = (self.stdout + ("\n" + self.stderr if self.stderr.strip() else "")).rstrip("\n")
         body = out.split("\n") if out else ["  (no output)"]
-        if len(body) > limit:
+        if limit is not None and len(body) > limit:
             body = body[:limit] + [f"  ... {len(body) - limit} more lines"]
         lines += ["  " + line if not line.startswith("  ") else line for line in body]
         return lines
@@ -320,6 +335,30 @@ def dpkg_packages(s, patterns):
 
 def installed(pkgs, name):
     return name in pkgs and pkgs[name][1].startswith("ii")
+
+
+def apt_policy(s, names):
+    """{package: (installed version, candidate version)} from apt-cache
+    policy, as of the last apt update."""
+    c = s.run(["apt-cache", "policy"] + list(names))
+    found, current = {}, None
+    for line in c.stdout.splitlines():
+        m = re.match(r"^(\S+?)(?::\w+)?:$", line)
+        if m:
+            current = m.group(1)
+            continue
+        m = re.match(r"^\s+(Installed|Candidate): (\S+)", line)
+        if m and current:
+            inst, cand = found.get(current, (None, None))
+            found[current] = (m.group(2), cand) if m.group(1) == "Installed" else (inst, m.group(2))
+    return found, c
+
+
+def updates(policy):
+    """The packages whose candidate differs from the installed version, as
+    'name (installed -> candidate)'."""
+    return [f"{name} ({inst} -> {cand})" for name, (inst, cand) in sorted(policy.items())
+            if inst not in (None, "(none)") and cand not in (None, "(none)") and inst != cand]
 
 
 def meta_kernel(s):
@@ -513,6 +552,14 @@ def check_kernel_installed(s):
         return Result("kernel.installed", "Kernel", WARNING, f"{rel} ({ver}) is installed, {running} is running",
                       f"Kernel: restart the uConsole to start the new kernel {rel} ({ver}); "
                       f"{running} is running now.", details)
+    policy, ac = apt_policy(s, [KERNEL_META])
+    details += ac.describe()
+    newer = updates(policy)
+    if newer:
+        cand = policy[KERNEL_META][1]
+        return Result("kernel.installed", "Kernel", WARNING, f"version {cand} of {KERNEL_META} is available",
+                      f"Kernel: a newer uConsole kernel (package version {cand}) is available. Install it: "
+                      "sudo apt full-upgrade, then restart.", details)
     return Result("kernel.installed", "Kernel", OK, f"{KERNEL_META} {ver} installs the kernel {rel}",
                   details=details)
 
@@ -587,20 +634,32 @@ def check_config(s):
     findings = []
     for key, value, status, summary in CONFIG_NEEDED:
         name = value.split(",")[0]
+        names = UCONSOLE_OVERLAYS if name == "clockworkpi-uconsole" else (name,)
         found = False
         for n, sec, k, v in applying:
             if k != key:
                 continue
             if key == "dtoverlay":
                 parts = v.split(",")
-                if parts[0] == name and all(p in parts[1:] for p in value.split(",")[1:]):
+                if parts[0] in names and all(p in parts[1:] for p in value.split(",")[1:]):
                     found = True
             elif key == "dtparam":
                 if value in v.split(",") or (value.endswith("=on") and value[:-3] in v.split(",")):
                     found = True
             elif v == value:
                 found = True
-        if not found:
+        custom = [(n, v.split(",")[0]) for n, sec, k, v in applying
+                  if k == "dtoverlay" and custom_uconsole_overlay(v.split(",")[0])
+                  and s.exists(f"/boot/firmware/overlays/{v.split(',')[0]}.dtbo")]
+        if not found and name == "clockworkpi-uconsole" and custom:
+            n, other = custom[0]
+            findings.append((WARNING, f"line {n} loads {other}, not the kernel's own uConsole overlay",
+                             f"Hardware setup: config.txt loads the overlay {other} instead of clockworkpi-uconsole, "
+                             "the kernel's own uConsole overlay for a CM4. If the screen, the battery readings and "
+                             f"the backlight work, that is fine for now, but kernel updates do not update {other}. "
+                             "To use the kernel's overlay, change that line to dtoverlay=clockworkpi-uconsole and "
+                             "restart."))
+        elif not found:
             findings.append((status, f"missing {key}={value}", summary))
     for n, sec, k, v in applying:
         if k == "dtparam" and any(re.fullmatch(r"spi(=(on|yes|true|1))?", p) for p in v.split(",")):
@@ -691,11 +750,21 @@ def check_firmware_log(s):
         return Result("boot.firmware-log", "Hardware setup", PROBLEM, "the firmware reported overlay errors",
                       "Hardware setup: the firmware could not load part of the hardware setup: "
                       + "; ".join(errors), details)
-    missing = [o for o in ("clockworkpi-uconsole", "audremap") if o not in loaded]
+    # A hand-made copy of the uConsole overlay counts as loaded here;
+    # boot.config warns that kernel updates do not update it.
+    effects = {"clockworkpi-uconsole": "the screen, the battery readings and the backlight may not work",
+               "audremap": "the speaker and the headphones stay silent"}
+    missing = []
+    if not any(o in UCONSOLE_OVERLAYS or custom_uconsole_overlay(o) for o in loaded):
+        missing.append("clockworkpi-uconsole")
+    if "audremap" not in loaded:
+        missing.append("audremap")
     if missing:
         return Result("boot.firmware-log", "Hardware setup", PROBLEM, "not loaded: " + ", ".join(missing),
-                      "Hardware setup: at the last start the firmware did not load " + ", ".join(missing) + ".",
-                      details)
+                      "Hardware setup: at the last start the firmware did not load " + " and ".join(missing)
+                      + ", so " + " and ".join(effects[m] for m in missing) + ". Check that "
+                      "/boot/firmware/config.txt loads them and that their files are in /boot/firmware/overlays, "
+                      "then restart.", details)
     return Result("boot.firmware-log", "Hardware setup", OK, "the firmware loaded " + ", ".join(loaded),
                   details=details)
 
@@ -1200,10 +1269,14 @@ def xfwm4_vblank(text):
 @check("desktop.vsync", "Window manager", static=True)
 def check_vsync(s):
     default = xfwm4_vblank(s.read(XFWM4_DEFAULTS))
-    findings = []
+    findings, summaries = [], []
     if default != "xpresent":
         findings.append(f"system default {default or 'auto'}")
-    users = []
+        summaries.append("Window manager: its default mode fails with the current graphics library, so after login "
+                         "windows may have no title bars. Fix it for each desktop user, as that user in a terminal "
+                         "on the desktop, without sudo: xfconf-query -c xfwm4 -p /general/vblank_mode -n -t string "
+                         "-s xpresent")
+    users, wrong = [], []
     for line in (s.read("/etc/passwd") or "").splitlines():
         f = line.split(":")
         if len(f) >= 7 and f[2].isdigit() and int(f[2]) >= 1000 and f[5].startswith("/home/"):
@@ -1211,12 +1284,15 @@ def check_vsync(s):
             users.append(f"{f[0]}: {mode or '(system default)'}")
             if mode is not None and mode != "xpresent":
                 findings.append(f"{f[0]} uses {mode}")
+                wrong.append(f[0])
+    if wrong:
+        summaries.append("Window manager: for " + ", ".join(wrong) + " it is set to a mode that fails with the "
+                         "current graphics library, so after login windows may have no title bars. Fix it as that "
+                         "user, in a terminal on the desktop, without sudo: "
+                         "xfconf-query -c xfwm4 -p /general/vblank_mode -s xpresent")
     details = [f"{XFWM4_DEFAULTS}: {default or '(not set: auto)'}"] + users
     if findings:
-        return Result("desktop.vsync", "Window manager", WARNING, "; ".join(findings),
-                      "Window manager: it may fail to start, leaving windows without title bars: with the current "
-                      "graphics library only its XPresent mode works, and " + "; ".join(findings)
-                      + " is set. Fix: xfconf-query -c xfwm4 -p /general/vblank_mode -s xpresent", details)
+        return Result("desktop.vsync", "Window manager", WARNING, "; ".join(findings), " ".join(summaries), details)
     return Result("desktop.vsync", "Window manager", OK, "xfwm4 uses XPresent for vsync", details=details)
 
 
@@ -1290,7 +1366,16 @@ def check_packages(s):
         return Result("packages.uconsole", "Software", PROBLEM, "dpkg reports half-installed packages",
                       "Software: some packages are only half installed. Finish: sudo dpkg --configure -a",
                       details + audit.describe())
-    return Result("packages.uconsole", "Software", OK, "the uConsole packages are installed", details=details)
+    # The kernel's own updates are kernel.installed's to report.
+    policy, ac = apt_policy(s, [p for p in UCONSOLE_PACKAGES if not p.startswith("linux-")] + [KEYRING_PACKAGE])
+    newer = updates(policy)
+    if newer:
+        return Result("packages.uconsole", "Software", WARNING, "updates available: " + ", ".join(newer),
+                      "Software: newer versions of uConsole packages are available ("
+                      + ", ".join(n.split(" ")[0] for n in newer) + "). Install them: sudo apt full-upgrade",
+                      details + ac.describe())
+    return Result("packages.uconsole", "Software", OK, "the uConsole packages are installed and up to date",
+                  details=details + ac.describe())
 
 
 @check("packages.repository", "Software", static=True)
@@ -1457,7 +1542,7 @@ def render(s, results, steps, mode, report_path, tty):
     every = results + steps
     counts, line = summarise(results, steps)
     image = dict(re.findall(r'^(\w+)="?([^"\n]*)"?$', s.read("/etc/uconsole-image") or "", re.M))
-    now = datetime.datetime.fromtimestamp(s.now, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    now = datetime.datetime.fromtimestamp(s.now).astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
     head = [f"uConsole check {VERSION}" + (" after apt" if mode == "after-apt" else "")
             + f", {now}, kernel {running_kernel(s) if mode != 'static' else '(not running)'}"]
     if image:
@@ -1491,7 +1576,7 @@ def render(s, results, steps, mode, report_path, tty):
         full += ["    " + d for d in r.details] or ["    (no details)"]
     full += ["", "Commands run"]
     for c in s.commands:
-        full += ["  " + line for line in c.describe(400)]
+        full += ["  " + line for line in c.describe(None)]
     return "\n".join(out), "\n".join(full)
 
 
