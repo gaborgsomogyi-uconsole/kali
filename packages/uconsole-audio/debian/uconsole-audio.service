@@ -1,0 +1,11 @@
+[Unit]
+Description=Speaker and headphone switching of the uConsole
+
+[Service]
+ExecStart=/usr/libexec/uconsole-audio/uconsole-audio run
+ExecStopPost=/usr/libexec/uconsole-audio/uconsole-audio off
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

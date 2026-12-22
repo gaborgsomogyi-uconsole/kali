@@ -1,0 +1,22 @@
+#!/usr/bin/make -f
+# Builds pinctrl alone, from the pinctrl folder of Raspberry Pi's utils,
+# with its gpiolib linked in statically. The library and its header are
+# installed by the upstream build, but stay out of the package
+# (debian/not-installed).
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all
+include /usr/share/dpkg/buildflags.mk
+
+%:
+	dh $@ --sourcedirectory=pinctrl --buildsystem=cmake
+
+# pinctrl's CMakeLists.txt sets CMAKE_C_FLAGS before project(), which hides
+# the flags CMake would take from CFLAGS in the environment. Given on the
+# command line, the build flags are the value that CMakeLists.txt extends.
+# debhelper also passes the package registry and FetchContent settings it
+# gives every CMake project; pinctrl uses neither, and CMake would warn
+# about them as unused.
+override_dh_auto_configure:
+	dh_auto_configure -- -Wno-unused-cli -DCMAKE_C_FLAGS="$(CFLAGS) $(CPPFLAGS)"
+
+override_dh_auto_install:
+	dh_auto_install --destdir=debian/tmp

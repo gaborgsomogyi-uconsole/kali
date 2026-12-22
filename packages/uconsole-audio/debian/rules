@@ -1,0 +1,13 @@
+#!/usr/bin/make -f
+# The switching script goes to /usr/libexec, and a systemd preset that
+# enables the service to /usr/lib/systemd/system-preset; dh_installsystemd
+# installs debian/uconsole-audio.service, and its postinst enables the
+# service as the presets say.
+
+%:
+	dh $@
+
+override_dh_auto_install:
+	install -D -m 0755 uconsole-audio debian/uconsole-audio/usr/libexec/uconsole-audio/uconsole-audio
+	install -D -m 0644 50-uconsole-audio.preset \
+		debian/uconsole-audio/usr/lib/systemd/system-preset/50-uconsole-audio.preset

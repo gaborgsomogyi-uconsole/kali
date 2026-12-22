@@ -1,0 +1,6 @@
+# Kali enables a new service only if a systemd preset says so: its
+# base-files package disables every other one (99-default.preset). This
+# preset, read before Kali's own, enables the speaker switching when the
+# package is installed. A file of the same name in
+# /etc/systemd/system-preset overrides it.
+enable uconsole-audio.service

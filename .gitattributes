@@ -6,6 +6,10 @@
 *.asc text eol=lf
 Dockerfile text eol=lf
 .dockerignore text eol=lf
+# Debian packaging and the files it puts into packages as they are.
+/packages/*/debian/** text eol=lf
+/packages/uconsole-audio/uconsole-audio text eol=lf
+/packages/uconsole-audio/*.preset text eol=lf
 # Unified patches keep upstream indentation and blank context lines.
 *.patch text eol=lf whitespace=-blank-at-eol,-space-before-tab
 # cmd.exe needs CRLF.

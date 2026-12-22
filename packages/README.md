@@ -1,0 +1,97 @@
+# uConsole support packages
+
+Besides its kernel, the uConsole needs two small programs that Kali does
+not have. This folder builds them as Debian packages for arm64. The apt
+repository ([`../apt`](../apt)) publishes them, and the image build
+([`../image`](../image)) installs them.
+
+| Package | What it does | Built from |
+|---|---|---|
+| `pinctrl` | Shows and switches the GPIO lines of a Raspberry Pi. The uConsole switches its speaker amplifier and the power of its 4G extension through GPIO lines, and ClockworkPi's helper for the 4G extension (`uconsole-4g-cm4`) calls `pinctrl`. | Raspberry Pi's [utils](https://github.com/raspberrypi/utils) at the commit in [pinctrl/source.env](pinctrl/source.env), packaged by [pinctrl/debian](pinctrl/debian) |
+| `uconsole-audio` | A service that switches the sound between the speaker and the headphone jack: GPIO 10 reads the jack (high with headphones plugged in), GPIO 11 switches the speaker amplifier. It checks the jack every second; when it stops, as at shutdown, it switches the amplifier off, which keeps the speaker from popping. | [uconsole-audio/uconsole-audio](uconsole-audio/uconsole-audio), with the GPIO lines of ClockworkPi's `clockworkpi-audio` |
+
+Kali starts a newly installed service only if a systemd preset enables
+it: its `base-files` package disables every other one
+(`99-default.preset`: `disable *.service`). `uconsole-audio` ships the
+preset [50-uconsole-audio.preset](uconsole-audio/50-uconsole-audio.preset),
+read before Kali's own, so installing the package enables the service. A
+file of the same name in `/etc/systemd/system-preset` overrides it.
+
+Raspberry Pi OS ships `pinctrl` in its `raspi-utils-core` package; Kali
+has no package with it. ClockworkPi's own `clockworkpi-audio` package does
+not depend on `pinctrl`, puts its scripts into `/usr/local`, which belongs
+to the local administrator, and recognizes the jack by the exact text that
+`pinctrl` prints for GPIO 10, the line's name included. `uconsole-audio`
+depends on `pinctrl` and reads only the level (`pinctrl lev 10`).
+
+## Building
+
+| Host | Command (from the repo root) |
+|---|---|
+| Windows (Docker Desktop) | `packages\build.cmd` |
+| macOS (Docker Desktop), Linux (Docker Engine) | `packages/build.sh` |
+
+The packages, `BUILDINFO`, `SHA256SUMS`, dpkg's `.buildinfo` files and
+`build.log` go to `packages/out` (`--out` names another folder). The build
+runs in a container of Kali rolling for arm64; on an x86 host Docker runs
+it under qemu emulation, which Docker Desktop has set up already and
+Docker Engine on Linux gets with
+`docker run --privileged --rm tonistiigi/binfmt --install arm64`. A
+build takes about two and a half minutes on an x86 Windows PC, the first
+one included, which also installs the build tools in the container.
+Docker Desktop may ask whether it may share this folder and the output
+folder with the container; the build waits until you answer yes.
+
+## What the build checks
+
+Each package is built twice, in two folders, and the two builds have to
+give the same package byte for byte. Then:
+
+- **Versions:** the commit checked out is the one in `source.env`, and
+  pinctrl's version is that commit's date (`20261215-1` for a commit of
+  2026-12-15), as Raspberry Pi OS versions its `raspi-utils`. The
+  changelog entry names the same commit and is not dated in the future,
+  which would keep build times in the packages.
+- **Control fields and files:** each package's name, version,
+  architecture, maintainer (a GitHub no-reply address), dependencies
+  (`pinctrl`: only libc6; `uconsole-audio`: pinctrl) and the exact list of
+  its files with their modes. pinctrl's library and header stay out of the
+  package.
+- **The pinctrl binary:** an arm64 executable that loads only libc6's
+  libraries: libc, and the dynamic linker, which on arm64 holds the stack
+  protector's guard value. It is built with Debian's hardening flags:
+  position independent, relocations bound at start and read-only, the
+  stack protector, and the checked libc functions of `_FORTIFY_SOURCE`.
+  It runs, under emulation, and prints the
+  BCM2711 alternate functions of GPIO 10, 11, 15 and 24 exactly as its
+  tables have them.
+- **uconsole-audio's script,** run from the package with a stand-in for
+  pinctrl that plays back a list of jack levels: it sets GPIO 10 up as an
+  input, switches the amplifier on and off exactly when the jack changes,
+  switches it off with `off`, and stops with a message when the jack reads
+  anything but 0 or 1. The service file in the package is the one in
+  [uconsole-audio/debian](uconsole-audio/debian).
+
+The image build checks the installed result: `/usr/bin/pinctrl` comes
+from the `pinctrl` package, and `systemctl` reports `uconsole-audio.service`
+as enabled. The apt repository's `upgrade-test` installs both packages on
+an existing image from the repository and checks the same.
+
+The build log's warning lines are listed in `warnings.txt` in the output
+folder. pinctrl's build has one kind, about the build environment rather
+than the package: `dpkg-shlibdeps: warning: diversions involved - output
+may be incorrect`, each followed by a line about
+`/lib/ld-linux-aarch64.so.1`. pinctrl loads the dynamic linker by name,
+and libc6 itself diverts that file to a `.usr-is-merged` name, as part of
+Debian's move of `/lib` into `/usr`. The dependency that dpkg-shlibdeps
+works out is on libc6, the package that holds both libc and the dynamic
+linker, and the build checks it.
+
+## A new pinctrl version
+
+Set `PINCTRL_COMMIT` in [pinctrl/source.env](pinctrl/source.env) to the
+new commit, and add an entry at the top of
+[pinctrl/debian/changelog](pinctrl/debian/changelog) whose version is the
+commit's date (`<YYYYMMDD>-1`) and which names the commit. A rebuild of the
+same source with changed packaging keeps the date and raises the revision
+(`-2`). The apt repository refuses the same version with other content.

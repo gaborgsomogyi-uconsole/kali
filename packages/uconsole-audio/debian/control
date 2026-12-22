@@ -1,0 +1,18 @@
+Source: uconsole-audio
+Section: sound
+Priority: optional
+Maintainer: Gabor Somogyi <18561820+gaborgsomogyi@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13)
+Standards-Version: 4.7.2
+Homepage: https://github.com/gaborgsomogyi-uconsole/kali
+Rules-Requires-Root: no
+
+Package: uconsole-audio
+Architecture: all
+Depends: pinctrl, ${misc:Depends}
+Description: speaker and headphone switching for the ClockworkPi uConsole
+ A service that switches the uConsole's sound between its speaker and the
+ headphone jack: it reads the jack's GPIO line every second and switches
+ the speaker amplifier with pinctrl. When the service stops, as at
+ shutdown, it switches the amplifier off, which keeps the speaker from
+ popping.

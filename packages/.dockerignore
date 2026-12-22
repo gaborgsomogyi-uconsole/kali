@@ -1,0 +1,3 @@
+# The image needs only the Dockerfile; the scripts and packaging are
+# mounted at run time, and out/ holds the build results.
+*

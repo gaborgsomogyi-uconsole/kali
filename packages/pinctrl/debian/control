@@ -1,0 +1,19 @@
+Source: pinctrl
+Section: utils
+Priority: optional
+Maintainer: Gabor Somogyi <18561820+gaborgsomogyi@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13), cmake
+Standards-Version: 4.7.2
+Homepage: https://github.com/raspberrypi/utils
+Rules-Requires-Root: no
+
+Package: pinctrl
+Architecture: arm64
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Description: show and switch the GPIO lines of a Raspberry Pi
+ pinctrl, Raspberry Pi's tool from raspberrypi/utils, shows the state of
+ a Raspberry Pi's GPIO lines and sets their function, pull and level. It
+ reaches the GPIO registers through /dev/gpiomem, so it runs as root.
+ .
+ On the ClockworkPi uConsole it switches the speaker amplifier and the
+ power of the 4G extension.

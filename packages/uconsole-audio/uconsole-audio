@@ -1,0 +1,40 @@
+#!/bin/sh
+# Switches the uConsole's sound between the speaker and the headphone
+# jack, on the GPIO lines that ClockworkPi's clockworkpi-audio uses:
+# GPIO 10 reads the jack (high with headphones plugged in), GPIO 11
+# switches the speaker amplifier (high is on).
+#
+#   run   checks the jack every second and switches the amplifier
+#         whenever the jack changes
+#   off   switches the amplifier off; the service runs it when it stops,
+#         as at shutdown, which keeps the speaker from popping
+set -eu
+
+case "${1:-}" in
+off)
+	pinctrl set 11 op dl
+	;;
+run)
+	pinctrl set 10 ip pn
+	last=""
+	while :; do
+		level="$(pinctrl lev 10)"
+		if [ "$level" != "$last" ]; then
+			case "$level" in
+			0) pinctrl set 11 op dh ;;
+			1) pinctrl set 11 op dl ;;
+			*)
+				echo "pinctrl lev 10 printed '$level' instead of 0 or 1" >&2
+				exit 1
+				;;
+			esac
+			last="$level"
+		fi
+		sleep 1
+	done
+	;;
+*)
+	echo "Usage: $0 run|off" >&2
+	exit 2
+	;;
+esac

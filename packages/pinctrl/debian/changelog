@@ -1,0 +1,6 @@
+pinctrl (20261215-1) kali; urgency=medium
+
+  * pinctrl from raspberrypi/utils, commit
+    0042bc493d71c86f15c502c3cf34a1e2bab62842.
+
+ -- Gabor Somogyi <18561820+gaborgsomogyi@users.noreply.github.com>  Tue, 22 Dec 2026 11:00:00 +0000
