@@ -14,23 +14,23 @@ DKMS can't build modules such as Kali's nexmon Wi-Fi driver.
 Here the uConsole kernel, Raspberry Pi's kernel with the community's
 uConsole drivers on top, is built as standard `linux-image` and
 `linux-headers` packages, which raspi-firmware's hooks install like Kali's
-own kernels. Two programs the uConsole needs and Kali lacks are packaged
+own kernels. Three programs the uConsole needs and Kali lacks are packaged
 alongside: `pinctrl`, Raspberry Pi's tool that switches the GPIO lines,
 through which the uConsole switches its speaker amplifier and the power of
-its 4G extension, and `uconsole-audio`, which switches the sound between
-the speaker and the headphone jack. All of them are published in a signed
-apt repository, from which the image gets them and the uConsole later gets
-new versions.
+its 4G extension; `uconsole-audio`, which switches the sound between the
+speaker and the headphone jack; and `uconsole-check`, which checks that
+the uConsole works and says in plain words what does not, by itself after
+every apt run. All of them are published in a signed apt repository, from
+which the image gets them and the uConsole later gets new versions.
 
 ## What is where
 
 | Folder | What it does |
 |---|---|
 | [kernel/](kernel/) | Builds the kernel packages from a pinned source, patches and configuration, and checks them |
-| [packages/](packages/) | Builds the support packages, `pinctrl` and `uconsole-audio`, and checks them |
+| [packages/](packages/) | Builds the support packages, `pinctrl`, `uconsole-audio` and `uconsole-check`, and checks them |
 | [image/](image/) | Turns the official Kali image into the uConsole image with those packages, checks the result, and publishes releases |
 | [apt/](apt/) | Makes the signed apt repository from which a uConsole installs and upgrades the kernel and support packages, and tests it |
-| [hw-test/](hw-test/) | What to check on the uConsole itself, and a script that records the running system for comparing two images |
 
 ## Building an image
 
@@ -44,14 +44,31 @@ Engine on Linux.
    repository; see
    [image/kali-build-docker/README.md](image/kali-build-docker/README.md)
    for disk space and options.
-2. Write the image to a microSD card, boot the uConsole and go through
-   [hw-test/CHECKLIST.md](hw-test/CHECKLIST.md).
+2. Write the image to a microSD card, boot the uConsole and run
+   `sudo uconsole-check --interactive` in a terminal. It checks the system,
+   then guides you through the tests that need eyes, ears and hands, and
+   saves a report in `/var/log/uconsole-check`. Then run
+   `sudo apt full-upgrade`, restart, and run it once more.
 
 A new kernel version is built in [kernel/](kernel/), new support packages
 in [packages/](packages/), and both are published with [apt/](apt/).
 
 ## Open work
 
-- Speaker and headphone switching, and switching the 4G extension's modem
-  on and off: `pinctrl` and `uconsole-audio` are in the image, but neither
-  has been tried on a uConsole yet ([hw-test/CHECKLIST.md](hw-test/CHECKLIST.md)).
+- The image of these sources has not been tried on a uConsole yet. In
+  particular, speaker and headphone switching was tried there only with
+  Kali's unpackaged `pinctrl` in `/usr/local/bin`, which the image build
+  removes, not with the `pinctrl` package.
+- The window manager runs with XPresent vsync, because Mesa 26.3 does not
+  offer `GLX_EXT_texture_from_pixmap` on the CM4, whose display device has
+  no render node (Mesa commit `bfd87ea6`, "loader: Split
+  `loader_get_user_preferred_{device,fd}`"). The fix belongs in Mesa; xfwm4
+  should also check for the extension before it uses it.
+- Kali's `/etc/lightdm/Xsession` runs Debian's scripts in
+  `/etc/X11/Xsession.d` without defining `has_option`, which four of them
+  call, so a login skips the user's X resources, `~/.xsession` and
+  ssh-agent. The fix belongs in Kali.
+- The Wi-Fi firmware (Kali's nexmon 7.45.206) crashed three times in one
+  of six starts of a uConsole, and the driver restarted it each time.
+  `uconsole-check` counts such crashes at every start.
+- ClockworkPi's 4G helper reports that the modem is off before it is.
