@@ -162,7 +162,9 @@ The build stops with an error when one of these fails:
   their `Breaks` field, and the meta packages have none.
 - Each meta package depends on exactly the kernel or headers package of
   the build.
-- Every package names `KERNEL_MAINTAINER` as its maintainer.
+- Every package names `KERNEL_MAINTAINER` as its maintainer, and every
+  file in every package carries the source commit's date, so the packages
+  do not depend on when the source tree was checked out.
 - An external module build accepts Kali's native gcc and a GCC 16 of
   another revision without a word about the compiler, and warns that the
   compiler differs for a GCC 15.

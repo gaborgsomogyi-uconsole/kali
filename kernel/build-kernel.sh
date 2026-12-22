@@ -170,6 +170,11 @@ build_packages() {
 	export KBUILD_BUILD_TIMESTAMP
 	KBUILD_BUILD_TIMESTAMP="$(LC_ALL=C date -u -d "@$commit_epoch")"
 	export SOURCE_DATE_EPOCH="$commit_epoch"
+	# Every file of the source tree carries the commit's date. The headers
+	# package holds source files, and dpkg-deb sets only dates later than
+	# SOURCE_DATE_EPOCH to it: without this, the package would depend on
+	# when the tree was checked out.
+	find "$TREE" -path "$TREE/.git" -prune -o -exec touch -h -d "@$commit_epoch" {} +
 	export KBUILD_BUILD_USER=builder
 	export KBUILD_BUILD_HOST=uconsole-kernel
 	export KDEB_CHANGELOG_DIST=unstable
@@ -251,7 +256,7 @@ check_breaks() { # <package file>
 verify_packages() {
 	local image="$OUT/linux-image-${RELEASE}_${PKGVER}_arm64.deb"
 	local headers="$OUT/linux-headers-${RELEASE}_${PKGVER}_arm64.deb"
-	local list links path tmp prog kind banner trailer expected meta depends target pkg maintainer
+	local list links path tmp prog kind banner trailer expected meta depends target pkg maintainer undated
 	[ -f "$image" ] || fail "missing $(basename "$image")"
 	[ -f "$headers" ] || fail "missing $(basename "$headers")"
 	# Each package is listed or unpacked completely before it is searched:
@@ -327,13 +332,21 @@ verify_packages() {
 			fail "$(basename "$meta") has a Breaks field; the package it depends on carries it"
 	done
 
-	log "Checking the maintainer of every package"
+	log "Checking the maintainer and the file dates of every package"
+	expected="$(date -u -d "@$SOURCE_DATE_EPOCH" '+%Y-%m-%d %H:%M:%S')"
 	for pkg in "$OUT"/*.deb; do
 		maintainer="$(dpkg-deb -f "$pkg" Maintainer)"
 		[ "$maintainer" = "$KERNEL_MAINTAINER" ] ||
 			fail "$(basename "$pkg") has Maintainer '$maintainer', expected '$KERNEL_MAINTAINER' from source.env"
+		# Every file is dated from the source commit, so the packages do not
+		# depend on when the tree was checked out or the build ran.
+		undated="$(dpkg-deb --fsys-tarfile "$pkg" | TZ=UTC tar -tv --full-time |
+			awk -v date="$expected" '$4 " " $5 != date' | wc -l)"
+		[ "$undated" -eq 0 ] ||
+			fail "$(basename "$pkg") has $undated files not dated $expected, the source commit's date"
 	done
 	echo "  Maintainer: $KERNEL_MAINTAINER"
+	echo "  Every file dated $expected"
 }
 
 # Patch 0002: building an external module warns about the compiler only
