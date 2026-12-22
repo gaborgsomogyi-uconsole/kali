@@ -20,6 +20,7 @@ is no longer loaded or a new kernel warning or error, needs a look.
 | Area | How | Expected |
 |---|---|---|
 | Boot | Power on | Desktop or login on the built-in screen |
+| Kernel and its repository | `uname -r`; then `sudo apt update` and `apt policy linux-image-uconsole-rpi-v8` | `uname -r` prints the release in the `Kernel:` line of the image's `.info` file. apt shows the same version as installed and as candidate, from `https://gaborgsomogyi-uconsole.github.io/apt kali/main`, so later kernel versions come with `apt upgrade` |
 | Screen | Look at the login screen and desktop | Picture on the built-in screen, rotated correctly |
 | Backlight | `cat /sys/class/backlight/*/max_brightness`, then write a lower and a higher value to `brightness` | Screen dims and brightens |
 | Keyboard | Type in a terminal, try Fn combinations | Every key works |
