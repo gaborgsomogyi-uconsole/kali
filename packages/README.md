@@ -1,7 +1,7 @@
 # uConsole support packages
 
-Besides its kernel, the uConsole needs two small programs that Kali does
-not have. This folder builds them as Debian packages for arm64. The apt
+Besides its kernel, the uConsole needs a few small programs that Kali
+does not have. This folder builds them as Debian packages. The apt
 repository ([`../apt`](../apt)) publishes them, and the image build
 ([`../image`](../image)) installs them.
 
@@ -9,6 +9,7 @@ repository ([`../apt`](../apt)) publishes them, and the image build
 |---|---|---|
 | `pinctrl` | Shows and switches the GPIO lines of a Raspberry Pi. The uConsole switches its speaker amplifier and the power of its 4G extension through GPIO lines, and ClockworkPi's helper for the 4G extension (`uconsole-4g-cm4`) calls `pinctrl`. | Raspberry Pi's [utils](https://github.com/raspberrypi/utils) at the commit in [pinctrl/source.env](pinctrl/source.env), packaged by [pinctrl/debian](pinctrl/debian) |
 | `uconsole-audio` | A service that switches the sound between the speaker and the headphone jack: GPIO 10 reads the jack (high with headphones plugged in), GPIO 11 switches the speaker amplifier. It checks the jack every second; when it stops, as at shutdown, it switches the amplifier off, which keeps the speaker from popping. | [uconsole-audio/uconsole-audio](uconsole-audio/uconsole-audio), with the GPIO lines of ClockworkPi's `clockworkpi-audio` |
+| `uconsole-check` | Checks that the uConsole works and says in plain words what does not, and how to fix it; see [uconsole-check](#uconsole-check). | [uconsole-check/uconsole-check](uconsole-check/uconsole-check) |
 
 Kali starts a newly installed service only if a systemd preset enables
 it: its `base-files` package disables every other one
@@ -18,11 +19,61 @@ read before Kali's own, so installing the package enables the service. A
 file of the same name in `/etc/systemd/system-preset` overrides it.
 
 Raspberry Pi OS ships `pinctrl` in its `raspi-utils-core` package; Kali
-has no package with it. ClockworkPi's own `clockworkpi-audio` package does
+has no package with it. Kali's Raspberry Pi image has Raspberry Pi's
+utilities built from source in `/usr/local`, outside any package, and
+their `pinctrl` would come first in the PATH, so the image build removes
+it. ClockworkPi's own `clockworkpi-audio` package does
 not depend on `pinctrl`, puts its scripts into `/usr/local`, which belongs
 to the local administrator, and recognizes the jack by the exact text that
 `pinctrl` prints for GPIO 10, the line's name included. `uconsole-audio`
 depends on `pinctrl` and reads only the level (`pinctrl lev 10`).
+
+## uconsole-check
+
+`uconsole-check` looks at everything this project sets up and everything
+that broke on a uConsole so far, and prints:
+
+1. a summary in plain words: what does not work, what to do about it,
+   whether a restart is needed, and what it could not check and why;
+2. one line per check: `OK`, `WARNING`, `PROBLEM` or `NOT CHECKED`;
+3. the evidence for every problem and warning.
+
+The full report, with the evidence of every check and the output of every
+command it ran, goes to `/var/log/uconsole-check/<time>.txt`
+(`latest.txt` links to the newest; the last 30 are kept). Wi-Fi network
+names, MAC addresses and serial numbers are hidden in it, so it can be
+shared to get help.
+
+| Run | How |
+|---|---|
+| Every check | `sudo uconsole-check`; without root, the checks that need it say so |
+| After every apt run that installs or removes packages | by itself: `/etc/apt/apt.conf.d/90uconsole-check`. It never makes apt fail, and it does not run in a chroot |
+| With a person at the uConsole | `sudo uconsole-check --interactive`: after the checks it guides through the tests that need eyes, ears and hands (picture, brightness, keys, trackball, speaker, headphones and the jack, charger, Bluetooth search, Wi-Fi monitor mode, the 4G modem), measures what it can, asks about the rest, and puts the answers into the report |
+| On an image, not running | `uconsole-check --static`: only the installed files and packages, as the image build does |
+
+What it checks: the kernel (the uConsole's, its package, whether a newer
+one waits for a restart, no Kali kernel, the pin that keeps them away),
+the boot partition (its files match the kernel package, raspi-firmware's
+hooks are there), the hardware setup (config.txt's uConsole lines, no
+SPI0, the overlays it loads exist; in the running device tree the
+uConsole overlay is applied, SPI0 is off and every pinctrl reference
+resolves; the firmware's log shows the overlays loaded), the screen,
+rotation and backlight, battery and charger, keyboard and trackball, the
+sound service, the jack and amplifier lines and the sound card, the GPIO
+lines of SPI4, backlight and sound, which pinctrl services run, Wi-Fi
+(driver, nexmon firmware, crashes, connection, monitor mode, the DKMS
+driver for every kernel), Bluetooth, the 4G modem, the start time, failed
+services, the kernel log (known harmless messages are named as such),
+under-voltage and throttling, the previous shutdown, the window manager
+(XPresent vsync, running, and whether Mesa offers the GLX extension that
+GLX vsync needs), the uConsole packages, the repository and its key's
+expiry, eth0's ifupdown setup, free space and the clock.
+
+Its tests ([uconsole-check/tests/run-tests.py](uconsole-check/tests/run-tests.py))
+run it against test systems: a folder standing for a uConsole's files and
+stand-in commands, made from the outputs of a real uConsole CM4. The
+healthy system has to give exactly the expected line for every check;
+every other test changes one thing and states the line that has to change.
 
 ## Building
 
@@ -71,11 +122,17 @@ give the same package byte for byte. Then:
   switches it off with `off`, and stops with a message when the jack reads
   anything but 0 or 1. The service file in the package is the one in
   [uconsole-audio/debian](uconsole-audio/debian).
+- **uconsole-check:** its control fields, recommended packages and files;
+  the apt hook is a configuration file, and `apt-config` reads exactly its
+  one command from it; `--version` prints the package's version; purging
+  removes the saved reports; and its tests pass, run on the program as
+  the package installs it.
 
 The image build checks the installed result: `/usr/bin/pinctrl` comes
-from the `pinctrl` package, and `systemctl` reports `uconsole-audio.service`
-as enabled. The apt repository's `upgrade-test` installs both packages on
-an existing image from the repository and checks the same.
+from the `pinctrl` package, `systemctl` reports `uconsole-audio.service`
+as enabled, and `uconsole-check --static` finds no problem. The apt
+repository's `upgrade-test` installs the packages on an existing image
+from the repository and checks the same.
 
 The build log's warning lines are listed in `warnings.txt` in the output
 folder. pinctrl's build has one kind, about the build environment rather

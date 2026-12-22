@@ -1,0 +1,5 @@
+uconsole-check (1.0) kali; urgency=medium
+
+  * Checks that a uConsole CM4 works and says in plain words what does not.
+
+ -- Gabor Somogyi <18561820+gaborgsomogyi@users.noreply.github.com>  Tue, 22 Dec 2026 11:00:00 +0000

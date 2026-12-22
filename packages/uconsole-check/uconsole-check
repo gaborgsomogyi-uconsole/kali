@@ -1,0 +1,2030 @@
+#!/usr/bin/python3
+#
+# uconsole-check: checks that a ClockworkPi uConsole CM4 with Kali Linux
+# works as it should, and says in plain words what does not.
+#
+# Every check reads files and runs commands through System, so the
+# package's build-time tests can point it at a test system: a folder that
+# stands for the root file system, and stand-in commands. The tests use
+# the hidden --test-system option for that.
+"""Check a ClockworkPi uConsole CM4 and report, in plain words, what does not work."""
+
+import argparse
+import datetime
+import math
+import os
+import re
+import select
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import wave
+
+VERSION = "1.0"
+
+REPO_URL = "https://gaborgsomogyi-uconsole.github.io/apt"
+SOURCES_FILE = "/etc/apt/sources.list.d/gaborgsomogyi-uconsole.sources"
+KEYRING_FILE = "/usr/share/keyrings/gaborgsomogyi-uconsole-archive-keyring.gpg"
+KEYRING_PACKAGE = "gaborgsomogyi-uconsole-archive-keyring"
+KERNEL_FLAVOUR = "uconsole-rpi-v8"
+KERNEL_META = "linux-image-" + KERNEL_FLAVOUR
+UCONSOLE_PACKAGES = (
+    KERNEL_META,
+    "linux-headers-" + KERNEL_FLAVOUR,
+    "pinctrl",
+    "uconsole-audio",
+    "uconsole-check",
+)
+FOURG_PACKAGE = "uconsole-4g-util-cm4"
+FOURG_USB_ID = "1e0e:9001"
+KALI_KERNEL_PIN = "/etc/apt/preferences.d/uconsole-kernel"
+KALI_KERNEL_PIN_LINES = (
+    "Package: linux-image-* linux-headers-* linux-kbuild-*",
+    "Pin: release o=Kali",
+    "Pin-Priority: -1",
+)
+RASPI_FIRMWARE_HOOKS = (
+    "/etc/kernel/postinst.d/z50-raspi-firmware",
+    "/etc/kernel/postrm.d/z50-raspi-firmware",
+    "/etc/initramfs/post-update.d/z50-raspi-firmware",
+)
+# systemd starts services with this PATH.
+SERVICE_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin"
+XFWM4_DEFAULTS = "/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml"
+XFWM4_USER = ".config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml"
+REPORT_DIR = "/var/log/uconsole-check"
+KEEP_REPORTS = 30
+
+OK = "OK"
+WARNING = "WARNING"
+PROBLEM = "PROBLEM"
+NOT_CHECKED = "NOT CHECKED"
+RANK = {PROBLEM: 0, WARNING: 1, NOT_CHECKED: 2, OK: 3}
+
+# config.txt lines the uConsole needs, in a section that applies to the
+# CM4, and what goes wrong without each.
+CONFIG_NEEDED = (
+    ("dtparam", "audio=on", PROBLEM,
+     "There is no sound: config.txt does not switch on the audio (dtparam=audio=on)."),
+    ("dtoverlay", "vc4-kms-v3d", PROBLEM,
+     "The screen has no graphics driver: config.txt does not load the vc4-kms-v3d overlay."),
+    ("dtoverlay", "clockworkpi-uconsole", PROBLEM,
+     "The screen, the battery readings and the backlight need the clockworkpi-uconsole overlay, "
+     "which config.txt does not load."),
+    ("dtoverlay", "audremap,pins_12_13", PROBLEM,
+     "The speaker and the headphones stay silent: config.txt does not send the sound to GPIO 12 and 13 "
+     "(dtoverlay=audremap,pins_12_13)."),
+    ("dtparam", "ant2", WARNING,
+     "Wi-Fi uses the CM4's own antenna instead of the uConsole's: config.txt lacks dtparam=ant2."),
+    ("gpio", "10=ip,np", WARNING,
+     "Until the sound service starts, headphone detection is not set up: config.txt lacks gpio=10=ip,np."),
+    ("gpio", "9=op,dh", WARNING,
+     "The backlight may stay dark until the desktop starts: config.txt lacks gpio=9=op,dh."),
+)
+# Sections of config.txt whose lines the firmware applies on a CM4.
+CM4_SECTIONS = ("all", "cm4", "pi4")
+
+# Kernel error messages this uConsole logs at every start, and why they are
+# harmless.
+KNOWN_KERNEL_ERRORS = (
+    (r"brcm-pcie fd500000\.pcie: link down",
+     "the CM4's PCIe lane has nothing connected in the uConsole"),
+    (r"spi-bcm2835 fe204800\.spi: error -ENODEV: no tx-dma configuration found - not using dma mode",
+     "SPI4 runs without DMA, which it does not need"),
+)
+
+# Kernel messages that mean something is wrong, at any log level.
+KERNEL_TROUBLE = (
+    (r"invalid phandle", PROBLEM,
+     "A device has broken pin settings in the device tree and gets no driver."),
+    (r"[Uu]nder-?voltage detected", PROBLEM,
+     "The power supply was too weak: the voltage dropped below what the CM4 needs."),
+    (r"already requested", PROBLEM,
+     "Two devices claim the same GPIO line; one of them does not work."),
+    (r"(mmc|mmcblk)\d*.*(I/O error|error -110|timeout waiting)", PROBLEM,
+     "The SD card reported read or write errors."),
+    (r"EXT4-fs error", PROBLEM,
+     "The file system reported errors; run a file system check."),
+    (r"(Call trace:|BUG: |Oops|kernel BUG at)", PROBLEM,
+     "The kernel hit an internal error."),
+    (r"swiotlb buffer is full", WARNING,
+     "The graphics driver could not map a buffer (swiotlb full); windows or graphics may draw wrongly."),
+)
+
+# Input event codes, from linux/input-event-codes.h, for the keys a
+# uConsole keyboard has.
+KEY_NAMES = {
+    1: "Esc", 2: "1", 3: "2", 4: "3", 5: "4", 6: "5", 7: "6", 8: "7", 9: "8", 10: "9", 11: "0",
+    12: "-", 13: "=", 14: "Backspace", 15: "Tab", 16: "Q", 17: "W", 18: "E", 19: "R", 20: "T",
+    21: "Y", 22: "U", 23: "I", 24: "O", 25: "P", 26: "[", 27: "]", 28: "Enter", 29: "Left Ctrl",
+    30: "A", 31: "S", 32: "D", 33: "F", 34: "G", 35: "H", 36: "J", 37: "K", 38: "L", 39: ";",
+    40: "'", 41: "`", 42: "Left Shift", 43: "\\", 44: "Z", 45: "X", 46: "C", 47: "V", 48: "B",
+    49: "N", 50: "M", 51: ",", 52: ".", 53: "/", 54: "Right Shift", 56: "Left Alt", 57: "Space",
+    58: "Caps Lock", 59: "F1", 60: "F2", 61: "F3", 62: "F4", 63: "F5", 64: "F6", 65: "F7",
+    66: "F8", 67: "F9", 68: "F10", 87: "F11", 88: "F12", 97: "Right Ctrl", 100: "Right Alt",
+    102: "Home", 103: "Up", 104: "Page Up", 105: "Left", 106: "Right", 107: "End", 108: "Down",
+    109: "Page Down", 110: "Insert", 111: "Delete", 113: "Mute", 114: "Volume Down",
+    115: "Volume Up", 116: "Power", 119: "Pause", 125: "Left Super", 126: "Right Super",
+    127: "Menu", 139: "Menu", 224: "Brightness Down", 225: "Brightness Up",
+    0x110: "Left mouse button", 0x111: "Right mouse button", 0x112: "Middle mouse button",
+    0x130: "A", 0x131: "B", 0x133: "X", 0x134: "Y", 0x136: "L", 0x137: "R",
+    0x13a: "Select", 0x13b: "Start", 0x220: "D-pad Up", 0x221: "D-pad Down",
+    0x222: "D-pad Left", 0x223: "D-pad Right",
+}
+EV_KEY, EV_REL = 1, 2
+REL_X, REL_Y = 0, 1
+BTN_LEFT, BTN_RIGHT, BTN_MIDDLE = 0x110, 0x111, 0x112
+INPUT_EVENT = struct.Struct("@llHHi")
+
+
+class Command:
+    """The result of running a command."""
+
+    def __init__(self, argv, returncode, stdout, stderr, missing=False, timed_out=False):
+        self.argv = argv
+        self.returncode = returncode
+        self.stdout = stdout
+        self.stderr = stderr
+        self.missing = missing
+        self.timed_out = timed_out
+
+    @property
+    def ok(self):
+        return self.returncode == 0 and not self.missing and not self.timed_out
+
+    def describe(self, limit=60):
+        """The command and its output, for a report."""
+        head = "$ " + " ".join(self.argv)
+        if self.missing:
+            return [head, "  (command not found)"]
+        if self.timed_out:
+            head += "  (stopped: took too long)"
+        elif self.returncode != 0:
+            head += f"  (exit code {self.returncode})"
+        lines = [head]
+        out = (self.stdout + ("\n" + self.stderr if self.stderr.strip() else "")).rstrip("\n")
+        body = out.split("\n") if out else ["  (no output)"]
+        if len(body) > limit:
+            body = body[:limit] + [f"  ... {len(body) - limit} more lines"]
+        lines += ["  " + line if not line.startswith("  ") else line for line in body]
+        return lines
+
+
+class System:
+    """The system being checked: its files, below root, and its commands."""
+
+    def __init__(self, root="", path=None, euid=None, now=None, test=False):
+        self.root = root
+        self.path = path if path is not None else os.environ.get("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+        self.euid = os.geteuid() if euid is None else euid
+        self.now = time.time() if now is None else now
+        self.test = test
+        self.commands = []
+        self.cache = {}
+
+    def p(self, path):
+        return self.root + path
+
+    def read(self, path, default=None):
+        try:
+            with open(self.p(path), encoding="utf-8", errors="replace") as f:
+                return f.read()
+        except OSError:
+            return default
+
+    def read_bytes(self, path, default=None):
+        try:
+            with open(self.p(path), "rb") as f:
+                return f.read()
+        except OSError:
+            return default
+
+    def exists(self, path):
+        return os.path.lexists(self.p(path))
+
+    def isdir(self, path):
+        return os.path.isdir(self.p(path))
+
+    def listdir(self, path):
+        try:
+            return sorted(os.listdir(self.p(path)))
+        except OSError:
+            return []
+
+    def readlink(self, path):
+        try:
+            return os.readlink(self.p(path))
+        except OSError:
+            return None
+
+    def write(self, path, text):
+        with open(self.p(path), "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def sha256(self, path):
+        import hashlib
+        h = hashlib.sha256()
+        try:
+            with open(self.p(path), "rb") as f:
+                for block in iter(lambda: f.read(1 << 20), b""):
+                    h.update(block)
+        except OSError:
+            return None
+        return h.hexdigest()
+
+    def which(self, name, also=()):
+        for d in self.path.split(":") + list(also):
+            if d and os.access(os.path.join(d, name), os.X_OK):
+                return os.path.join(d, name)
+        return None
+
+    def run(self, argv, timeout=20, env=None, also=()):
+        exe = self.which(argv[0], also) if "/" not in argv[0] else argv[0]
+        if exe is None:
+            c = Command(argv, 127, "", "", missing=True)
+            self.commands.append(c)
+            return c
+        full_env = dict(os.environ)
+        full_env.update({"LC_ALL": "C.UTF-8", "LANG": "C.UTF-8", "PATH": self.path, "SYSTEMD_PAGER": "",
+                         "PAGER": "cat", "SYSTEMD_COLORS": "0", "NO_COLOR": "1"})
+        if env:
+            full_env.update(env)
+        try:
+            p = subprocess.run([exe] + argv[1:], capture_output=True, text=True, errors="replace",
+                               timeout=timeout, env=full_env, stdin=subprocess.DEVNULL)
+            c = Command(argv, p.returncode, p.stdout, p.stderr)
+        except subprocess.TimeoutExpired as e:
+            out = e.stdout.decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+            c = Command(argv, -1, out, "", timed_out=True)
+        except OSError as e:
+            c = Command(argv, 126, "", str(e))
+        self.commands.append(c)
+        return c
+
+    def cached(self, key, fn):
+        if key not in self.cache:
+            self.cache[key] = fn()
+        return self.cache[key]
+
+
+class Result:
+    """What one check found.
+
+    line is the one-line finding for the list of checks; summary the plain
+    sentence for the summary when the status is not OK; details the
+    evidence for the report."""
+
+    def __init__(self, cid, area, status, line, summary=None, details=()):
+        self.cid = cid
+        self.area = area
+        self.status = status
+        self.line = line
+        self.summary = summary
+        self.details = list(details)
+
+
+CHECKS = []
+
+
+def check(cid, area, static=False):
+    """Registers a check. Static checks read only installed files and
+    packages, so they also run with --static, as in an image build."""
+
+    def register(fn):
+        CHECKS.append((cid, area, static, fn))
+        return fn
+
+    return register
+
+
+# ---------------------------------------------------------------- helpers
+
+def needs_root(cid, area, what):
+    return Result(cid, area, NOT_CHECKED, f"needs root to {what}",
+                  f"{area}: not checked, it needs root. Run: sudo uconsole-check")
+
+
+def dpkg_packages(s, patterns):
+    """{package: (version, status)} of the packages matching the patterns."""
+    c = s.run(["dpkg-query", "-W", "-f", "${Package}\t${Version}\t${db:Status-Abbrev}\n"] + list(patterns))
+    found = {}
+    for line in c.stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) == 3:
+            found[parts[0]] = (parts[1], parts[2].strip())
+    return found, c
+
+
+def installed(pkgs, name):
+    return name in pkgs and pkgs[name][1].startswith("ii")
+
+
+def meta_kernel(s):
+    """The kernel release and package version the kernel meta package
+    depends on, or (None, None, description)."""
+
+    def find():
+        c = s.run(["dpkg-query", "-W", "-f", "${Depends}", KERNEL_META])
+        m = re.fullmatch(r"linux-image-(\S+) \(= (\S+)\)", c.stdout.strip())
+        if c.ok and m:
+            return m.group(1), m.group(2), c
+        return None, None, c
+
+    return s.cached("meta_kernel", find)
+
+
+def running_kernel(s):
+    return s.cached("uname", lambda: s.run(["uname", "-r"]).stdout.strip())
+
+
+def pinctrl_get(s, pins):
+    """{pin: dict(fsel, pull, level, name, function)} from pinctrl get."""
+    c = s.run(["pinctrl", "get", pins])
+    lines = {}
+    for line in c.stdout.splitlines():
+        m = re.match(r"^\s*(\d+):\s+(\S+)\s+(?:(?:dh|dl|--)\s+)?(pu|pd|pn)\s+\|\s+(hi|lo)\s+//\s+(\S+)\s+=\s+(.*?)\s*$",
+                     line)
+        if m:
+            lines[int(m.group(1))] = {"fsel": m.group(2), "pull": m.group(3), "level": m.group(4),
+                                      "name": m.group(5), "function": m.group(6)}
+    return lines, c
+
+
+def kernel_log(s):
+    """This start's kernel messages, or None when they cannot be read."""
+    return s.cached("kernel_log", lambda: s.run(
+        ["journalctl", "-k", "-b", "--no-pager", "-o", "short-monotonic"], timeout=30))
+
+
+def config_txt(s):
+    """[(line number, section, key, value)] of config.txt's settings."""
+    text = s.read("/boot/firmware/config.txt")
+    if text is None:
+        return None
+    entries = []
+    section = "all"
+    for n, raw in enumerate(text.splitlines(), 1):
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        m = re.fullmatch(r"\[(.+)\]", line)
+        if m:
+            section = m.group(1).strip().lower()
+            continue
+        key, _, value = line.partition("=")
+        entries.append((n, section, key.strip(), value.strip()))
+    return entries
+
+
+def sessions(s):
+    """Graphical sessions: [(id, user, uid, display)]."""
+
+    def find():
+        found = []
+        c = s.run(["loginctl", "list-sessions", "--no-legend"])
+        for line in c.stdout.splitlines():
+            parts = line.split()
+            if len(parts) < 3:
+                continue
+            info = s.run(["loginctl", "show-session", parts[0], "-p", "Name", "-p", "Type",
+                          "-p", "State", "-p", "Class", "-p", "Display"])
+            props = dict(line.split("=", 1) for line in info.stdout.splitlines() if "=" in line)
+            if props.get("Type") in ("x11", "wayland") and props.get("Class") == "user":
+                found.append((parts[0], props.get("Name", parts[2]), parts[1], props.get("Display", "")))
+        return found
+
+    return s.cached("sessions", find)
+
+
+def home_of(s, user):
+    passwd = s.read("/etc/passwd", "")
+    for line in passwd.splitlines():
+        f = line.split(":")
+        if len(f) >= 6 and f[0] == user:
+            return f[5]
+    return None
+
+
+def read_dt(s):
+    """The running device tree from /proc/device-tree: {node path: {property: bytes}}."""
+
+    def walk():
+        base = s.p("/proc/device-tree")
+        if not os.path.isdir(base):
+            return None
+        tree = {}
+        for dirpath, dirnames, filenames in os.walk(base):
+            node = "/" + os.path.relpath(dirpath, base).replace(os.sep, "/")
+            node = "/" if node == "/." else node
+            props = {}
+            for f in filenames:
+                try:
+                    with open(os.path.join(dirpath, f), "rb") as fh:
+                        props[f] = fh.read()
+                except OSError:
+                    pass
+            tree[node] = props
+        return tree
+
+    return s.cached("dt", walk)
+
+
+def dt_string(value):
+    return value.rstrip(b"\0").decode(errors="replace") if value is not None else None
+
+
+def dt_cells(value):
+    return [struct.unpack(">I", value[i:i + 4])[0] for i in range(0, len(value) - len(value) % 4, 4)]
+
+
+def human_bytes(n):
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if n < 1024 or unit == "TiB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024
+
+
+# ------------------------------------------------------- system and kernel
+
+@check("system.model", "uConsole")
+def check_model(s):
+    model = dt_string(s.read_bytes("/proc/device-tree/model"))
+    if model is None:
+        return Result("system.model", "uConsole", NOT_CHECKED, "no /proc/device-tree/model",
+                      "uConsole: not checked, the device tree model is not readable.")
+    image = s.read("/etc/uconsole-image")
+    details = [f"model: {model}", "kernel command line: " + (s.read("/proc/cmdline") or "(not readable)").strip()]
+    if image:
+        details += ["/etc/uconsole-image:"] + ["  " + line for line in image.strip().splitlines()]
+    else:
+        details.append("/etc/uconsole-image is missing: this system was not installed from a uConsole image of"
+                       " this project, or the file was removed")
+    if "Compute Module 4" not in model:
+        return Result("system.model", "uConsole", PROBLEM, f"this is a {model}, not a CM4",
+                      f"uConsole: this is a {model}; uconsole-check is made for the uConsole with a CM4.", details)
+    return Result("system.model", "uConsole", OK, model, details=details)
+
+
+@check("kernel.running", "Kernel")
+def check_kernel_running(s):
+    release = running_kernel(s)
+    rel, ver, c = meta_kernel(s)
+    pkgs, pc = dpkg_packages(s, ["linux-image-" + release]) if release else ({}, None)
+    details = [f"running: {release or '(unknown)'}"] + c.describe()
+    if pc:
+        details += pc.describe()
+    if not release.endswith("-" + KERNEL_FLAVOUR):
+        return Result("kernel.running", "Kernel", PROBLEM, f"running {release}, not a uConsole kernel",
+                      f"Kernel: the running kernel {release} is not the uConsole kernel; the screen, battery "
+                      f"and keyboard need the uConsole kernel ({KERNEL_META}).", details)
+    pkg = pkgs.get("linux-image-" + release)
+    if not pkg or not pkg[1].startswith("ii"):
+        return Result("kernel.running", "Kernel", PROBLEM, f"running {release}, but its package is not installed",
+                      f"Kernel: the running kernel {release} has no installed package, so it gets no updates.",
+                      details)
+    return Result("kernel.running", "Kernel", OK, f"running the uConsole kernel {release} (package {pkg[0]})",
+                  details=details)
+
+
+@check("kernel.installed", "Kernel", static=True)
+def check_kernel_installed(s):
+    rel, ver, c = meta_kernel(s)
+    pkgs, pc = dpkg_packages(s, ["linux-image-*"])
+    details = c.describe() + pc.describe()
+    if rel is None:
+        return Result("kernel.installed", "Kernel", PROBLEM, f"{KERNEL_META} is not installed",
+                      f"Kernel: the uConsole kernel's meta package {KERNEL_META} is not installed, so kernel "
+                      f"updates do not arrive. Install it: sudo apt install {KERNEL_META}", details)
+    others = sorted(p for p, (v, st) in pkgs.items()
+                    if st.startswith("ii") and p != KERNEL_META and not p.endswith("-" + KERNEL_FLAVOUR))
+    if not installed(pkgs, "linux-image-" + rel):
+        return Result("kernel.installed", "Kernel", PROBLEM, f"linux-image-{rel} is not installed",
+                      f"Kernel: the uConsole kernel {rel} that {KERNEL_META} depends on is not installed; "
+                      "finish the upgrade: sudo apt full-upgrade", details)
+    if others:
+        return Result("kernel.installed", "Kernel", PROBLEM, "other kernels installed: " + ", ".join(others),
+                      "Kernel: other kernels are installed (" + ", ".join(others) + "); they can replace the "
+                      "uConsole kernel on the boot partition. Remove them with sudo apt purge.", details)
+    running = running_kernel(s) if not s.cache.get("static") else None
+    if running and running.endswith("-" + KERNEL_FLAVOUR) and running != rel:
+        return Result("kernel.installed", "Kernel", WARNING, f"{rel} ({ver}) is installed, {running} is running",
+                      f"Kernel: restart the uConsole to start the new kernel {rel} ({ver}); "
+                      f"{running} is running now.", details)
+    return Result("kernel.installed", "Kernel", OK, f"{KERNEL_META} {ver} installs the kernel {rel}",
+                  details=details)
+
+
+@check("kernel.boot-files", "Boot partition", static=True)
+def check_boot_files(s):
+    rel, ver, _ = meta_kernel(s)
+    if rel is None:
+        return Result("kernel.boot-files", "Boot partition", NOT_CHECKED, "no uConsole kernel installed",
+                      "Boot partition: not checked, no uConsole kernel is installed.")
+    pairs = [(f"/boot/vmlinuz-{rel}", "/boot/firmware/kernel8.img"),
+             (f"/boot/initrd.img-{rel}", "/boot/firmware/initramfs8")]
+    src = f"/usr/lib/linux-image-{rel}"
+    for name in s.listdir(src + "/broadcom"):
+        if re.fullmatch(r"bcm27\d\d-.*\.dtb", name):
+            pairs.append((f"{src}/broadcom/{name}", f"/boot/firmware/{name}"))
+    for name in s.listdir(src + "/overlays"):
+        if name.endswith(".dtbo") or name.endswith(".dtb") or name == "README":
+            pairs.append((f"{src}/overlays/{name}", f"/boot/firmware/overlays/{name}"))
+    bad = []
+    for a, b in pairs:
+        ha, hb = s.sha256(a), s.sha256(b)
+        if ha is None or ha != hb:
+            bad.append(f"{b}: {'missing' if hb is None else 'differs from ' + a if ha else 'no ' + a}")
+    details = [f"compared {len(pairs)} files of the kernel package {rel} with /boot/firmware"] + bad
+    if bad:
+        return Result("kernel.boot-files", "Boot partition", PROBLEM,
+                      f"{len(bad)} of {len(pairs)} boot files differ from the kernel package",
+                      f"Boot partition: {len(bad)} files on the boot partition are not those of the installed "
+                      f"kernel {rel}; the next start may use old or broken ones. Reinstall: "
+                      "sudo apt install --reinstall raspi-firmware", details)
+    return Result("kernel.boot-files", "Boot partition", OK,
+                  f"kernel8.img, initramfs8 and {len(pairs) - 2} device tree files match the kernel {rel}",
+                  details=details)
+
+
+@check("kernel.hooks", "Boot partition", static=True)
+def check_hooks(s):
+    missing = [h for h in RASPI_FIRMWARE_HOOKS if not s.exists(h)]
+    if missing:
+        return Result("kernel.hooks", "Boot partition", PROBLEM, "missing: " + ", ".join(missing),
+                      "Boot partition: kernel updates no longer reach the boot partition, because raspi-firmware's "
+                      "hooks are missing. Restore them: sudo apt install --reinstall raspi-firmware", missing)
+    return Result("kernel.hooks", "Boot partition", OK, "raspi-firmware's three kernel hooks are in place")
+
+
+@check("kernel.kali-pin", "Kernel", static=True)
+def check_kali_pin(s):
+    text = s.read(KALI_KERNEL_PIN)
+    if text is None:
+        return Result("kernel.kali-pin", "Kernel", WARNING, f"{KALI_KERNEL_PIN} is missing",
+                      "Kernel: nothing stops apt from installing Kali's own kernels again, which can replace "
+                      f"the uConsole kernel on the boot partition ({KALI_KERNEL_PIN} is missing).")
+    lines = [line.strip() for line in text.splitlines() if line.strip() and not line.startswith("#")]
+    if tuple(lines) != KALI_KERNEL_PIN_LINES:
+        return Result("kernel.kali-pin", "Kernel", WARNING, f"{KALI_KERNEL_PIN} differs from the image's",
+                      f"Kernel: {KALI_KERNEL_PIN} was changed, so apt may install Kali's own kernels again.",
+                      text.splitlines())
+    return Result("kernel.kali-pin", "Kernel", OK, "apt never installs Kali's own kernels")
+
+
+# --------------------------------------------------- hardware setup at boot
+
+@check("boot.config", "Hardware setup", static=True)
+def check_config(s):
+    entries = config_txt(s)
+    if entries is None:
+        return Result("boot.config", "Hardware setup", PROBLEM, "/boot/firmware/config.txt is missing",
+                      "Hardware setup: /boot/firmware/config.txt is missing; is the boot partition mounted?")
+    applying = [(n, sec, k, v) for n, sec, k, v in entries if sec in CM4_SECTIONS]
+    details = [f"{n}: [{sec}] {k}={v}" if v else f"{n}: [{sec}] {k}" for n, sec, k, v in entries]
+    findings = []
+    for key, value, status, summary in CONFIG_NEEDED:
+        name = value.split(",")[0]
+        found = False
+        for n, sec, k, v in applying:
+            if k != key:
+                continue
+            if key == "dtoverlay":
+                parts = v.split(",")
+                if parts[0] == name and all(p in parts[1:] for p in value.split(",")[1:]):
+                    found = True
+            elif key == "dtparam":
+                if value in v.split(",") or (value.endswith("=on") and value[:-3] in v.split(",")):
+                    found = True
+            elif v == value:
+                found = True
+        if not found:
+            findings.append((status, f"missing {key}={value}", summary))
+    for n, sec, k, v in applying:
+        if k == "dtparam" and any(re.fullmatch(r"spi(=(on|yes|true|1))?", p) for p in v.split(",")):
+            findings.append((PROBLEM, f"line {n} switches on SPI0",
+                             "Hardware setup: config.txt switches on SPI0 (dtparam=spi=on), whose pins the uConsole "
+                             "uses for the screen, the backlight and the sound. Remove that line and restart."))
+        if k == "dtoverlay" and v and not s.exists(f"/boot/firmware/overlays/{v.split(',')[0]}.dtbo"):
+            findings.append((PROBLEM, f"line {n} loads {v.split(',')[0]}, which does not exist",
+                             f"Hardware setup: config.txt loads the overlay {v.split(',')[0]}, which is not on the "
+                             "boot partition, so the hardware it sets up does not work."))
+    if findings:
+        worst = min((f[0] for f in findings), key=RANK.get)
+        return Result("boot.config", "Hardware setup", worst, "; ".join(f[1] for f in findings),
+                      " ".join(f[2] if f[2].startswith("Hardware setup") else "Hardware setup: " + f[2]
+                               for f in findings), details)
+    return Result("boot.config", "Hardware setup", OK,
+                  "config.txt sets up the uConsole's overlays, sound, antenna and GPIO lines, and leaves SPI0 off",
+                  details=details)
+
+
+@check("boot.devicetree", "Hardware setup")
+def check_devicetree(s):
+    tree = read_dt(s)
+    if tree is None:
+        return Result("boot.devicetree", "Hardware setup", NOT_CHECKED, "no /proc/device-tree",
+                      "Hardware setup: the running device tree was not checked, /proc/device-tree is missing.")
+    phandles = {}
+    for node, props in tree.items():
+        if "phandle" in props and len(props["phandle"]) == 4:
+            phandles[dt_cells(props["phandle"])[0]] = node
+    dangling, refs = [], 0
+    for node, props in sorted(tree.items()):
+        for prop in sorted(props):
+            if re.fullmatch(r"pinctrl-\d+", prop):
+                for i, ph in enumerate(dt_cells(props[prop])):
+                    refs += 1
+                    if ph not in phandles:
+                        dangling.append(f"{node} {prop} index {i}: phandle {ph:#x} names no node")
+    findings = []
+    if dangling:
+        findings.append(("broken pin settings", "Hardware setup: the device tree the firmware built has broken pin "
+                         "settings, so those devices have no driver: " + "; ".join(dangling) + "."))
+    spi0 = dt_string(tree.get("/soc/spi@7e204000", {}).get("status", b"okay"))
+    if "/soc/spi@7e204000" in tree and spi0 in ("okay", "ok"):
+        findings.append(("SPI0 is on", "Hardware setup: SPI0 is switched on and takes GPIO 7 to 11, the screen's, "
+                         "backlight's and sound's lines. Remove dtparam=spi=on from config.txt and restart."))
+    expected = {
+        "/soc/dsi@7e700000/panel@0": "cw,cwu50",
+        "/backlight@0": "ocp8178-backlight",
+        "/battery@0": "simple-battery",
+        "/soc/i2c@7e205000/pmic@34": "x-powers,axp221",
+    }
+    absent = [f"{n} ({c})" for n, c in expected.items()
+              if dt_string(tree.get(n, {}).get("compatible", b"")).split("\0")[0] != c]
+    if absent:
+        findings.append(("uConsole overlay not applied", "Hardware setup: the firmware did not apply the "
+                         "clockworkpi-uconsole overlay: the device tree has no " + ", ".join(absent) + "."))
+    details = [f"{len(tree)} nodes, {refs} pinctrl references", f"SPI0 (/soc/spi@7e204000): {spi0}",
+               "SPI4 (/soc/spi@7e204800): " + str(dt_string(tree.get("/soc/spi@7e204800", {}).get("status")))]
+    details += dangling + [f"no {a}" for a in absent]
+    if findings:
+        return Result("boot.devicetree", "Hardware setup", PROBLEM, "; ".join(f[0] for f in findings),
+                      " ".join(f[1] for f in findings), details)
+    return Result("boot.devicetree", "Hardware setup", OK,
+                  f"the uConsole overlay is applied, SPI0 is off, and all {refs} pinctrl references resolve",
+                  details=details)
+
+
+@check("boot.firmware-log", "Hardware setup")
+def check_firmware_log(s):
+    if s.euid != 0:
+        return needs_root("boot.firmware-log", "Hardware setup", "read the firmware's log")
+    c = s.run(["vclog", "-m"], also=("/usr/local/bin",))
+    if c.missing:
+        return Result("boot.firmware-log", "Hardware setup", NOT_CHECKED, "vclog is not installed",
+                      "Hardware setup: the firmware's log was not checked, vclog is not installed.")
+    if not c.ok:
+        return Result("boot.firmware-log", "Hardware setup", NOT_CHECKED, "vclog failed",
+                      "Hardware setup: the firmware's log could not be read.", c.describe())
+    loaded = re.findall(r"Loaded overlay '([^']+)'", c.stdout)
+    params = re.findall(r"dtparam: (\S+)", c.stdout)
+    errors = [line.strip() for line in c.stdout.splitlines()
+              if re.search(r"dterror|[Ff]ailed to (load|resolve|apply|open)", line)]
+    details = [f"overlays loaded: {', '.join(loaded) or '(none)'}", f"dtparams: {', '.join(params) or '(none)'}"]
+    details += [line.strip() for line in c.stdout.splitlines()
+                if re.search(r"overlay|dtparam|dtb_file|dterror|config\.txt|cmdline", line)]
+    if errors:
+        return Result("boot.firmware-log", "Hardware setup", PROBLEM, "the firmware reported overlay errors",
+                      "Hardware setup: the firmware could not load part of the hardware setup: "
+                      + "; ".join(errors), details)
+    missing = [o for o in ("clockworkpi-uconsole", "audremap") if o not in loaded]
+    if missing:
+        return Result("boot.firmware-log", "Hardware setup", PROBLEM, "not loaded: " + ", ".join(missing),
+                      "Hardware setup: at the last start the firmware did not load " + ", ".join(missing) + ".",
+                      details)
+    return Result("boot.firmware-log", "Hardware setup", OK, "the firmware loaded " + ", ".join(loaded),
+                  details=details)
+
+
+# ---------------------------------------------------------------- hardware
+
+@check("screen.panel", "Screen")
+def check_screen(s):
+    found = [d for d in s.listdir("/sys/class/drm") if d.endswith("-DSI-1")]
+    if not found:
+        return Result("screen.panel", "Screen", PROBLEM, "no DSI-1 connector",
+                      "Screen: the built-in screen is not known to the graphics driver (no DSI-1 connector).")
+    status = (s.read(f"/sys/class/drm/{found[0]}/status") or "").strip()
+    modes = (s.read(f"/sys/class/drm/{found[0]}/modes") or "").split()
+    details = [f"{found[0]}: {status}, modes {' '.join(modes) or '(none)'}"]
+    if status != "connected":
+        return Result("screen.panel", "Screen", PROBLEM, f"{found[0]} is {status or 'unknown'}",
+                      "Screen: the built-in screen is not connected according to the graphics driver.", details)
+    if not modes or modes[0] != "720x1280":
+        return Result("screen.panel", "Screen", WARNING, f"{found[0]} offers {modes[0] if modes else 'no mode'}",
+                      "Screen: the built-in screen does not offer its 720x1280 mode.", details)
+    return Result("screen.panel", "Screen", OK, f"the built-in screen is connected, 720x1280 ({found[0]})",
+                  details=details)
+
+
+@check("screen.rotation", "Screen", static=True)
+def check_rotation(s):
+    script = s.read("/etc/lightdm/setup.sh") or ""
+    conf = s.read("/etc/lightdm/lightdm.conf.d/50-uconsole.conf") or ""
+    if "xrandr --output DSI-1 --rotate right" not in script or "greeter-setup-script=/etc/lightdm/setup.sh" not in conf:
+        return Result("screen.rotation", "Screen", WARNING, "the login screen is not set to rotate DSI-1",
+                      "Screen: the login screen and the desktop may appear sideways: lightdm is not set up to "
+                      "rotate the screen.", (script + conf).splitlines())
+    return Result("screen.rotation", "Screen", OK, "lightdm rotates the screen to landscape at login")
+
+
+@check("screen.backlight", "Screen")
+def check_backlight(s):
+    devs = s.listdir("/sys/class/backlight")
+    if not devs:
+        return Result("screen.backlight", "Screen", PROBLEM, "no backlight device",
+                      "Screen: the brightness cannot be changed and the screen may stay dark: there is no "
+                      "backlight device (the ocp8178 driver).")
+    d = devs[0]
+    values = {k: (s.read(f"/sys/class/backlight/{d}/{k}") or "").strip()
+              for k in ("brightness", "max_brightness", "actual_brightness")}
+    details = [f"{d}: " + ", ".join(f"{k} {v}" for k, v in values.items())]
+    if values["brightness"] == "0":
+        return Result("screen.backlight", "Screen", WARNING, f"{d} brightness is 0",
+                      "Screen: the backlight is set to 0, so the screen is dark.", details)
+    if values["brightness"] != values["actual_brightness"]:
+        return Result("screen.backlight", "Screen", WARNING, f"{d} reports {values['actual_brightness']}, "
+                      f"set {values['brightness']}", "Screen: the backlight does not report the brightness it "
+                      "was set to.", details)
+    return Result("screen.backlight", "Screen", OK,
+                  f"backlight {d} at {values['brightness']} of {values['max_brightness']}", details=details)
+
+
+def uevent(s, supply):
+    text = s.read(f"/sys/class/power_supply/{supply}/uevent")
+    if text is None:
+        return None
+    return dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+
+
+@check("power.battery", "Battery and charger")
+def check_battery(s):
+    b = uevent(s, "axp20x-battery")
+    ac = uevent(s, "axp22x-ac")
+    if b is None:
+        return Result("power.battery", "Battery and charger", PROBLEM, "no axp20x-battery",
+                      "Battery and charger: the battery is not detected, so its level and charging are unknown.")
+    volts = int(b.get("POWER_SUPPLY_VOLTAGE_NOW", "0")) / 1e6
+    cap = b.get("POWER_SUPPLY_CAPACITY", "?")
+    status = b.get("POWER_SUPPLY_STATUS", "?")
+    health = b.get("POWER_SUPPLY_HEALTH", "?")
+    charger = "connected" if ac and ac.get("POWER_SUPPLY_ONLINE") == "1" else "not connected"
+    line = f"battery {cap}%, {status.lower()}, {volts:.2f} V, health {health}; charger {charger}"
+    details = [f"{k}={v}" for k, v in sorted(b.items()) if k.startswith("POWER_SUPPLY_")]
+    if ac:
+        details += [f"charger {k}={v}" for k, v in sorted(ac.items()) if k.startswith("POWER_SUPPLY_")]
+    if b.get("POWER_SUPPLY_PRESENT") != "1":
+        return Result("power.battery", "Battery and charger", PROBLEM, "battery not present",
+                      "Battery and charger: the battery is reported as not present.", details)
+    if health != "Good":
+        return Result("power.battery", "Battery and charger", PROBLEM, line,
+                      f"Battery and charger: the battery's health is reported as {health}.", details)
+    if cap.isdigit() and int(cap) < 10 and status != "Charging":
+        return Result("power.battery", "Battery and charger", WARNING, line,
+                      f"Battery and charger: the battery is almost empty ({cap}%); connect the charger.", details)
+    return Result("power.battery", "Battery and charger", OK, line, details=details)
+
+
+def input_devices(s):
+    blocks = []
+    for block in (s.read("/proc/bus/input/devices") or "").split("\n\n"):
+        d = {}
+        for line in block.splitlines():
+            if len(line) > 3 and line[1] == ":":
+                key, val = line[0], line[3:]
+                if key == "B":
+                    k, _, v = val.partition("=")
+                    d["B:" + k] = v
+                elif key == "I":
+                    d["I"] = val
+                else:
+                    d[key] = val
+        if d:
+            blocks.append(d)
+    return blocks
+
+
+@check("input.keyboard", "Keyboard and trackball")
+def check_keyboard(s):
+    devs = input_devices(s)
+    usb = [d for d in devs if "Bus=0003" in d.get("I", "")]
+    keyboards = [d for d in usb if re.search(r"\bkbd\b", d.get("H", ""))]
+    pointers = [d for d in usb if re.search(r"\bmouse\d+\b", d.get("H", ""))]
+    names = lambda ds: ", ".join(d.get("N", "?").replace("Name=", "").strip('"') for d in ds)
+    details = [f"{d.get('N', '?')}  {d.get('H', '')}" for d in devs]
+    if not keyboards and not pointers:
+        return Result("input.keyboard", "Keyboard and trackball", PROBLEM, "no USB keyboard or pointer",
+                      "Keyboard and trackball: neither the keyboard nor the trackball is detected.", details)
+    if not keyboards:
+        return Result("input.keyboard", "Keyboard and trackball", PROBLEM, "no USB keyboard",
+                      "Keyboard and trackball: the keyboard is not detected.", details)
+    if not pointers:
+        return Result("input.keyboard", "Keyboard and trackball", PROBLEM, "no USB pointer",
+                      "Keyboard and trackball: the trackball is not detected.", details)
+    return Result("input.keyboard", "Keyboard and trackball", OK,
+                  f"keyboard: {names(keyboards)}; trackball: {names(pointers)}", details=details)
+
+
+# ------------------------------------------------------------------ sound
+
+@check("audio.service", "Speaker and headphones")
+def check_audio_service(s):
+    enabled = s.run(["systemctl", "is-enabled", "uconsole-audio.service"])
+    show = s.run(["systemctl", "show", "uconsole-audio.service", "-p", "ActiveState", "-p", "SubState",
+                  "-p", "NRestarts", "-p", "LoadState"])
+    props = dict(line.split("=", 1) for line in show.stdout.splitlines() if "=" in line)
+    details = enabled.describe() + show.describe()
+    if props.get("LoadState") == "not-found":
+        return Result("audio.service", "Speaker and headphones", PROBLEM, "uconsole-audio is not installed",
+                      "Speaker and headphones: switching between them does not work, the uconsole-audio package "
+                      "is not installed. Install it: sudo apt install uconsole-audio", details)
+    state = f"{props.get('ActiveState', '?')} ({props.get('SubState', '?')})"
+    if props.get("ActiveState") != "active" or props.get("SubState") != "running":
+        log = s.run(["journalctl", "-u", "uconsole-audio.service", "-b", "--no-pager", "-n", "20"])
+        return Result("audio.service", "Speaker and headphones", PROBLEM, f"uconsole-audio.service is {state}",
+                      "Speaker and headphones: switching between them does not work, its service is not running.",
+                      details + log.describe())
+    if enabled.stdout.strip() != "enabled":
+        return Result("audio.service", "Speaker and headphones", WARNING,
+                      f"uconsole-audio.service is {enabled.stdout.strip()}",
+                      "Speaker and headphones: the switching service runs now but does not start at boot. "
+                      "Enable it: sudo systemctl enable uconsole-audio", details)
+    restarts = props.get("NRestarts", "0")
+    if restarts.isdigit() and int(restarts) > 0:
+        return Result("audio.service", "Speaker and headphones", WARNING,
+                      f"uconsole-audio.service restarted {restarts} times",
+                      f"Speaker and headphones: the switching service failed and restarted {restarts} times "
+                      "since the start.", details)
+    return Result("audio.service", "Speaker and headphones", OK,
+                  "uconsole-audio.service is enabled and running", details=details)
+
+
+@check("audio.lines", "Speaker and headphones")
+def check_audio_lines(s):
+    if s.euid != 0:
+        return needs_root("audio.lines", "Speaker and headphones", "read the GPIO lines")
+    lines, c = pinctrl_get(s, "10,11")
+    details = c.describe()
+    if 10 not in lines or 11 not in lines:
+        return Result("audio.lines", "Speaker and headphones", NOT_CHECKED, "pinctrl did not report GPIO 10 and 11",
+                      "Speaker and headphones: the GPIO lines were not checked, pinctrl failed.", details)
+    jack, amp = lines[10], lines[11]
+    findings = []
+    if jack["fsel"] != "ip" or jack["pull"] != "pn":
+        findings.append(f"GPIO 10 is {jack['fsel']} {jack['pull']}, not ip pn")
+    if amp["fsel"] != "op":
+        findings.append(f"GPIO 11 is {amp['fsel']}, not an output")
+    elif amp["level"] != ("hi" if jack["level"] == "lo" else "lo"):
+        findings.append(f"GPIO 11 is {amp['level']} while GPIO 10 is {jack['level']}")
+    plugged = "headphones plugged in" if jack["level"] == "hi" else "no headphones"
+    if findings:
+        return Result("audio.lines", "Speaker and headphones", PROBLEM, "; ".join(findings),
+                      f"Speaker and headphones: the speaker amplifier does not follow the headphone jack "
+                      f"({plugged}, amplifier {'on' if amp['level'] == 'hi' else 'off'}).", details)
+    return Result("audio.lines", "Speaker and headphones", OK,
+                  f"{plugged}, speaker amplifier {'on' if amp['level'] == 'hi' else 'off'} (GPIO 10 {jack['level']}, "
+                  f"GPIO 11 {amp['level']})", details=details)
+
+
+@check("audio.card", "Speaker and headphones")
+def check_audio_card(s):
+    cards = s.read("/proc/asound/cards")
+    if cards is None:
+        return Result("audio.card", "Speaker and headphones", PROBLEM, "no sound cards",
+                      "Speaker and headphones: there is no sound card at all.")
+    if not re.search(r"\[Headphones\s*\]", cards):
+        return Result("audio.card", "Speaker and headphones", PROBLEM, "no Headphones card",
+                      "Speaker and headphones: the uConsole's sound output (bcm2835 Headphones) is missing.",
+                      cards.splitlines())
+    pkgs, _ = dpkg_packages(s, ["clockworkpi-audio"])
+    if installed(pkgs, "clockworkpi-audio"):
+        return Result("audio.card", "Speaker and headphones", WARNING, "clockworkpi-audio is installed too",
+                      "Speaker and headphones: ClockworkPi's clockworkpi-audio also switches the speaker and fights "
+                      "uconsole-audio. Remove it: sudo apt remove clockworkpi-audio", cards.splitlines())
+    return Result("audio.card", "Speaker and headphones", OK, "sound card bcm2835 Headphones is present",
+                  details=cards.splitlines())
+
+
+@check("gpio.lines", "GPIO lines")
+def check_gpio(s):
+    if s.euid != 0:
+        return needs_root("gpio.lines", "GPIO lines", "read the GPIO lines")
+    lines, c = pinctrl_get(s, "4-15,24")
+    details = c.describe()
+    if not lines:
+        return Result("gpio.lines", "GPIO lines", NOT_CHECKED, "pinctrl reported nothing",
+                      "GPIO lines: not checked, pinctrl failed.", details)
+    want = {6: ("a3", "SPI4 data"), 7: ("a3", "SPI4 clock"), 9: ("op", "backlight power"),
+            12: ("a0", "sound left"), 13: ("a0", "sound right")}
+    wrong = [f"GPIO {pin} ({what}) is {lines[pin]['fsel']}, expected {fsel}"
+             for pin, (fsel, what) in want.items() if pin in lines and lines[pin]["fsel"] != fsel]
+    if 9 in lines and lines[9]["level"] != "hi":
+        wrong.append("GPIO 9 (backlight power) is low")
+    spi0 = [pin for pin in range(7, 12) if pin in lines and lines[pin]["fsel"] == "a0"]
+    if spi0:
+        wrong.append("SPI0 has GPIO " + ", ".join(map(str, spi0)))
+    if wrong:
+        return Result("gpio.lines", "GPIO lines", PROBLEM, "; ".join(wrong),
+                      "GPIO lines: some of the uConsole's GPIO lines are set up wrongly, so the screen, backlight "
+                      "or sound may not work: " + "; ".join(wrong) + ".", details)
+    return Result("gpio.lines", "GPIO lines", OK,
+                  "SPI4 has GPIO 6 and 7, the backlight GPIO 9, the sound GPIO 12 and 13", details=details)
+
+
+@check("tools.pinctrl", "GPIO lines", static=True)
+def check_pinctrl_path(s):
+    found = None
+    for d in SERVICE_PATH.split(":"):
+        if s.exists(f"{d}/pinctrl"):
+            found = f"{d}/pinctrl"
+            break
+    if found != "/usr/bin/pinctrl":
+        summary = ("GPIO lines: the pinctrl package is not installed. Install it: sudo apt install pinctrl"
+                   if found is None else
+                   f"GPIO lines: an old pinctrl in {os.path.dirname(found)} runs instead of the packaged one and "
+                   f"gets no updates. Remove it: sudo rm {found}")
+        return Result("tools.pinctrl", "GPIO lines", WARNING if found else PROBLEM,
+                      f"services run pinctrl from {found or 'nowhere'}", summary)
+    return Result("tools.pinctrl", "GPIO lines", OK, "services run the packaged /usr/bin/pinctrl")
+
+
+# ------------------------------------------------------------------- Wi-Fi
+
+@check("wifi.device", "Wi-Fi")
+def check_wifi(s):
+    if not s.exists("/sys/class/net/wlan0"):
+        return Result("wifi.device", "Wi-Fi", PROBLEM, "no wlan0",
+                      "Wi-Fi: the Wi-Fi chip is not detected (no wlan0).")
+    driver = os.path.basename(s.readlink("/sys/class/net/wlan0/device/driver") or "?")
+    nm = s.run(["nmcli", "-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device"])
+    state = "?"
+    for line in nm.stdout.splitlines():
+        f = line.split(":")
+        if f[0] == "wlan0" and len(f) >= 3:
+            state = f[2]
+    log = kernel_log(s)
+    fw = re.findall(r"Firmware: (BCM\S+ wl0: .*)", log.stdout) if log.ok else []
+    crashes = re.findall(r"^\[\s*(\d+\.\d+)\].*Firmware has halted or crashed", log.stdout, re.M) if log.ok else []
+    details = [f"driver: {driver}", f"firmware: {fw[-1] if fw else '(not in the kernel log)'}",
+               f"NetworkManager state: {state}"] + nm.describe()
+    if crashes:
+        details.append("firmware crashes at " + ", ".join(f"{c} s" for c in crashes) + " after the start")
+    if driver != "brcmfmac":
+        return Result("wifi.device", "Wi-Fi", PROBLEM, f"wlan0 uses {driver}",
+                      f"Wi-Fi: wlan0 has the driver {driver} instead of brcmfmac.", details)
+    if crashes:
+        return Result("wifi.device", "Wi-Fi", WARNING, f"{len(crashes)} firmware crashes since the start",
+                      f"Wi-Fi: the Wi-Fi chip's firmware crashed {len(crashes)} times since the last start; "
+                      "Wi-Fi dropped out each time until the driver restarted it.", details)
+    if state != "connected":
+        return Result("wifi.device", "Wi-Fi", WARNING, f"wlan0 is {state}",
+                      "Wi-Fi: Wi-Fi is not connected to a network.", details)
+    return Result("wifi.device", "Wi-Fi", OK, "Wi-Fi is connected (brcmfmac" + (", nexmon firmware)"
+                  if fw and "nexmon" in fw[-1] else ")"), details=details)
+
+
+@check("wifi.monitor", "Wi-Fi")
+def check_monitor(s):
+    c = s.run(["iw", "list"])
+    if c.missing:
+        return Result("wifi.monitor", "Wi-Fi", NOT_CHECKED, "iw is not installed",
+                      "Wi-Fi: monitor mode was not checked, iw is not installed.")
+    block = re.search(r"Supported interface modes:\n((?:\t\t \* .*\n)+)", c.stdout)
+    modes = re.findall(r"\* (\S+)", block.group(1)) if block else []
+    if "monitor" not in modes:
+        return Result("wifi.monitor", "Wi-Fi", PROBLEM, "no monitor mode",
+                      "Wi-Fi: monitor mode is not available, so capturing Wi-Fi traffic does not work "
+                      "(Kali's nexmon driver or firmware is missing).", c.describe())
+    return Result("wifi.monitor", "Wi-Fi", OK, "the Wi-Fi driver offers monitor mode",
+                  details=["modes: " + ", ".join(modes)])
+
+
+@check("wifi.dkms", "Wi-Fi", static=True)
+def check_dkms(s):
+    rel, _, _ = meta_kernel(s)
+    c = s.run(["dkms", "status"])
+    if c.missing:
+        return Result("wifi.dkms", "Wi-Fi", NOT_CHECKED, "dkms is not installed",
+                      "Wi-Fi: Kali's nexmon driver was not checked, dkms is not installed.")
+    modules = {}
+    for line in c.stdout.splitlines():
+        m = re.match(r"^([^/,]+)/([^,]+), ([^,]+), [^:]+: (\S+)", line)
+        if m:
+            modules.setdefault(m.group(1), {})[m.group(3)] = m.group(4)
+    if not modules:
+        return Result("wifi.dkms", "Wi-Fi", WARNING, "no DKMS modules",
+                      "Wi-Fi: Kali's nexmon Wi-Fi driver is not installed, so monitor mode is not available.",
+                      c.describe())
+    kernels = [rel] if rel else []
+    if not s.cache.get("static") and running_kernel(s) not in kernels:
+        kernels.append(running_kernel(s))
+    missing = [f"{mod} for {k}" for mod, built in modules.items() for k in kernels if built.get(k) != "installed"]
+    if missing:
+        return Result("wifi.dkms", "Wi-Fi", PROBLEM, "not built: " + ", ".join(missing),
+                      "Wi-Fi: Kali's nexmon Wi-Fi driver is not built for the kernel (" + ", ".join(missing)
+                      + "), so Wi-Fi monitor mode may not work after the next start. Rebuild it: "
+                      "sudo dkms autoinstall", c.describe())
+    return Result("wifi.dkms", "Wi-Fi", OK, ", ".join(sorted(modules)) + " built for " + ", ".join(kernels),
+                  details=c.describe())
+
+
+@check("bluetooth.adapter", "Bluetooth")
+def check_bluetooth(s):
+    if not s.exists("/sys/class/bluetooth/hci0"):
+        return Result("bluetooth.adapter", "Bluetooth", PROBLEM, "no hci0",
+                      "Bluetooth: the Bluetooth adapter is not detected.")
+    active = s.run(["systemctl", "is-active", "bluetooth.service"])
+    if active.stdout.strip() != "active":
+        return Result("bluetooth.adapter", "Bluetooth", PROBLEM, f"bluetooth.service is {active.stdout.strip()}",
+                      "Bluetooth: the Bluetooth service is not running.", active.describe())
+    show = s.run(["bluetoothctl", "show"], timeout=10)
+    powered = re.search(r"Powered: (\w+)", show.stdout)
+    if not powered:
+        return Result("bluetooth.adapter", "Bluetooth", NOT_CHECKED, "bluetoothctl show failed",
+                      "Bluetooth: the adapter's state could not be read.", show.describe())
+    if powered.group(1) != "yes":
+        return Result("bluetooth.adapter", "Bluetooth", WARNING, "the adapter is off",
+                      "Bluetooth: Bluetooth is switched off.", show.describe())
+    return Result("bluetooth.adapter", "Bluetooth", OK, "the Bluetooth adapter is on", details=show.describe())
+
+
+@check("fourg.modem", "4G extension")
+def check_4g(s):
+    pkgs, _ = dpkg_packages(s, [FOURG_PACKAGE])
+    if not installed(pkgs, FOURG_PACKAGE):
+        return Result("fourg.modem", "4G extension", NOT_CHECKED, f"{FOURG_PACKAGE} is not installed",
+                      "4G extension: not checked, its software is not installed (an image without 4G support).")
+    usb = s.run(["lsusb"])
+    mm = s.run(["systemctl", "is-active", "ModemManager.service"])
+    on = FOURG_USB_ID in usb.stdout
+    details = usb.describe() + mm.describe()
+    if mm.stdout.strip() != "active":
+        return Result("fourg.modem", "4G extension", WARNING, f"ModemManager is {mm.stdout.strip()}",
+                      "4G extension: ModemManager is not running, so the modem cannot connect.", details)
+    if on:
+        mmcli = s.run(["mmcli", "-L"])
+        details += mmcli.describe()
+        return Result("fourg.modem", "4G extension", OK, "the modem is switched on: "
+                      + (mmcli.stdout.strip().splitlines() or ["(not yet listed by ModemManager)"])[0].strip(),
+                      details=details)
+    return Result("fourg.modem", "4G extension", OK,
+                  "the modem is switched off (switch it on with: sudo uconsole-4g enable)", details=details)
+
+
+# ---------------------------------------------------- start, services, logs
+
+def seconds(text):
+    total = 0.0
+    for value, unit in re.findall(r"([\d.]+)(min|ms|s)\b", text):
+        total += float(value) * {"min": 60, "s": 1, "ms": 0.001}[unit]
+    return total
+
+
+@check("system.startup", "Start")
+def check_startup(s):
+    c = s.run(["systemd-analyze"])
+    m = re.search(r"= ([\dminms. ]+?)\s*$", c.stdout.splitlines()[0] if c.stdout else "")
+    if not c.ok or not m:
+        return Result("system.startup", "Start", NOT_CHECKED, "systemd-analyze gave no start time",
+                      "Start: the start time was not checked (the start may not be finished yet).", c.describe())
+    total = seconds(m.group(1))
+    blame = s.run(["systemd-analyze", "blame", "--no-pager"])
+    slowest = blame.stdout.strip().splitlines()[:8]
+    details = c.describe() + ["slowest units:"] + ["  " + line.strip() for line in slowest]
+    if total > 30:
+        return Result("system.startup", "Start", WARNING, f"the start took {total:.1f} s",
+                      f"Start: the last start took {total:.0f} seconds; the slowest step was "
+                      f"{slowest[0].split()[-1] if slowest else '?'}.", details)
+    return Result("system.startup", "Start", OK, f"the last start took {total:.1f} s", details=details)
+
+
+@check("system.failed-units", "Services")
+def check_failed(s):
+    c = s.run(["systemctl", "--failed", "--no-legend", "--plain"])
+    units = [line.split()[0] for line in c.stdout.splitlines() if line.strip()]
+    if units:
+        status = s.run(["systemctl", "status", "--no-pager", "-n", "10"] + units[:5], timeout=20)
+        return Result("system.failed-units", "Services", PROBLEM, "failed: " + ", ".join(units),
+                      "Services: these services failed: " + ", ".join(units) + ".", c.describe() + status.describe(80))
+    return Result("system.failed-units", "Services", OK, "no service failed", details=c.describe())
+
+
+@check("system.kernel-log", "Kernel messages")
+def check_kernel_log(s):
+    log = kernel_log(s)
+    if not log.ok:
+        return Result("system.kernel-log", "Kernel messages", NOT_CHECKED, "the kernel log is not readable",
+                      "Kernel messages: not checked, reading them needs root or the adm group. Run: "
+                      "sudo uconsole-check", log.describe())
+    errors = s.run(["journalctl", "-k", "-b", "-p", "err", "--no-pager", "-o", "short-monotonic"], timeout=30)
+    findings, details, known = [], [], []
+    for line in errors.stdout.splitlines():
+        why = next((why for pattern, why in KNOWN_KERNEL_ERRORS if re.search(pattern, line)), None)
+        if why:
+            known.append(f"{line.strip()}  (harmless: {why})")
+        elif "kernel:" in line and not re.search(r"Firmware has halted or crashed|brcmf_", line):
+            details.append(line.strip())
+    for pattern, status, text in KERNEL_TROUBLE:
+        hits = [line.strip() for line in log.stdout.splitlines() if re.search(pattern, line)]
+        if hits:
+            findings.append((status, text, hits))
+    if details:
+        findings.append((WARNING, f"The kernel logged {len(details)} errors that uconsole-check does not know.",
+                         details))
+    all_details = [f"{len(log.stdout.splitlines())} kernel messages since the start"] + known
+    for status, text, hits in findings:
+        all_details += [text] + ["  " + h for h in hits[:20]]
+    if findings:
+        worst = min((f[0] for f in findings), key=RANK.get)
+        return Result("system.kernel-log", "Kernel messages", worst,
+                      "; ".join(f"{len(h)} x {t.split(':')[0].rstrip('.')}" for _, t, h in findings),
+                      "Kernel messages: " + " ".join(t for _, t, _ in findings), all_details)
+    return Result("system.kernel-log", "Kernel messages", OK,
+                  f"no error messages except {len(known)} known harmless ones", details=all_details)
+
+
+@check("power.supply", "Power")
+def check_throttling(s):
+    temp = s.read("/sys/class/thermal/thermal_zone0/temp")
+    celsius = int(temp) / 1000 if temp and temp.strip().isdigit() else None
+    c = s.run(["vcgencmd", "get_throttled"], also=("/usr/local/bin",))
+    m = re.search(r"throttled=(0x[0-9a-fA-F]+)", c.stdout)
+    details = c.describe() + [f"CPU temperature: {celsius:.1f} C" if celsius is not None else "temperature unknown"]
+    if not m:
+        return Result("power.supply", "Power", NOT_CHECKED, "vcgencmd get_throttled failed",
+                      "Power: the power supply was not checked, vcgencmd failed.", details)
+    bits = int(m.group(1), 16)
+    if bits & 0x10001:
+        return Result("power.supply", "Power", PROBLEM, f"under-voltage ({m.group(1)})",
+                      "Power: the voltage dropped too low " + ("right now" if bits & 1 else "since the start")
+                      + "; use a stronger charger or charge the battery.", details)
+    if bits & 0xE000E:
+        return Result("power.supply", "Power", WARNING, f"throttled ({m.group(1)})",
+                      "Power: the CPU was slowed down to stay cool or within power limits.", details)
+    if celsius is not None and celsius >= 80:
+        return Result("power.supply", "Power", WARNING, f"CPU at {celsius:.0f} C",
+                      f"Power: the CPU is hot ({celsius:.0f} C).", details)
+    return Result("power.supply", "Power", OK, "no under-voltage or throttling since the start"
+                  + (f", CPU at {celsius:.0f} C" if celsius is not None else ""), details=details)
+
+
+@check("system.last-shutdown", "Start")
+def check_last_shutdown(s):
+    c = s.run(["journalctl", "-b", "-1", "-n", "40", "--no-pager", "-o", "short-monotonic"], timeout=30)
+    if not c.ok:
+        return Result("system.last-shutdown", "Start", NOT_CHECKED, "no log of the previous run",
+                      "Start: the previous shutdown was not checked (no log of it, or reading it needs root).",
+                      c.describe())
+    clean = re.search(r"systemd-shutdown\[1\]|Journal stopped|Reached target (shutdown|final)\.target", c.stdout)
+    kind = ("power-off" if "poweroff.target" in c.stdout or "System Power Off" in c.stdout else
+            "restart" if "reboot.target" in c.stdout else "shutdown")
+    if not clean:
+        return Result("system.last-shutdown", "Start", WARNING, "the previous run did not shut down cleanly",
+                      "Start: the previous run ended without a clean shutdown (power loss, a crash or holding "
+                      "the power button).", c.describe(15))
+    return Result("system.last-shutdown", "Start", OK, f"the previous run ended with a clean {kind}",
+                  details=c.describe(15))
+
+
+# --------------------------------------------------------------- desktop
+
+def xfwm4_vblank(text):
+    m = re.search(r'<property name="vblank_mode" type="string" value="([^"]*)"', text or "")
+    return m.group(1) if m else None
+
+
+@check("desktop.vsync", "Window manager", static=True)
+def check_vsync(s):
+    default = xfwm4_vblank(s.read(XFWM4_DEFAULTS))
+    findings = []
+    if default != "xpresent":
+        findings.append(f"system default {default or 'auto'}")
+    users = []
+    for line in (s.read("/etc/passwd") or "").splitlines():
+        f = line.split(":")
+        if len(f) >= 7 and f[2].isdigit() and int(f[2]) >= 1000 and f[5].startswith("/home/"):
+            mode = xfwm4_vblank(s.read(f"{f[5]}/{XFWM4_USER}"))
+            users.append(f"{f[0]}: {mode or '(system default)'}")
+            if mode is not None and mode != "xpresent":
+                findings.append(f"{f[0]} uses {mode}")
+    details = [f"{XFWM4_DEFAULTS}: {default or '(not set: auto)'}"] + users
+    if findings:
+        return Result("desktop.vsync", "Window manager", WARNING, "; ".join(findings),
+                      "Window manager: it may fail to start, leaving windows without title bars: with the current "
+                      "graphics library only its XPresent mode works, and " + "; ".join(findings)
+                      + " is set. Fix: xfconf-query -c xfwm4 -p /general/vblank_mode -s xpresent", details)
+    return Result("desktop.vsync", "Window manager", OK, "xfwm4 uses XPresent for vsync", details=details)
+
+
+@check("desktop.running", "Window manager")
+def check_desktop(s):
+    found = sessions(s)
+    if not found:
+        return Result("desktop.running", "Window manager", NOT_CHECKED, "no desktop session",
+                      "Window manager: not checked, nobody is logged in to the desktop.")
+    missing, details = [], []
+    for sid, user, uid, display in found:
+        c = s.run(["pgrep", "-u", uid, "-x", "xfwm4"])
+        details += [f"session {sid}: {user} on {display or '?'}"] + c.describe()
+        if not c.ok:
+            missing.append(user)
+    if missing:
+        return Result("desktop.running", "Window manager", PROBLEM, "xfwm4 is not running for " + ", ".join(missing),
+                      "Window manager: it is not running in the desktop of " + ", ".join(missing)
+                      + ", so windows have no title bars. Start it from a terminal there: xfwm4 &", details)
+    return Result("desktop.running", "Window manager", OK, "xfwm4 runs in every desktop session", details=details)
+
+
+@check("desktop.glx", "Window manager")
+def check_glx(s):
+    found = sessions(s)
+    if not found:
+        return Result("desktop.glx", "Window manager", NOT_CHECKED, "no desktop session",
+                      "Window manager: the graphics library was not checked, nobody is logged in to the desktop.")
+    sid, user, uid, display = found[0]
+    home = home_of(s, user) or f"/home/{user}"
+    env = {"DISPLAY": display or ":0", "XAUTHORITY": f"{home}/.Xauthority"}
+    if s.euid == 0 and not s.test:
+        argv = ["runuser", "-u", user, "--", "glxinfo"]
+    elif str(s.euid) == uid or s.test:
+        argv = ["glxinfo"]
+    else:
+        return needs_root("desktop.glx", "Window manager", "ask the desktop's graphics library")
+    c = s.run(argv, env=env, timeout=20)
+    if c.missing:
+        return Result("desktop.glx", "Window manager", NOT_CHECKED, "glxinfo is not installed",
+                      "Window manager: the graphics library was not checked, glxinfo (mesa-utils) is not installed.")
+    block = re.search(r"^GLX extensions:\n((?:    .*\n)+)", c.stdout, re.M)
+    renderer = re.search(r"OpenGL renderer string: (.*)", c.stdout)
+    details = [f"renderer: {renderer.group(1) if renderer else '?'}"]
+    if not block:
+        return Result("desktop.glx", "Window manager", NOT_CHECKED, "glxinfo listed no GLX extensions",
+                      "Window manager: the graphics library could not be asked.", c.describe(20))
+    has_tfp = "GLX_EXT_texture_from_pixmap" in block.group(1)
+    details.append(f"GLX_EXT_texture_from_pixmap: {'offered' if has_tfp else 'not offered'}")
+    if not has_tfp:
+        return Result("desktop.glx", "Window manager", OK,
+                      "Mesa does not offer GLX_EXT_texture_from_pixmap (a Mesa bug); XPresent does not need it",
+                      details=details)
+    return Result("desktop.glx", "Window manager", OK, "Mesa offers GLX_EXT_texture_from_pixmap", details=details)
+
+
+# ------------------------------------------------------ software and disks
+
+@check("packages.uconsole", "Software", static=True)
+def check_packages(s):
+    pkgs, c = dpkg_packages(s, list(UCONSOLE_PACKAGES) + [KEYRING_PACKAGE])
+    missing = [p for p in UCONSOLE_PACKAGES if not installed(pkgs, p)]
+    details = [f"{p}: {pkgs[p][0]} ({pkgs[p][1]})" if p in pkgs else f"{p}: not installed"
+               for p in list(UCONSOLE_PACKAGES) + [KEYRING_PACKAGE]]
+    if missing:
+        return Result("packages.uconsole", "Software", PROBLEM, "not installed: " + ", ".join(missing),
+                      "Software: these uConsole packages are not installed: " + ", ".join(missing)
+                      + ". Install them: sudo apt install " + " ".join(missing), details)
+    audit = s.run(["dpkg", "--audit"])
+    if audit.stdout.strip():
+        return Result("packages.uconsole", "Software", PROBLEM, "dpkg reports half-installed packages",
+                      "Software: some packages are only half installed. Finish: sudo dpkg --configure -a",
+                      details + audit.describe())
+    return Result("packages.uconsole", "Software", OK, "the uConsole packages are installed", details=details)
+
+
+@check("packages.repository", "Software", static=True)
+def check_repository(s):
+    text = s.read(SOURCES_FILE)
+    if text is None:
+        return Result("packages.repository", "Software", WARNING, f"no {SOURCES_FILE}",
+                      "Software: updates of the uConsole kernel and packages do not arrive: their apt repository "
+                      "is not set up.")
+    fields = dict(line.split(":", 1) for line in text.splitlines() if ":" in line)
+    uris = fields.get("URIs", "").strip()
+    signed = fields.get("Signed-By", "").strip()
+    details = text.strip().splitlines()
+    if uris != REPO_URL or not signed or not s.exists(signed):
+        return Result("packages.repository", "Software", WARNING, "the repository entry is not as installed",
+                      "Software: the uConsole repository's apt entry was changed, so updates may not arrive.", details)
+    home = tempfile.mkdtemp(prefix="uconsole-check-gpg-")
+    try:
+        c = s.run(["gpg", "--homedir", home, "--show-keys", "--with-colons", s.p(signed)])
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+    if c.missing:
+        return Result("packages.repository", "Software", OK, f"apt takes uConsole packages from {REPO_URL}",
+                      details=details + ["key expiry not checked: gpg is not installed"])
+    expiries = [int(f[6]) for f in (line.split(":") for line in c.stdout.splitlines())
+                if f[0] in ("pub", "sub") and len(f) > 6 and f[6].isdigit()]
+    if not expiries:
+        return Result("packages.repository", "Software", OK, f"apt takes uConsole packages from {REPO_URL}",
+                      details=details + c.describe())
+    expires = min(expiries)
+    days = (expires - s.now) / 86400
+    date = datetime.datetime.fromtimestamp(expires, datetime.timezone.utc).strftime("%Y-%m-%d")
+    details.append(f"signing key expires on {date}")
+    if days < 0:
+        return Result("packages.repository", "Software", PROBLEM, f"the repository key expired on {date}",
+                      f"Software: the uConsole repository's key expired on {date}, so its updates are refused.",
+                      details)
+    if days < 90:
+        return Result("packages.repository", "Software", WARNING, f"the repository key expires on {date}",
+                      f"Software: the uConsole repository's key expires on {date}; after that its updates stop "
+                      "unless a newer keyring package arrives first.", details)
+    return Result("packages.repository", "Software", OK,
+                  f"apt takes uConsole packages from {REPO_URL}; its key is valid until {date}", details=details)
+
+
+@check("network.ifupdown", "Start", static=True)
+def check_ifupdown(s):
+    hits = []
+    for path in ["/etc/network/interfaces"] + [f"/etc/network/interfaces.d/{n}"
+                                               for n in s.listdir("/etc/network/interfaces.d")]:
+        for n, line in enumerate((s.read(path) or "").splitlines(), 1):
+            if re.search(r"\beth0\b", line.split("#", 1)[0]):
+                hits.append(f"{path}:{n}: {line.strip()}")
+    if hits:
+        return Result("network.ifupdown", "Start", WARNING, "ifupdown sets up eth0",
+                      "Start: each start waits up to 30 seconds for an Ethernet cable, because ifupdown sets up "
+                      "eth0. Remove those lines (" + hits[0].split(":")[0] + ").", hits)
+    return Result("network.ifupdown", "Start", OK, "NetworkManager manages eth0; no wait for a cable")
+
+
+@check("system.disk", "Storage", static=True)
+def check_disk(s):
+    c = s.run(["df", "-B1", "--output=target,size,avail", "/", "/boot/firmware"])
+    space = {}
+    for line in c.stdout.splitlines()[1:]:
+        f = line.split()
+        if len(f) == 3 and f[1].isdigit() and f[2].isdigit():
+            space[f[0]] = (int(f[1]), int(f[2]))
+    if "/" not in space:
+        return Result("system.disk", "Storage", NOT_CHECKED, "df reported no free space",
+                      "Storage: free space was not checked, df failed.", c.describe())
+    findings, details = [], []
+    for mount, need, what in (("/", 1 << 30, "the system"), ("/boot/firmware", 60 << 20, "the boot partition")):
+        if mount not in space:
+            findings.append(f"{mount} is not mounted")
+            continue
+        size, free = space[mount]
+        details.append(f"{mount}: {human_bytes(free)} free of {human_bytes(size)}")
+        if free < need:
+            findings.append(f"{what} has only {human_bytes(free)} free")
+    if findings:
+        return Result("system.disk", "Storage", WARNING, "; ".join(findings),
+                      "Storage: " + "; ".join(findings) + "; updates may fail.", details)
+    return Result("system.disk", "Storage", OK, "; ".join(details), details=details)
+
+
+@check("system.clock", "Clock")
+def check_clock(s):
+    c = s.run(["timedatectl", "show", "-p", "NTPSynchronized"])
+    value = c.stdout.strip().partition("=")[2]
+    if value != "yes":
+        return Result("system.clock", "Clock", WARNING, f"NTPSynchronized={value or '?'}",
+                      "Clock: the clock is not synchronised, so downloads and updates may fail with certificate "
+                      "errors.", c.describe())
+    return Result("system.clock", "Clock", OK, "the clock is synchronised", details=c.describe())
+
+
+# ------------------------------------------------------------- the report
+
+# Packages whose versions help to find the cause of a problem: firmware,
+# drivers, the graphics stack and the services the checks look at.
+STACK_PACKAGES = ("raspi-firmware", "firmware-nexmon", "brcmfmac-nexmon-dkms", FOURG_PACKAGE, "mesa-libgallium",
+                  "libgl1-mesa-dri", "libglx-mesa0", "libegl-mesa0", "libdrm2", "xserver-xorg-core", "xfwm4",
+                  "lightdm", "network-manager", "modemmanager", "bluez", "pipewire", "kali-themes")
+
+
+def snapshot(s):
+    """Runs the commands whose output the report keeps for diagnosis: the
+    loaded modules, the network interfaces, the kernel's warnings and the
+    versions of the packages around the uConsole's hardware."""
+    for argv in (["uname", "-a"], ["lsmod"], ["ip", "-br", "link"],
+                 ["journalctl", "-k", "-b", "-p", "warning", "--no-pager", "-o", "short-monotonic"],
+                 ["dpkg-query", "-W", "-f", "${Package} ${Version}\n"] + list(STACK_PACKAGES)):
+        s.run(argv, timeout=30)
+
+
+MAC = re.compile(r"\b[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}\b")
+
+
+def secrets(s):
+    """Text the report must not show: Wi-Fi network names, serial numbers."""
+    found = set()
+    nm = s.run(["nmcli", "-t", "-f", "TYPE,CONNECTION", "device"])
+    for line in nm.stdout.splitlines():
+        t, _, name = line.partition(":")
+        if t == "wifi" and name and name not in ("--",):
+            found.add(name)
+    serial = dt_string(s.read_bytes("/proc/device-tree/serial-number"))
+    if serial:
+        found.add(serial)
+    for d in input_devices(s):
+        uniq = d.get("U", "").replace("Uniq=", "").strip()
+        if uniq:
+            found.add(uniq)
+    return sorted(found, key=len, reverse=True)
+
+
+def mask(text, hidden):
+    text = MAC.sub("xx:xx:xx:xx:xx:xx", text)
+    for h in hidden:
+        if len(h) >= 2:
+            text = text.replace(h, "<hidden>")
+    return text
+
+
+def colour(status, text, tty):
+    if not tty:
+        return text
+    code = {PROBLEM: "31;1", WARNING: "33;1", OK: "32", NOT_CHECKED: "2"}[status]
+    return f"\033[{code}m{text}\033[0m"
+
+
+def summarise(results, steps):
+    every = results + steps
+    counts = {st: sum(1 for r in every if r.status == st) for st in (PROBLEM, WARNING, NOT_CHECKED)}
+    parts = [f"{counts[PROBLEM]} problem{'s' if counts[PROBLEM] != 1 else ''}",
+             f"{counts[WARNING]} warning{'s' if counts[WARNING] != 1 else ''}",
+             f"{counts[NOT_CHECKED]} not checked"]
+    return counts, ", ".join(parts)
+
+
+def render(s, results, steps, mode, report_path, tty):
+    """The terminal output and the full report."""
+    every = results + steps
+    counts, line = summarise(results, steps)
+    image = dict(re.findall(r'^(\w+)="?([^"\n]*)"?$', s.read("/etc/uconsole-image") or "", re.M))
+    now = datetime.datetime.fromtimestamp(s.now, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    head = [f"uConsole check {VERSION}" + (" after apt" if mode == "after-apt" else "")
+            + f", {now}, kernel {running_kernel(s) if mode != 'static' else '(not running)'}"]
+    if image:
+        head.append(f"Installed from: {image.get('NAME', '?')}, built {image.get('BUILT_AT', '?')} "
+                    f"(commit {image.get('BUILD_COMMIT', '?')[:12]})")
+    out = head + ["", "Summary", f"  {line}."]
+    left_out = [r for r in every if r.status == NOT_CHECKED and r.line == "not checked with --static"]
+    for r in sorted(every, key=lambda r: RANK[r.status]):
+        if r.status != OK and r not in left_out:
+            out.append("  " + colour(r.status, f"{r.status:<11}", tty) + " " + (r.summary or f"{r.area}: {r.line}"))
+    if left_out:
+        out.append("  " + colour(NOT_CHECKED, f"{NOT_CHECKED:<11}", tty)
+                   + f" The {len(left_out)} checks of the running system, which --static leaves out.")
+    if not counts[PROBLEM] and not counts[WARNING]:
+        out.append("  Everything that was checked works.")
+    out += ["", "Checks"]
+    for r in every:
+        out.append("  " + colour(r.status, f"{r.status:<11}", tty) + f" {r.cid:<20} {r.line}")
+    problems = [r for r in every if r.status in (PROBLEM, WARNING) and r.details]
+    if problems:
+        out += ["", "Details of problems and warnings"]
+        for r in problems:
+            out.append(f"  [{r.cid}] {r.line}")
+            out += ["    " + d for d in r.details]
+    if report_path:
+        out += ["", f"Full report: {report_path} (Wi-Fi network names, MAC addresses and serial numbers hidden)"]
+    full = list(out)
+    full += ["", "Details of every check"]
+    for r in every:
+        full.append(f"  [{r.cid}] {r.status}: {r.line}")
+        full += ["    " + d for d in r.details] or ["    (no details)"]
+    full += ["", "Commands run"]
+    for c in s.commands:
+        full += ["  " + line for line in c.describe(400)]
+    return "\n".join(out), "\n".join(full)
+
+
+def strip_colour(text):
+    return re.sub(r"\033\[[0-9;]*m", "", text)
+
+
+def report_name(s):
+    return datetime.datetime.fromtimestamp(s.now, datetime.timezone.utc).strftime("%Y-%m-%dT%H-%M-%SZ") + ".txt"
+
+
+def save_report(text, path):
+    directory = os.path.dirname(path)
+    os.makedirs(directory, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(strip_colour(text) + "\n")
+    os.chmod(path, 0o640)
+    latest = os.path.join(directory, "latest.txt")
+    try:
+        if os.path.lexists(latest):
+            os.remove(latest)
+        os.symlink(os.path.basename(path), latest)
+    except OSError:
+        pass
+    old = sorted(n for n in os.listdir(directory) if re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d-\d\d-\d\dZ\.txt", n))
+    for name in old[:-KEEP_REPORTS]:
+        os.remove(os.path.join(directory, name))
+    return path
+
+
+# --------------------------------------------------------- interactive mode
+
+class Guide:
+    """Asks the person at the uConsole and records the answers."""
+
+    def __init__(self, s):
+        self.s = s
+        self.steps = []
+
+    def say(self, text=""):
+        print(text, flush=True)
+
+    def ask(self, question, choices="yns"):
+        while True:
+            answer = input(f"  {question} [{'/'.join(choices)}] ").strip().lower()
+            if answer[:1] in choices:
+                return answer[:1]
+
+    def record(self, cid, area, status, line, summary=None, details=()):
+        r = Result(cid, area, status, line, summary, details)
+        self.steps.append(r)
+        self.say("  -> " + f"{status}: {line}")
+        return r
+
+    def skipped(self, cid, area, why="you skipped it"):
+        return self.record(cid, area, NOT_CHECKED, why, f"{area}: not checked, {why}.")
+
+
+def wait_for(probe, want, timeout):
+    """Polls probe() until it returns want; returns the seconds it took, or None."""
+    start = time.time()
+    while time.time() - start < timeout:
+        if probe() == want:
+            return time.time() - start
+        time.sleep(0.2)
+    return None
+
+
+def tone_wav(path, seconds=2.0, freq=440.0, rate=48000):
+    """Writes a sine tone as a 16-bit mono WAV file."""
+    frames = bytearray()
+    for i in range(int(seconds * rate)):
+        fade = min(1.0, i / 2400, (int(seconds * rate) - i) / 2400)
+        frames += struct.pack("<h", int(0.4 * 32767 * fade * math.sin(2 * math.pi * freq * i / rate)))
+    with wave.open(path, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(bytes(frames))
+
+
+def play_tone(s, path):
+    """Plays the tone through the desktop's sound server, as its user."""
+    found = sessions(s)
+    if found and s.euid == 0:
+        sid, user, uid, _ = found[0]
+        return s.run(["runuser", "-u", user, "--", "env", f"XDG_RUNTIME_DIR=/run/user/{uid}", "pw-play", path],
+                     timeout=15)
+    if found:
+        return s.run(["pw-play", path], timeout=15)
+    return s.run(["aplay", "-q", "-D", "plughw:CARD=Headphones", path], timeout=15)
+
+
+def event_device(s, block):
+    m = re.search(r"\b(event\d+)\b", block.get("H", ""))
+    return f"/dev/input/{m.group(1)}" if m else None
+
+
+def read_events(paths, until_idle, overall):
+    """Yields (path, type, code, value) from evdev devices until no event came
+    for until_idle seconds, or overall seconds passed."""
+    fds = {}
+    for p in paths:
+        try:
+            fds[os.open(p, os.O_RDONLY | os.O_NONBLOCK)] = p
+        except OSError:
+            pass
+    try:
+        start = last = time.time()
+        while fds and time.time() - start < overall and time.time() - last < until_idle:
+            ready, _, _ = select.select(list(fds), [], [], 0.2)
+            for fd in ready:
+                try:
+                    data = os.read(fd, INPUT_EVENT.size * 64)
+                except BlockingIOError:
+                    continue
+                for off in range(0, len(data) - INPUT_EVENT.size + 1, INPUT_EVENT.size):
+                    _, _, etype, code, value = INPUT_EVENT.unpack_from(data, off)
+                    if etype in (EV_KEY, EV_REL):
+                        last = time.time()
+                        yield fds[fd], etype, code, value
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
+def quiet_terminal():
+    """Stops the terminal echoing key presses; returns a function that restores it."""
+    try:
+        import termios
+        fd = sys.stdin.fileno()
+        old = termios.tcgetattr(fd)
+        new = termios.tcgetattr(fd)
+        new[3] &= ~(termios.ECHO | termios.ICANON)
+        termios.tcsetattr(fd, termios.TCSANOW, new)
+
+        def restore():
+            termios.tcflush(fd, termios.TCIFLUSH)
+            termios.tcsetattr(fd, termios.TCSANOW, old)
+
+        return restore
+    except Exception:
+        return lambda: None
+
+
+def interactive(s):
+    g = Guide(s)
+    say = g.say
+    say("")
+    say("Guided test: about 5 minutes. Answer y (yes), n (no) or s (skip); a skipped step is reported as skipped.")
+    devs = input_devices(s)
+    usb = [d for d in devs if "Bus=0003" in d.get("I", "")]
+
+    # Screen
+    say("")
+    say("[1/11] Screen")
+    dsi = [d for d in s.listdir("/sys/class/drm") if d.endswith("-DSI-1")]
+    measured = f"{dsi[0]} {(s.read(f'/sys/class/drm/{dsi[0]}/status') or '').strip()}" if dsi else "no DSI-1"
+    say(f"  Measured: {measured}.")
+    a = g.ask("Is the picture upright (not sideways) and sharp, with nothing cut off at the edges?")
+    if a == "s":
+        g.skipped("ask.screen", "Screen")
+    elif a == "y":
+        g.record("ask.screen", "Screen", OK, "you see an upright, sharp picture", details=[measured])
+    else:
+        g.record("ask.screen", "Screen", PROBLEM, "you see no proper picture",
+                 "Screen: you reported that the picture is not right.", [measured])
+
+    # Backlight
+    say("")
+    say("[2/11] Backlight")
+    bl = s.listdir("/sys/class/backlight")
+    if not bl:
+        g.record("ask.backlight", "Screen", PROBLEM, "no backlight device",
+                 "Screen: the brightness cannot be changed, there is no backlight device.")
+    elif s.euid != 0:
+        g.skipped("ask.backlight", "Screen", "changing the brightness needs root")
+    elif g.ask("The screen will go dark for 2 seconds, then full brightness for 2 seconds. Start?", "ys") == "s":
+        g.skipped("ask.backlight", "Screen")
+    else:
+        base = f"/sys/class/backlight/{bl[0]}"
+        old = (s.read(base + "/brightness") or "5").strip()
+        top = (s.read(base + "/max_brightness") or "9").strip()
+        seen = []
+        try:
+            for value in ("1", top):
+                s.write(base + "/brightness", value)
+                time.sleep(2)
+                seen.append(f"set {value}, reads {(s.read(base + '/actual_brightness') or '?').strip()}")
+        finally:
+            s.write(base + "/brightness", old)
+        a = g.ask("Did the screen go dark and then bright?")
+        if a == "y":
+            g.record("ask.backlight", "Screen", OK, "the brightness follows the setting", details=seen)
+        elif a == "n":
+            g.record("ask.backlight", "Screen", PROBLEM, "the brightness did not change",
+                     "Screen: you saw no change of brightness, although the driver accepted it.", seen)
+        else:
+            g.skipped("ask.backlight", "Screen")
+
+    # Keyboard
+    say("")
+    say("[3/11] Keyboard")
+    keyboards = [event_device(s, d) for d in usb if re.search(r"\bkbd\b", d.get("H", ""))]
+    keyboards = [k for k in keyboards if k]
+    if not keyboards:
+        g.record("ask.keyboard", "Keyboard and trackball", PROBLEM, "no keyboard to read",
+                 "Keyboard and trackball: the keyboard is not detected.")
+    elif g.ask("Press every key once, the gamepad buttons too. The step ends 8 seconds after the last key. Start?",
+               "ys") == "s":
+        g.skipped("ask.keyboard", "Keyboard and trackball")
+    else:
+        restore = quiet_terminal()
+        pressed = []
+        try:
+            for _, etype, code, value in read_events(keyboards, 8, 180):
+                if etype == EV_KEY and value == 1:
+                    name = KEY_NAMES.get(code, f"key {code}")
+                    if name not in pressed:
+                        pressed.append(name)
+                    print(f"\r  {len(pressed)} keys: {name:<20}", end="", flush=True)
+        finally:
+            restore()
+            print()
+        say("  Seen: " + (", ".join(pressed) or "nothing"))
+        a = g.ask("Did every key you pressed appear, with the right name?")
+        if a == "y":
+            g.record("ask.keyboard", "Keyboard and trackball", OK, f"{len(pressed)} keys work", details=pressed)
+        elif a == "n":
+            g.record("ask.keyboard", "Keyboard and trackball", PROBLEM, "some keys did not show up right",
+                     "Keyboard and trackball: you reported keys that do not work or give the wrong key.", pressed)
+        else:
+            g.skipped("ask.keyboard", "Keyboard and trackball")
+
+    # Trackball
+    say("")
+    say("[4/11] Trackball and mouse buttons")
+    pointers = [event_device(s, d) for d in usb if re.search(r"\bmouse\d+\b", d.get("H", ""))]
+    pointers = [p for p in pointers if p]
+    if not pointers:
+        g.record("ask.trackball", "Keyboard and trackball", PROBLEM, "no trackball to read",
+                 "Keyboard and trackball: the trackball is not detected.")
+    elif g.ask("Roll the trackball left, right, up and down, then press the left and the right button. Start?",
+               "ys") == "s":
+        g.skipped("ask.trackball", "Keyboard and trackball")
+    else:
+        need = {"left": False, "right": False, "up": False, "down": False, "left button": False,
+                "right button": False}
+        for _, etype, code, value in read_events(pointers, 15, 60):
+            if etype == EV_REL and code == REL_X:
+                need["left" if value < 0 else "right"] = True
+            elif etype == EV_REL and code == REL_Y:
+                need["up" if value < 0 else "down"] = True
+            elif etype == EV_KEY and value == 1 and code in (BTN_LEFT, BTN_RIGHT):
+                need["left button" if code == BTN_LEFT else "right button"] = True
+            print("\r  seen: " + ", ".join(k for k, v in need.items() if v) + " " * 10, end="", flush=True)
+            if all(need.values()):
+                break
+        print()
+        missing = [k for k, v in need.items() if not v]
+        if missing:
+            g.record("ask.trackball", "Keyboard and trackball", PROBLEM, "not seen: " + ", ".join(missing),
+                     "Keyboard and trackball: the trackball or its buttons did not report: " + ", ".join(missing) + ".")
+        else:
+            g.record("ask.trackball", "Keyboard and trackball", OK, "all four directions and both buttons work")
+
+    # Sound
+    jack = lambda: pinctrl_get(s, "10,11")[0]
+    level = lambda pin: jack().get(pin, {}).get("level")
+    tone = tempfile.NamedTemporaryFile(prefix="uconsole-check-", suffix=".wav", delete=False)
+    tone.close()
+    tone_wav(tone.name)
+    os.chmod(tone.name, 0o644)
+    try:
+        say("")
+        say("[5/11] Speaker")
+        if level(10) == "hi":
+            say("  Unplug the headphones first.")
+            wait_for(lambda: level(10), "lo", 30)
+        if g.ask("A 2-second tone plays on the speaker. Start?", "ys") == "s":
+            g.skipped("ask.speaker", "Speaker and headphones")
+        else:
+            amp = level(11)
+            c = play_tone(s, tone.name)
+            a = g.ask("Did you hear the tone from the speaker?")
+            details = [f"GPIO 11 (amplifier) was {amp}"] + c.describe()
+            if a == "y":
+                g.record("ask.speaker", "Speaker and headphones", OK, "you heard the speaker", details=details)
+            elif a == "n":
+                g.record("ask.speaker", "Speaker and headphones", PROBLEM,
+                         "no sound from the speaker" + ("" if c.ok else " (playing failed)"),
+                         "Speaker and headphones: no sound came from the speaker"
+                         + (", although the amplifier was on." if amp == "hi" else "; the amplifier was off."),
+                         details)
+            else:
+                g.skipped("ask.speaker", "Speaker and headphones")
+
+        say("")
+        say("[6/11] Headphone jack")
+        say("  Plug in headphones (waiting up to 30 seconds)...")
+        t = wait_for(lambda: level(10), "hi", 30)
+        if t is None:
+            g.record("ask.jack-in", "Speaker and headphones", PROBLEM, "no plug-in seen on GPIO 10 in 30 s",
+                     "Speaker and headphones: plugging in headphones was not detected.")
+        else:
+            off = wait_for(lambda: level(11), "lo", 3)
+            if off is None:
+                g.record("ask.jack-in", "Speaker and headphones", PROBLEM,
+                         f"headphones seen after {t:.1f} s, but the speaker stayed on",
+                         "Speaker and headphones: with headphones plugged in, the speaker stays on.")
+            else:
+                g.record("ask.jack-in", "Speaker and headphones", OK,
+                         f"headphones seen after {t:.1f} s, speaker off {off:.1f} s later")
+
+        say("")
+        say("[7/11] Headphones")
+        if level(10) != "hi" or g.ask("A 2-second tone plays on the headphones. Start?", "ys") == "s":
+            g.skipped("ask.headphones", "Speaker and headphones",
+                      "you skipped it" if level(10) == "hi" else "no headphones were plugged in")
+        else:
+            c = play_tone(s, tone.name)
+            a = g.ask("Did you hear the tone in the headphones, and not from the speaker?")
+            if a == "y":
+                g.record("ask.headphones", "Speaker and headphones", OK, "you heard the headphones only",
+                         details=c.describe())
+            elif a == "n":
+                g.record("ask.headphones", "Speaker and headphones", PROBLEM, "the headphones did not play right",
+                         "Speaker and headphones: the tone did not play right in the headphones.", c.describe())
+            else:
+                g.skipped("ask.headphones", "Speaker and headphones")
+            say("  Now unplug the headphones (waiting up to 30 seconds)...")
+            t = wait_for(lambda: level(10), "lo", 30)
+            on = wait_for(lambda: level(11), "hi", 3) if t is not None else None
+            if t is None or on is None:
+                g.record("ask.jack-out", "Speaker and headphones", PROBLEM,
+                         "unplugging was not seen" if t is None else "the speaker did not switch back on",
+                         "Speaker and headphones: after unplugging the headphones the speaker did not switch back on.")
+            else:
+                g.record("ask.jack-out", "Speaker and headphones", OK,
+                         f"unplugging seen after {t:.1f} s, speaker on {on:.1f} s later")
+    finally:
+        os.remove(tone.name)
+
+    # Charger
+    say("")
+    say("[8/11] Charger")
+    online = lambda: (s.read("/sys/class/power_supply/axp22x-ac/online") or "").strip()
+    if not s.exists("/sys/class/power_supply/axp22x-ac"):
+        g.record("ask.charger", "Battery and charger", PROBLEM, "no charger input (axp22x-ac)",
+                 "Battery and charger: the charger input is not detected.")
+    elif g.ask("Unplug and replug the charger when asked. Start?", "ys") == "s":
+        g.skipped("ask.charger", "Battery and charger")
+    else:
+        if online() == "1":
+            say("  Unplug the charger (waiting up to 60 seconds)...")
+            out_t = wait_for(online, "0", 60)
+        else:
+            out_t = 0.0
+        say("  Plug in the charger (waiting up to 60 seconds)...")
+        in_t = wait_for(online, "1", 60) if out_t is not None else None
+        if out_t is None or in_t is None:
+            g.record("ask.charger", "Battery and charger", PROBLEM, "the charger change was not seen",
+                     "Battery and charger: unplugging or plugging in the charger was not detected.")
+        else:
+            g.record("ask.charger", "Battery and charger", OK, "unplugging and plugging in the charger are seen")
+
+    # Bluetooth
+    say("")
+    say("[9/11] Bluetooth")
+    if g.ask("Search for Bluetooth devices nearby for 12 seconds (make a phone discoverable)?", "ys") == "s":
+        g.skipped("ask.bluetooth", "Bluetooth")
+    else:
+        c = s.run(["bluetoothctl", "--timeout", "12", "scan", "on"], timeout=30)
+        found = set(re.findall(r"Device ((?:[0-9A-F]{2}:){5}[0-9A-F]{2})", c.stdout))
+        if found:
+            g.record("ask.bluetooth", "Bluetooth", OK, f"the search found {len(found)} devices")
+        else:
+            g.record("ask.bluetooth", "Bluetooth", WARNING, "the search found no device",
+                     "Bluetooth: a search found no device nearby; make one discoverable and try again.",
+                     c.describe(20))
+
+    # Wi-Fi monitor mode
+    say("")
+    say("[10/11] Wi-Fi monitor mode")
+    phy = os.path.basename(s.readlink("/sys/class/net/wlan0/phy80211") or "")
+    if s.euid != 0 or not phy:
+        g.skipped("ask.monitor", "Wi-Fi", "it needs root and a Wi-Fi chip")
+    elif g.ask("This drops the Wi-Fi connection for about 10 seconds. Run it?", "ys") == "s":
+        g.skipped("ask.monitor", "Wi-Fi")
+    else:
+        details = []
+        try:
+            for argv in (["iw", "phy", phy, "interface", "add", "uccmon0", "type", "monitor"],
+                         ["ip", "link", "set", "uccmon0", "up"]):
+                details += s.run(argv).describe()
+            time.sleep(5)
+            packets = int((s.read("/sys/class/net/uccmon0/statistics/rx_packets") or "0").strip() or 0)
+        finally:
+            details += s.run(["ip", "link", "set", "uccmon0", "down"]).describe()
+            details += s.run(["iw", "dev", "uccmon0", "del"]).describe()
+        back = wait_for(lambda: any(line.startswith("wlan0:") and ":connected" in line for line in
+                                    s.run(["nmcli", "-t", "-f", "DEVICE,STATE", "device"]).stdout.splitlines()),
+                        True, 30)
+        if packets > 0 and back is not None:
+            g.record("ask.monitor", "Wi-Fi", OK, f"monitor mode captured {packets} frames in 5 s; Wi-Fi reconnected",
+                     details=details)
+        else:
+            g.record("ask.monitor", "Wi-Fi", PROBLEM,
+                     f"monitor mode captured {packets} frames" + ("" if back is not None else "; Wi-Fi did not reconnect"),
+                     "Wi-Fi: monitor mode did not capture traffic" if packets == 0 else
+                     "Wi-Fi: after the monitor mode test the Wi-Fi did not reconnect.", details)
+
+    # 4G
+    say("")
+    say("[11/11] 4G extension")
+    pkgs, _ = dpkg_packages(s, [FOURG_PACKAGE])
+    if not installed(pkgs, FOURG_PACKAGE):
+        g.skipped("ask.4g", "4G extension", "its software is not installed")
+    elif s.euid != 0:
+        g.skipped("ask.4g", "4G extension", "it needs root")
+    elif g.ask("Switch the 4G modem on, check it, and switch it off again (about 1 to 2 minutes)?", "ys") == "s":
+        g.skipped("ask.4g", "4G extension")
+    else:
+        tool = "/usr/bin/uconsole-4g" if s.exists("/usr/bin/uconsole-4g") else "/usr/local/bin/uconsole-4g-cm4"
+        details = s.run([tool, "enable"], timeout=60).describe()
+        t = wait_for(lambda: bool(re.search(r"/Modem/\d+", s.run(["mmcli", "-L"]).stdout)), True, 60)
+        listing = s.run(["mmcli", "-L"])
+        details += listing.describe()
+        modem = re.search(r"/Modem/(\d+)", listing.stdout)
+        sim = s.run(["mmcli", "-m", modem.group(1)]).stdout if modem else ""
+        state = re.search(r"state: (.*)", sim)
+        details += [line.strip() for line in sim.splitlines() if re.search(r"model|state|sim|signal", line, re.I)]
+        details += s.run([tool, "disable"], timeout=60).describe()
+        gone = wait_for(lambda: FOURG_USB_ID not in s.run(["lsusb"]).stdout, True, 60)
+        if t is None:
+            g.record("ask.4g", "4G extension", PROBLEM, "the modem did not appear in 60 s",
+                     "4G extension: the modem did not appear after switching it on.", details)
+        elif gone is None:
+            g.record("ask.4g", "4G extension", WARNING, "the modem appeared, but did not switch off",
+                     "4G extension: the modem works but did not switch off when asked.", details)
+        else:
+            g.record("ask.4g", "4G extension", OK,
+                     f"the modem appeared after {t:.0f} s ({state.group(1).strip() if state else 'state unknown'}), "
+                     f"and switched off again", details=details)
+
+    say("")
+    say("Last step, by yourself: shut the uConsole down from the menu. The screen and the power LED must go dark.")
+    say("The next run of uconsole-check reports whether that shutdown finished cleanly.")
+    return g.steps
+
+
+# --------------------------------------------------------------------- main
+
+def in_chroot():
+    """True in a chroot, such as an image build: / is not the root of PID 1."""
+    try:
+        here, init = os.stat("/"), os.stat("/proc/1/root")
+        return (here.st_dev, here.st_ino) != (init.st_dev, init.st_ino)
+    except OSError:
+        return False
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        prog="uconsole-check",
+        description="Checks that a ClockworkPi uConsole CM4 works as it should and says in plain words what "
+                    "does not. Run it with sudo for every check; the full report goes to " + REPORT_DIR + ".")
+    parser.add_argument("--interactive", "-i", action="store_true",
+                        help="after the checks, guide a person through the tests that need eyes, ears and hands")
+    parser.add_argument("--static", action="store_true",
+                        help="check only installed files and packages, not the running system (for an image build)")
+    parser.add_argument("--after-apt", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--no-report", action="store_true", help="do not save the full report")
+    parser.add_argument("--version", action="version", version=f"uconsole-check {VERSION}")
+    parser.add_argument("--test-system", metavar="DIR", help=argparse.SUPPRESS)
+    args = parser.parse_args(argv)
+
+    if args.test_system:
+        conf = {}
+        for line in open(os.path.join(args.test_system, "system.conf"), encoding="utf-8"):
+            if "=" in line:
+                k, v = line.strip().split("=", 1)
+                conf[k] = v
+        s = System(root=os.path.join(args.test_system, "root"), path=os.path.join(args.test_system, "bin"),
+                   euid=int(conf.get("euid", "0")), now=float(conf.get("now", "0")), test=True)
+        report_dir = os.path.join(args.test_system, "reports")
+    else:
+        if args.after_apt and in_chroot():
+            print("uconsole-check: not run after apt in a chroot, which is not a running uConsole.")
+            return 0
+        s = System()
+        report_dir = REPORT_DIR
+    mode = "static" if args.static else ("after-apt" if args.after_apt else "normal")
+    s.cache["static"] = args.static
+
+    results = []
+    for cid, area, static, fn in CHECKS:
+        if args.static and not static:
+            results.append(Result(cid, area, NOT_CHECKED, "not checked with --static",
+                                  f"{area}: not checked with --static."))
+            continue
+        try:
+            results.append(fn(s))
+        except Exception as e:  # a check that breaks is reported, never hidden
+            results.append(Result(cid, area, PROBLEM, f"the check itself failed: {type(e).__name__}: {e}",
+                                  f"{area}: uconsole-check could not check it ({type(e).__name__}: {e}); "
+                                  "please report this."))
+    hidden = secrets(s) if not args.static else []
+    if not args.static:
+        snapshot(s)
+    tty = sys.stdout.isatty() and not os.environ.get("NO_COLOR") and not args.test_system
+    steps = []
+    if args.interactive:
+        if not sys.stdin.isatty():
+            print("uconsole-check: --interactive needs a terminal.", file=sys.stderr)
+            return 2
+        first, _ = render(s, results, [], mode, None, tty)
+        print(mask(first, hidden))
+        steps = interactive(s)
+    path = None
+    if not args.no_report and (s.euid == 0 or args.test_system):
+        path = os.path.join(report_dir, report_name(s))
+    out, full = render(s, results, steps, mode, path, tty)
+    if path:
+        try:
+            save_report(mask(full, hidden), path)
+        except OSError as e:
+            out += f"\nThe full report could not be saved: {e}"
+    elif not args.no_report:
+        out += "\n\nThe full report is saved only when uconsole-check runs as root: sudo uconsole-check"
+    print(mask(out, hidden))
+    return 1 if any(r.status == PROBLEM for r in results + steps) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

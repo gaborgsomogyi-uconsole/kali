@@ -1,0 +1,4 @@
+// Runs uconsole-check after every dpkg run of apt, so that a problem an
+// installation or an upgrade causes shows at once. uconsole-check never
+// makes the apt run fail.
+DPkg::Post-Invoke { "if [ -x /usr/bin/uconsole-check ]; then /usr/bin/uconsole-check --after-apt || true; fi"; };

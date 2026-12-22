@@ -1,0 +1,923 @@
+#!/usr/bin/python3
+"""Tests for uconsole-check.
+
+Each test builds a test system, a folder that stands for a uConsole: its
+files under root/, stand-in commands under bin/, shell scripts that answer
+with the outputs in outputs/, and system.conf with the user id and the
+time. The healthy
+system is made from the outputs of a real uConsole CM4 running Kali; every
+other test changes one thing in it and states exactly which line of the
+check list has to change, and to what. uconsole-check runs with
+--test-system, as on the uConsole, and its output is compared.
+
+Usage: run-tests.py <uconsole-check program>
+"""
+
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import wave
+
+PROGRAM = os.path.abspath(sys.argv[1])
+NOW = 1798020000  # 2026-12-23T10:00:00Z
+RELEASE = "6.12.123-uconsole-rpi-v8"
+PKGVER = "6.12.123-3"
+SSID = "HomeNet-5G"
+KEYBOARD_SERIAL = "0123456789ABCDEF"
+BT_MAC = "D8:3A:DD:12:34:56"
+CM4_SERIAL = "10000000abcdef01"
+
+def shell_quote(text):
+    return "'" + text.replace("'", "'\\''") + "'"
+
+
+def stub_script(name, table, outdir):
+    """A shell script that stands in for the command name: for each entry of
+    the table that starts with name, a case pattern for its arguments, the
+    exact ones first, then those with * as a wildcard. It prints the entry's
+    output, from a file, and exits with its code; for other arguments it
+    says so and exits with 127."""
+    exact, wild = [], []
+    for n, (key, entry) in enumerate(table.items()):
+        cmd, _, args = key.partition(" ")
+        if cmd != name:
+            continue
+        for kind, field in (("out", "out"), ("err", "err")):
+            with open(os.path.join(outdir, f"{n}.{kind}"), "w", encoding="utf-8") as f:
+                f.write(entry.get(field, ""))
+        action = (f'cat "$D/{n}.out"; cat "$D/{n}.err" >&2; exit {entry.get("rc", 0)};;')
+        exact.append(f"{shell_quote(args)}) {action}")
+        if "*" in args:
+            wild.append("*".join(shell_quote(part) for part in args.split("*")) + f") {action}")
+    lines = ["#!/bin/sh", f"D={shell_quote(outdir)}", 'case "$*" in'] + exact + wild
+    lines += [f'*) echo "no test output for: {name} $*" >&2; exit 127;;', "esac", ""]
+    return "\n".join(lines)
+
+# ------------------------------------------------------- the healthy system
+
+CONFIG_TXT = """# For more options and information see
+# http://rptl.io/configtxt
+dtparam=audio=on
+
+camera_auto_detect=1
+display_auto_detect=1
+auto_initramfs=1
+dtoverlay=vc4-kms-v3d
+max_framebuffers=2
+disable_fw_kms_setup=1
+disable_overscan=1
+arm_boost=1
+
+[cm4]
+# Enable host mode on the 2711 built-in XHCI USB controller.
+otg_mode=1
+
+# uConsole CM4 hardware: DSI panel, keyboard, PMU/battery, backlight GPIO
+dtoverlay=clockworkpi-uconsole
+dtoverlay=audremap,pins_12_13
+dtparam=ant2
+gpio=10=ip,np
+gpio=9=op,dh
+enable_uart=1
+
+[cm5]
+dtoverlay=dwc2,dr_mode=host
+
+[all]
+"""
+
+INPUT_DEVICES = f"""I: Bus=0003 Vendor=1d50 Product=615e Version=0111
+N: Name="ZMK Project bb9900 Keyboard"
+P: Phys=usb-fe9c0000.xhci-1.1/input0
+S: Sysfs=/devices/platform/scb/fe9c0000.xhci/usb1/1-1/1-1.1/1-1.1:1.0/0003:1D50:615E.0001/input/input1
+U: Uniq={KEYBOARD_SERIAL}
+H: Handlers=sysrq kbd leds event0
+B: PROP=0
+B: EV=12001f
+
+I: Bus=0000 Vendor=0000 Product=0000 Version=0000
+N: Name="axp20x-pek"
+P: Phys=m1kbd/input2
+S: Sysfs=/devices/platform/soc/fe205000.i2c/i2c-0/0-0034/axp221-pek/input/input0
+U: Uniq=
+H: Handlers=kbd event1
+B: PROP=0
+B: EV=3
+
+I: Bus=0003 Vendor=1d50 Product=615e Version=0111
+N: Name="ZMK Project bb9900 Mouse"
+P: Phys=usb-fe9c0000.xhci-1.1/input0
+S: Sysfs=/devices/platform/scb/fe9c0000.xhci/usb1/1-1/1-1.1/1-1.1:1.0/0003:1D50:615E.0001/input/input2
+U: Uniq={KEYBOARD_SERIAL}
+H: Handlers=mouse0 event2
+B: PROP=0
+B: EV=17
+
+I: Bus=001e Vendor=0000 Product=0000 Version=0001
+N: Name="vc4-hdmi-0"
+P: Phys=vc4-hdmi-0/input0
+S: Sysfs=/devices/platform/soc/fef00700.hdmi/rc/rc0/input3
+U: Uniq=
+H: Handlers=kbd event3
+B: PROP=20
+B: EV=100017
+
+"""
+
+BATTERY_UEVENT = """DEVTYPE=power_supply
+OF_NAME=battery-power-supply
+OF_FULLNAME=/soc/i2c@7e205000/pmic@34/battery-power-supply
+POWER_SUPPLY_NAME=axp20x-battery
+POWER_SUPPLY_TYPE=Battery
+POWER_SUPPLY_PRESENT=1
+POWER_SUPPLY_ONLINE=1
+POWER_SUPPLY_STATUS=Charging
+POWER_SUPPLY_VOLTAGE_NOW=4210000
+POWER_SUPPLY_CURRENT_NOW=6000
+POWER_SUPPLY_HEALTH=Good
+POWER_SUPPLY_CAPACITY=100
+POWER_SUPPLY_TECHNOLOGY=Li-ion
+"""
+
+AC_UEVENT = """DEVTYPE=power_supply
+OF_NAME=ac_power_supply
+POWER_SUPPLY_NAME=axp22x-ac
+POWER_SUPPLY_TYPE=Mains
+POWER_SUPPLY_HEALTH=Good
+POWER_SUPPLY_PRESENT=1
+POWER_SUPPLY_ONLINE=1
+"""
+
+ASOUND_CARDS = """ 0 [vc4hdmi0       ]: vc4-hdmi - vc4-hdmi-0
+                      vc4-hdmi-0
+ 1 [vc4hdmi1       ]: vc4-hdmi - vc4-hdmi-1
+                      vc4-hdmi-1
+ 2 [Headphones     ]: bcm2835_headpho - bcm2835 Headphones
+                      bcm2835 Headphones
+"""
+
+XFWM4_XML = """<?xml version="1.0" encoding="UTF-8"?>
+
+<channel name="xfwm4" version="1.0">
+  <property name="general" type="empty">
+    <property name="vblank_mode" type="string" value="xpresent"/>
+    <property name="button_layout" type="string" value="O|HMC"/>
+    <property name="theme" type="string" value="Kali-Dark"/>
+  </property>
+</channel>
+"""
+
+KERNEL_LOG = """[    0.000000] kali-raspberrypi kernel: Booting Linux on physical CPU 0x0000000000 [0x410fd083]
+[    0.000000] kali-raspberrypi kernel: Linux version 6.12.123-uconsole-rpi-v8 (builder@uconsole-kernel) #3 SMP PREEMPT
+[    6.636721] kali-raspberrypi kernel: brcm-pcie fd500000.pcie: link down
+[    6.662226] kali-raspberrypi kernel: spi-bcm2835 fe204800.spi: error -ENODEV: no tx-dma configuration found - not using dma mode
+[    6.669869] kali-raspberrypi kernel: panel-cwu50 fe700000.dsi.0: supply vci not found, using dummy regulator
+[    9.233744] kali-raspberrypi kernel: brcmfmac: loading out-of-tree module taints kernel.
+[    9.802101] kali-raspberrypi kernel: brcmfmac: brcmf_c_preinit_dcmds: Firmware: BCM4345/6 wl0: Jan 12 2025 20:03:13 version 7.45.206 (nexmon.org: 2.2.2-552-gb8c6-2) FWID 01-88ee44ea
+"""
+
+KERNEL_ERRORS = """[    6.636721] kali-raspberrypi kernel: brcm-pcie fd500000.pcie: link down
+[    6.662226] kali-raspberrypi kernel: spi-bcm2835 fe204800.spi: error -ENODEV: no tx-dma configuration found - not using dma mode
+"""
+
+PREVIOUS_RUN = """[   80.131372] kali-raspberrypi systemd[1]: Reached target reboot.target - System Reboot.
+[   80.131453] kali-raspberrypi systemd[1]: Shutting down.
+[   80.208042] kali-raspberrypi systemd-shutdown[1]: Syncing filesystems and block devices.
+[   80.842804] kali-raspberrypi systemd-journald[291]: Received SIGTERM from PID 1 (systemd-shutdow).
+[   80.843078] kali-raspberrypi systemd-journald[291]: Journal stopped
+"""
+
+FIRMWARE_LOG = """009680.133: dtb_file 'bcm2711-rpi-cm4.dtb'
+009692.277: Loaded 'bcm2711-rpi-cm4.dtb' to 0x100 size 0xde3a
+009730.685: dtparam: audio=on
+009785.919: brfs: File read: /mfs/sd/overlays/vc4-kms-v3d-pi4.dtbo
+009848.653: Loaded overlay 'vc4-kms-v3d-pi4'
+010028.776: brfs: File read: /mfs/sd/overlays/clockworkpi-uconsole.dtbo
+010054.496: Loaded overlay 'clockworkpi-uconsole'
+010211.976: brfs: File read: /mfs/sd/overlays/audremap.dtbo
+010218.790: Loaded overlay 'audremap'
+010218.802: dtparam: pins_12_13=true
+010219.082: dtparam: ant2=true
+"""
+
+PINCTRL_ALL = """ 4: op -- pu | hi // GPIO4 = output
+ 5: ip    pu | lo // GPIO5 = input
+ 6: a3    pu | hi // GPIO6 = SPI4_MOSI
+ 7: a3    pu | lo // GPIO7 = SPI4_SCLK
+ 8: ip    pu | lo // GPIO8 = input
+ 9: op -- pd | hi // GPIO9 = output
+10: ip    pn | lo // GPIO10 = input
+11: op -- pd | hi // GPIO11 = output
+12: a0    pd | lo // GPIO12 = PWM0_0
+13: a0    pd | lo // GPIO13 = PWM0_1
+14: a5    pn | hi // GPIO14 = TXD1
+15: a5    pu | lo // GPIO15 = RXD1
+24: ip    pd | lo // GPIO24 = input
+"""
+
+IW_LIST = """Wiphy phy0
+	Supported interface modes:
+		 * IBSS
+		 * managed
+		 * AP
+		 * monitor
+		 * P2P-client
+		 * P2P-GO
+		 * P2P-device
+	Band 1:
+"""
+
+BLUETOOTH_SHOW = f"""Controller {BT_MAC} (public)
+	Manufacturer: 0x0131 (305)
+	Name: kali-raspberrypi
+	Powered: yes
+	PowerState: on
+	Discoverable: no
+	Pairable: yes
+"""
+
+GLXINFO = """name of display: :0
+display: :0  screen: 0
+direct rendering: Yes
+server glx extensions:
+    GLX_ARB_create_context, GLX_EXT_texture_from_pixmap, GLX_MESA_copy_sub_buffer
+client glx extensions:
+    GLX_ARB_create_context, GLX_EXT_texture_from_pixmap, GLX_MESA_copy_sub_buffer
+GLX version: 1.4
+GLX extensions:
+    GLX_ARB_create_context, GLX_MESA_copy_sub_buffer, GLX_MESA_swap_control
+Extended renderer info (GLX_MESA_query_renderer):
+    Vendor: Broadcom (0x14e4)
+OpenGL vendor string: Broadcom
+OpenGL renderer string: V3D 4.2.14.0
+"""
+
+GPG_KEY = """pub:-:255:22:3807B3A118235D31:1797894639:1892502639::-:::cSC:::::ed25519:::0:
+fpr:::::::::5F9CCE50F71EDDF1C63C68D63807B3A118235D31:
+uid:-::::1797894639::D563343B35D68924B716CEB8A103B31CF82C0A7B::gaborgsomogyi-uconsole apt repository <18561820+gaborgsomogyi@users.noreply.github.com>::::::::::0:
+sub:-:255:22:FF8999AA4C3EC828:1797894641:1892502641:::::s:::::ed25519::
+"""
+
+PKG_FMT = "dpkg-query -W -f ${Package}\t${Version}\t${db:Status-Abbrev}\n"
+UCONSOLE_QUERY = (PKG_FMT + " linux-image-uconsole-rpi-v8 linux-headers-uconsole-rpi-v8 pinctrl uconsole-audio"
+                  " uconsole-check gaborgsomogyi-uconsole-archive-keyring")
+
+
+def ok(out="", rc=0, err=""):
+    return {"out": out, "rc": rc, "err": err}
+
+
+def healthy_commands():
+    return {
+        "uname -r": ok(RELEASE + "\n"),
+        "dpkg-query -W -f ${Depends} linux-image-uconsole-rpi-v8": ok(f"linux-image-{RELEASE} (= {PKGVER})"),
+        f"{PKG_FMT} linux-image-{RELEASE}": ok(f"linux-image-{RELEASE}\t{PKGVER}\tii \n"),
+        f"{PKG_FMT} linux-image-*": ok(f"linux-image-{RELEASE}\t{PKGVER}\tii \n"
+                                       f"linux-image-uconsole-rpi-v8\t{PKGVER}\tii \n"),
+        UCONSOLE_QUERY: ok(f"gaborgsomogyi-uconsole-archive-keyring\t2026.12.21\tii \n"
+                           f"linux-headers-uconsole-rpi-v8\t{PKGVER}\tii \n"
+                           f"linux-image-uconsole-rpi-v8\t{PKGVER}\tii \n"
+                           "pinctrl\t20261215-1\tii \nuconsole-audio\t1.0\tii \nuconsole-check\t1.0\tii \n"),
+        f"{PKG_FMT} clockworkpi-audio": ok("", 1, "dpkg-query: no packages found matching clockworkpi-audio\n"),
+        f"{PKG_FMT} uconsole-4g-util-cm4": ok("uconsole-4g-util-cm4\t0.2\tii \n"),
+        "dpkg --audit": ok(""),
+        "systemctl is-enabled uconsole-audio.service": ok("enabled\n"),
+        "systemctl show uconsole-audio.service -p ActiveState -p SubState -p NRestarts -p LoadState":
+            ok("ActiveState=active\nSubState=running\nNRestarts=0\nLoadState=loaded\n"),
+        "pinctrl get 10,11": ok("10: ip    pn | lo // GPIO10 = input\n11: op -- pd | hi // GPIO11 = output\n"),
+        "pinctrl get 4-15,24": ok(PINCTRL_ALL),
+        "vclog -m": ok(FIRMWARE_LOG),
+        "nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device":
+            ok(f"wlan0:wifi:connected:{SSID}\nlo:loopback:connected (externally):lo\n"
+               "p2p-dev-wlan0:wifi-p2p:disconnected:\neth0:ethernet:unavailable:\n"),
+        "nmcli -t -f TYPE,CONNECTION device": ok(f"wifi:{SSID}\nloopback:lo\nwifi-p2p:\nethernet:\n"),
+        "journalctl -k -b --no-pager -o short-monotonic": ok(KERNEL_LOG),
+        "journalctl -k -b -p err --no-pager -o short-monotonic": ok(KERNEL_ERRORS),
+        "journalctl -b -1 -n 40 --no-pager -o short-monotonic": ok(PREVIOUS_RUN),
+        "iw list": ok(IW_LIST),
+        "dkms status": ok(f"brcmfmac-nexmon/6.12.5, {RELEASE}, aarch64: installed (Original modules exist)\n"),
+        "systemctl is-active bluetooth.service": ok("active\n"),
+        "bluetoothctl show": ok(BLUETOOTH_SHOW),
+        "lsusb": ok("Bus 001 Device 001: ID 1d6b:0002 Linux Foundation 2.0 root hub\n"
+                    "Bus 001 Device 002: ID 05e3:0608 Genesys Logic, Inc. Hub\n"
+                    "Bus 001 Device 003: ID 1d50:615e OpenMoko, Inc. bb9900\n"),
+        "systemctl is-active ModemManager.service": ok("active\n"),
+        "systemd-analyze": ok("Startup finished in 4.859s (kernel) + 8.020s (userspace) = 12.880s \n"
+                              "graphical.target reached after 8.019s in userspace.\n"),
+        "systemd-analyze blame --no-pager": ok("2.375s dev-mmcblk0p2.device\n1.340s NetworkManager.service\n"
+                                               "1.223s systemd-journal-flush.service\n 932ms networking.service\n"),
+        "systemctl --failed --no-legend --plain": ok(""),
+        "vcgencmd get_throttled": ok("throttled=0x0\n"),
+        "loginctl list-sessions --no-legend": ok("2 1000 kali seat0 1159 user    - no -\n"
+                                                 "3 1000 kali -     1228 manager - no -\n"),
+        "loginctl show-session 2 -p Name -p Type -p State -p Class -p Display":
+            ok("Name=kali\nDisplay=:0\nType=x11\nClass=user\nState=active\n"),
+        "loginctl show-session 3 -p Name -p Type -p State -p Class -p Display":
+            ok("Name=kali\nDisplay=\nType=unspecified\nClass=manager\nState=active\n"),
+        "pgrep -u 1000 -x xfwm4": ok("1409\n"),
+        "glxinfo": ok(GLXINFO),
+        "gpg --homedir * --show-keys --with-colons *": ok(GPG_KEY),
+        "timedatectl show -p NTPSynchronized": ok("NTPSynchronized=yes\n"),
+        "uname -a": ok(f"Linux kali-raspberrypi {RELEASE} #3 SMP PREEMPT Tue Dec 22 21:30:00 UTC 2026 aarch64 GNU/Linux\n"),
+        "lsmod": ok("Module                  Size  Used by\npanel_cwu50            16384  1\nocp8178_bl             12288  0\n"),
+        "ip -br link": ok(f"lo               UNKNOWN        00:00:00:00:00:00 <LOOPBACK,UP,LOWER_UP>\n"
+                          f"wlan0            UP             {BT_MAC.lower()} <BROADCAST,MULTICAST,UP,LOWER_UP>\n"),
+        "journalctl -k -b -p warning --no-pager -o short-monotonic":
+            ok("[    6.669869] kali-raspberrypi kernel: panel-cwu50 fe700000.dsi.0: supply vci not found\n"),
+        "dpkg-query -W -f ${Package} ${Version}\n raspi-firmware firmware-nexmon brcmfmac-nexmon-dkms "
+        "uconsole-4g-util-cm4 mesa-libgallium libgl1-mesa-dri libglx-mesa0 libegl-mesa0 libdrm2 xserver-xorg-core "
+        "xfwm4 lightdm network-manager modemmanager bluez pipewire kali-themes":
+            ok("raspi-firmware 1:1.20260915-1~bookworm\nmesa-libgallium 26.3.2-2\nxfwm4 4.20.0-1+b1\n"),
+        "df -B1 --output=target,size,avail / /boot/firmware":
+            ok("Mounted on       1B-blocks       Avail\n/              62483226624 43969626112\n"
+               "/boot/firmware   263240192   203832832\n"),
+    }
+
+
+def cells(*values):
+    return b"".join(struct.pack(">I", v) for v in values)
+
+
+def healthy_devicetree():
+    """{path: bytes} below /proc/device-tree: the parts uconsole-check reads,
+    as the firmware builds them with the fixed uConsole overlay."""
+    return {
+        "model": b"Raspberry Pi Compute Module 4 Rev 1.0\0",
+        "serial-number": CM4_SERIAL.encode() + b"\0",
+        "soc/spi@7e204000/status": b"disabled\0",
+        "soc/spi@7e204000/pinctrl-0": cells(0x0e, 0x0f),
+        "soc/spi@7e204800/status": b"okay\0",
+        "soc/spi@7e204800/pinctrl-0": cells(0x41, 0x42),
+        "soc/gpio@7e200000/spi0_pins/phandle": cells(0x0e),
+        "soc/gpio@7e200000/spi0_pins/brcm,pins": cells(9, 10, 11),
+        "soc/gpio@7e200000/spi0_cs_pins/phandle": cells(0x0f),
+        "soc/gpio@7e200000/spi0_cs_pins/brcm,pins": cells(8, 7),
+        "soc/gpio@7e200000/spi4_pins/phandle": cells(0x41),
+        "soc/gpio@7e200000/spi4_pins/brcm,pins": cells(6, 7),
+        "soc/gpio@7e200000/spi4_cs_pins/phandle": cells(0x42),
+        "soc/gpio@7e200000/spi4_cs_pins/brcm,pins": cells(4),
+        "soc/i2c@7e205000/pinctrl-0": cells(0x43),
+        "soc/gpio@7e200000/i2c0_pins/phandle": cells(0x43),
+        "soc/dsi@7e700000/panel@0/compatible": b"cw,cwu50\0",
+        "backlight@0/compatible": b"ocp8178-backlight\0",
+        "battery@0/compatible": b"simple-battery\0",
+        "soc/i2c@7e205000/pmic@34/compatible": b"x-powers,axp221\0",
+    }
+
+
+def healthy_files():
+    kernel = b"kernel image " * 100
+    initrd = b"initramfs " * 100
+    dtb = b"cm4 device tree " * 50
+    overlay = b"uconsole overlay " * 20
+    files = {
+        "/etc/uconsole-image": ('NAME="Kali Linux 2026.3 for the ClockworkPi uConsole CM4"\n'
+                                "BUILD_COMMIT=0123456789abcdef0123456789abcdef01234567\n"
+                                "BUILT_AT=2026-12-23T08:00:00Z\nWITH_4G=yes\n"
+                                f"KERNEL={RELEASE}\nKERNEL_PACKAGE_VERSION={PKGVER}\n"),
+        "/etc/passwd": ("root:x:0:0:root:/root:/usr/bin/zsh\n"
+                        "kali:x:1000:1003:,,,:/home/kali:/usr/bin/zsh\n"
+                        "nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin\n"),
+        "/boot/firmware/config.txt": CONFIG_TXT,
+        f"/boot/vmlinuz-{RELEASE}": kernel,
+        "/boot/firmware/kernel8.img": kernel,
+        f"/boot/initrd.img-{RELEASE}": initrd,
+        "/boot/firmware/initramfs8": initrd,
+        f"/usr/lib/linux-image-{RELEASE}/broadcom/bcm2711-rpi-cm4.dtb": dtb,
+        "/boot/firmware/bcm2711-rpi-cm4.dtb": dtb,
+        f"/usr/lib/linux-image-{RELEASE}/overlays/clockworkpi-uconsole.dtbo": overlay,
+        "/boot/firmware/overlays/clockworkpi-uconsole.dtbo": overlay,
+        f"/usr/lib/linux-image-{RELEASE}/overlays/audremap.dtbo": b"audremap",
+        "/boot/firmware/overlays/audremap.dtbo": b"audremap",
+        f"/usr/lib/linux-image-{RELEASE}/overlays/vc4-kms-v3d.dtbo": b"vc4",
+        "/boot/firmware/overlays/vc4-kms-v3d.dtbo": b"vc4",
+        f"/usr/lib/linux-image-{RELEASE}/overlays/dwc2.dtbo": b"dwc2",
+        "/boot/firmware/overlays/dwc2.dtbo": b"dwc2",
+        f"/usr/lib/linux-image-{RELEASE}/overlays/README": b"readme",
+        "/boot/firmware/overlays/README": b"readme",
+        "/etc/kernel/postinst.d/z50-raspi-firmware": "#!/bin/sh\n",
+        "/etc/kernel/postrm.d/z50-raspi-firmware": "#!/bin/sh\n",
+        "/etc/initramfs/post-update.d/z50-raspi-firmware": "#!/bin/sh\n",
+        "/etc/apt/preferences.d/uconsole-kernel": (
+            "# The uConsole kernel replaces Kali's kernels: never install those again.\n"
+            "Package: linux-image-* linux-headers-* linux-kbuild-*\nPin: release o=Kali\nPin-Priority: -1\n"),
+        "/etc/apt/sources.list.d/gaborgsomogyi-uconsole.sources": (
+            "Types: deb\nURIs: https://gaborgsomogyi-uconsole.github.io/apt\nSuites: kali\nComponents: main\n"
+            "Architectures: arm64\nSigned-By: /usr/share/keyrings/gaborgsomogyi-uconsole-archive-keyring.gpg\n"),
+        "/usr/share/keyrings/gaborgsomogyi-uconsole-archive-keyring.gpg": b"\x98\x33 binary key",
+        "/sys/class/drm/card1-DSI-1/status": "connected\n",
+        "/sys/class/drm/card1-DSI-1/modes": "720x1280\n",
+        "/sys/class/drm/card1-HDMI-A-1/status": "disconnected\n",
+        "/sys/class/backlight/backlight@0/brightness": "5\n",
+        "/sys/class/backlight/backlight@0/max_brightness": "9\n",
+        "/sys/class/backlight/backlight@0/actual_brightness": "5\n",
+        "/sys/class/power_supply/axp20x-battery/uevent": BATTERY_UEVENT,
+        "/sys/class/power_supply/axp22x-ac/uevent": AC_UEVENT,
+        "/sys/class/power_supply/axp22x-ac/online": "1\n",
+        "/sys/class/thermal/thermal_zone0/temp": "48200\n",
+        "/proc/bus/input/devices": INPUT_DEVICES,
+        "/proc/asound/cards": ASOUND_CARDS,
+        "/etc/lightdm/setup.sh": "#!/bin/bash\nxrandr --output DSI-1 --rotate right\nexit 0\n",
+        "/etc/lightdm/lightdm.conf.d/50-uconsole.conf": ("[LightDM]\nlogind-check-graphical=false\n\n"
+                                                         "[Seat:*]\ngreeter-setup-script=/etc/lightdm/setup.sh\n"),
+        "/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml": XFWM4_XML,
+        "/etc/network/interfaces": "source-directory /etc/network/interfaces.d\n\nauto lo\n  iface lo inet loopback\n",
+        "/usr/bin/pinctrl": "#!/bin/sh\n",
+    }
+    for path, data in healthy_devicetree().items():
+        files["/proc/device-tree/" + path] = data
+    return files
+
+
+DIRS = ("/sys/class/bluetooth/hci0", "/etc/network/interfaces.d", "/home/kali",
+        "/sys/bus/platform/drivers/brcmfmac", "/sys/class/ieee80211/phy0")
+LINKS = {"/sys/class/net/wlan0/device/driver": "../../../../bus/platform/drivers/brcmfmac",
+         "/sys/class/net/wlan0/phy80211": "../../ieee80211/phy0"}
+
+
+class TestSystem:
+    def __init__(self):
+        self.files = healthy_files()
+        self.commands = healthy_commands()
+        self.dirs = list(DIRS)
+        self.links = dict(LINKS)
+        self.euid = 0
+
+    def build(self, where):
+        root = os.path.join(where, "root")
+        for path, data in self.files.items():
+            full = root + path
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "wb") as f:
+                f.write(data if isinstance(data, bytes) else data.encode())
+        for d in self.dirs:
+            os.makedirs(root + d, exist_ok=True)
+        for link, target in self.links.items():
+            os.makedirs(os.path.dirname(root + link), exist_ok=True)
+            os.symlink(target, root + link)
+        os.makedirs(os.path.join(where, "bin"))
+        outdir = os.path.join(where, "outputs")
+        os.makedirs(outdir)
+        for name in {key.split()[0] for key in self.commands}:
+            path = os.path.join(where, "bin", name)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(stub_script(name, self.commands, outdir))
+            os.chmod(path, 0o755)
+        # The stand-in scripts need cat from the real system.
+        os.symlink(shutil.which("cat"), os.path.join(where, "bin", "cat"))
+        with open(os.path.join(where, "system.conf"), "w") as f:
+            f.write(f"euid={self.euid}\nnow={NOW}\n")
+
+
+def run(system, *args):
+    where = tempfile.mkdtemp(prefix="uconsole-check-test-")
+    try:
+        system.build(where)
+        p = subprocess.run([sys.executable, PROGRAM, "--test-system", where] + list(args),
+                           capture_output=True, text=True, timeout=120)
+        reports = sorted(os.listdir(os.path.join(where, "reports"))) if os.path.isdir(
+            os.path.join(where, "reports")) else []
+        report = ""
+        if reports:
+            with open(os.path.join(where, "reports", reports[0]), encoding="utf-8") as f:
+                report = f.read()
+        return p.returncode, p.stdout.replace(where, "<test>"), p.stderr, reports, report.replace(where, "<test>")
+    finally:
+        shutil.rmtree(where)
+
+
+def check_lines(output):
+    """{check id: "STATUS line"} from the Checks section."""
+    lines, inside = {}, False
+    for line in output.splitlines():
+        if line == "Checks":
+            inside = True
+            continue
+        if inside and not line.strip():
+            break
+        if inside:
+            m = re.match(r"^  (PROBLEM|WARNING|OK|NOT CHECKED)\s+(\S+)\s+(.*)$", line)
+            if m:
+                lines[m.group(2)] = f"{m.group(1)} {m.group(3)}"
+    return lines
+
+
+def summary_lines(output):
+    out, inside = [], False
+    for line in output.splitlines():
+        if line == "Summary":
+            inside = True
+            continue
+        if inside and not line.strip():
+            break
+        if inside:
+            out.append(line.strip())
+    return out
+
+
+# ------------------------------------------------------------------ tests
+
+HEALTHY = {
+    "system.model": "OK Raspberry Pi Compute Module 4 Rev 1.0",
+    "kernel.running": f"OK running the uConsole kernel {RELEASE} (package {PKGVER})",
+    "kernel.installed": f"OK linux-image-uconsole-rpi-v8 {PKGVER} installs the kernel {RELEASE}",
+    "kernel.boot-files": f"OK kernel8.img, initramfs8 and 6 device tree files match the kernel {RELEASE}",
+    "kernel.hooks": "OK raspi-firmware's three kernel hooks are in place",
+    "kernel.kali-pin": "OK apt never installs Kali's own kernels",
+    "boot.config": "OK config.txt sets up the uConsole's overlays, sound, antenna and GPIO lines, and leaves SPI0 off",
+    "boot.devicetree": "OK the uConsole overlay is applied, SPI0 is off, and all 5 pinctrl references resolve",
+    "boot.firmware-log": "OK the firmware loaded vc4-kms-v3d-pi4, clockworkpi-uconsole, audremap",
+    "screen.panel": "OK the built-in screen is connected, 720x1280 (card1-DSI-1)",
+    "screen.rotation": "OK lightdm rotates the screen to landscape at login",
+    "screen.backlight": "OK backlight backlight@0 at 5 of 9",
+    "power.battery": "OK battery 100%, charging, 4.21 V, health Good; charger connected",
+    "input.keyboard": "OK keyboard: ZMK Project bb9900 Keyboard; trackball: ZMK Project bb9900 Mouse",
+    "audio.service": "OK uconsole-audio.service is enabled and running",
+    "audio.lines": "OK no headphones, speaker amplifier on (GPIO 10 lo, GPIO 11 hi)",
+    "audio.card": "OK sound card bcm2835 Headphones is present",
+    "gpio.lines": "OK SPI4 has GPIO 6 and 7, the backlight GPIO 9, the sound GPIO 12 and 13",
+    "tools.pinctrl": "OK services run the packaged /usr/bin/pinctrl",
+    "wifi.device": "OK Wi-Fi is connected (brcmfmac, nexmon firmware)",
+    "wifi.monitor": "OK the Wi-Fi driver offers monitor mode",
+    "wifi.dkms": f"OK brcmfmac-nexmon built for {RELEASE}",
+    "bluetooth.adapter": "OK the Bluetooth adapter is on",
+    "fourg.modem": "OK the modem is switched off (switch it on with: sudo uconsole-4g enable)",
+    "system.startup": "OK the last start took 12.9 s",
+    "system.failed-units": "OK no service failed",
+    "system.kernel-log": "OK no error messages except 2 known harmless ones",
+    "power.supply": "OK no under-voltage or throttling since the start, CPU at 48 C",
+    "system.last-shutdown": "OK the previous run ended with a clean restart",
+    "desktop.vsync": "OK xfwm4 uses XPresent for vsync",
+    "desktop.running": "OK xfwm4 runs in every desktop session",
+    "desktop.glx": "OK Mesa does not offer GLX_EXT_texture_from_pixmap (a Mesa bug); XPresent does not need it",
+    "packages.uconsole": "OK the uConsole packages are installed",
+    "packages.repository": ("OK apt takes uConsole packages from https://gaborgsomogyi-uconsole.github.io/apt; "
+                            "its key is valid until 2029-12-20"),
+    "network.ifupdown": "OK NetworkManager manages eth0; no wait for a cable",
+    "system.disk": "OK /: 40.9 GiB free of 58.2 GiB; /boot/firmware: 194.4 MiB free of 251.0 MiB",
+    "system.clock": "OK the clock is synchronised",
+}
+
+FAILURES = []
+
+
+def expect(name, condition, message):
+    if condition:
+        print(f"PASS {name}")
+    else:
+        print(f"FAIL {name}: {message}")
+        FAILURES.append(name)
+
+
+def case(name, change, expected, summary=None, exit_code=None, args=()):
+    """Changes the healthy system; the checks named in expected must read
+    exactly so, every other check as on the healthy system."""
+    system = TestSystem()
+    change(system)
+    rc, out, err, _, _ = run(system, *args)
+    got = check_lines(out)
+    want = dict(HEALTHY)
+    want.update(expected)
+    diffs = [f"{cid}: expected {want.get(cid)!r}, got {got.get(cid)!r}"
+             for cid in sorted(set(want) | set(got)) if want.get(cid) != got.get(cid)]
+    if summary is not None:
+        lines = summary_lines(out)
+        if summary not in lines:
+            diffs.append(f"summary has no line {summary!r}; it has {lines!r}")
+    if exit_code is not None and rc != exit_code:
+        diffs.append(f"exit code {rc}, expected {exit_code}")
+    if err.strip():
+        diffs.append("stderr: " + err.strip())
+    expect(name, not diffs, "\n  " + "\n  ".join(diffs) + ("\n--- output ---\n" + out if diffs else ""))
+
+
+def set_cmd(name, out=None, rc=0, err=""):
+    def change(system):
+        system.commands[name] = {"out": out or "", "rc": rc, "err": err}
+    return change
+
+
+def all_of(*changes):
+    def change(system):
+        for c in changes:
+            c(system)
+    return change
+
+
+def set_file(path, data):
+    def change(system):
+        system.files[path] = data
+    return change
+
+
+def drop_file(path):
+    def change(system):
+        del system.files[path]
+    return change
+
+
+def main():
+    # The healthy system: every check OK, exit code 0, the report saved.
+    rc, out, err, reports, report = run(TestSystem())
+    got = check_lines(out)
+    diffs = [f"{cid}: expected {HEALTHY.get(cid)!r}, got {got.get(cid)!r}"
+             for cid in sorted(set(HEALTHY) | set(got)) if HEALTHY.get(cid) != got.get(cid)]
+    expect("healthy system: every check as expected", not diffs, "\n  " + "\n  ".join(diffs) + "\n" + out)
+    expect("healthy system: exit code 0", rc == 0, f"exit code {rc}")
+    expect("healthy system: summary", summary_lines(out) == ["0 problems, 0 warnings, 0 not checked.",
+                                                             "Everything that was checked works."],
+           repr(summary_lines(out)))
+    expect("healthy system: header", out.splitlines()[0] == f"uConsole check 1.0, 2026-12-23 10:00:00 UTC, kernel {RELEASE}"
+           and out.splitlines()[1] == "Installed from: Kali Linux 2026.3 for the ClockworkPi uConsole CM4, built "
+                                      "2026-12-23T08:00:00Z (commit 0123456789ab)", "\n".join(out.splitlines()[:2]))
+    expect("report saved under the start time", reports == ["2026-12-23T10-00-00Z.txt", "latest.txt"], repr(reports))
+    expect("report points at itself", "Full report: <test>/reports/2026-12-23T10-00-00Z.txt" in out, out[-300:])
+    for secret in (SSID, KEYBOARD_SERIAL, BT_MAC, CM4_SERIAL):
+        expect(f"{secret} is hidden in the output and the report", secret not in out and secret not in report,
+               "found it")
+    expect("hidden values are marked", "wlan0:wifi:connected:<hidden>" in report
+           and "Controller xx:xx:xx:xx:xx:xx (public)" in report, report[:2000])
+    expect("the report lists every command and its output", "$ vcgencmd get_throttled" in report
+           and "throttled=0x0" in report and "Details of every check" in report, report[-1500:])
+    expect("the report keeps the system snapshot",
+           all(t in report for t in ("$ lsmod", "panel_cwu50            16384  1", "$ ip -br link",
+                                     "mesa-libgallium 26.3.2-2", "supply vci not found",
+                                     "kernel command line: (not readable)")), report[-2500:])
+
+    # One fault at a time.
+    case("a raspi-firmware hook is missing", drop_file("/etc/kernel/postrm.d/z50-raspi-firmware"),
+         {"kernel.hooks": "PROBLEM missing: /etc/kernel/postrm.d/z50-raspi-firmware"},
+         "PROBLEM     Boot partition: kernel updates no longer reach the boot partition, because raspi-firmware's "
+         "hooks are missing. Restore them: sudo apt install --reinstall raspi-firmware", exit_code=1)
+    case("config.txt switches on SPI0",
+         set_file("/boot/firmware/config.txt", CONFIG_TXT.replace("dtparam=ant2\n", "dtparam=ant2\ndtparam=spi=on\n")),
+         {"boot.config": "PROBLEM line 22 switches on SPI0"},
+         "PROBLEM     Hardware setup: config.txt switches on SPI0 (dtparam=spi=on), whose pins the uConsole uses for "
+         "the screen, the backlight and the sound. Remove that line and restart.", exit_code=1)
+    case("config.txt switches on SPI0 in a list",
+         set_file("/boot/firmware/config.txt", CONFIG_TXT.replace("dtparam=ant2\n", "dtparam=ant2,spi\n")),
+         {"boot.config": "PROBLEM line 21 switches on SPI0"}, exit_code=1)
+    case("config.txt switching SPI0 off is fine",
+         set_file("/boot/firmware/config.txt", CONFIG_TXT.replace("dtparam=ant2\n", "dtparam=ant2\ndtparam=spi=off\n")),
+         {}, exit_code=0)
+    case("SPI0 switched on only for the CM5 is fine",
+         set_file("/boot/firmware/config.txt", CONFIG_TXT.replace("[cm5]\n", "[cm5]\ndtparam=spi=on\n")),
+         {}, exit_code=0)
+    case("config.txt loads a test overlay instead of clockworkpi-uconsole",
+         set_file("/boot/firmware/config.txt", CONFIG_TXT.replace("dtoverlay=clockworkpi-uconsole\n",
+                                                                  "dtoverlay=clockworkpi-uconsole-fixtest\n")),
+         {"boot.config": "PROBLEM missing dtoverlay=clockworkpi-uconsole; line 19 loads clockworkpi-uconsole-fixtest, "
+                         "which does not exist"}, exit_code=1)
+    case("config.txt lacks the antenna setting",
+         set_file("/boot/firmware/config.txt", CONFIG_TXT.replace("dtparam=ant2\n", "")),
+         {"boot.config": "WARNING missing dtparam=ant2"},
+         "WARNING     Hardware setup: Wi-Fi uses the CM4's own antenna instead of the uConsole's: config.txt lacks "
+         "dtparam=ant2.", exit_code=0)
+    case("a dangling pinctrl reference in the running device tree",
+         set_file("/proc/device-tree/soc/spi@7e204000/pinctrl-0", cells(0x0e, 0x99)),
+         {"boot.devicetree": "PROBLEM broken pin settings"}, exit_code=1)
+    case("SPI0 is on in the running device tree",
+         set_file("/proc/device-tree/soc/spi@7e204000/status", b"okay\0"),
+         {"boot.devicetree": "PROBLEM SPI0 is on"}, exit_code=1)
+    case("the uConsole overlay was not applied",
+         drop_file("/proc/device-tree/backlight@0/compatible"),
+         {"boot.devicetree": "PROBLEM uConsole overlay not applied"}, exit_code=1)
+    case("the firmware did not load audremap",
+         set_cmd("vclog -m", FIRMWARE_LOG.replace("Loaded overlay 'audremap'", "")),
+         {"boot.firmware-log": "PROBLEM not loaded: audremap"}, exit_code=1)
+    case("the firmware reports an overlay error",
+         set_cmd("vclog -m", FIRMWARE_LOG + "010300.000: Failed to load overlay 'clockworkpi-uconsole'\n"),
+         {"boot.firmware-log": "PROBLEM the firmware reported overlay errors"}, exit_code=1)
+    case("the running kernel is not the uConsole kernel", set_cmd("uname -r", "6.12.34+rpt-rpi-v8\n"),
+         {"kernel.running": "PROBLEM running 6.12.34+rpt-rpi-v8, not a uConsole kernel",
+          "wifi.dkms": "PROBLEM not built: brcmfmac-nexmon for 6.12.34+rpt-rpi-v8"}, exit_code=1)
+
+    def new_kernel(system):
+        new, newver = "6.12.124-uconsole-rpi-v8", "6.12.124-1"
+        system.commands["dpkg-query -W -f ${Depends} linux-image-uconsole-rpi-v8"] = ok(
+            f"linux-image-{new} (= {newver})")
+        system.commands[f"{PKG_FMT} linux-image-*"] = ok(
+            f"linux-image-{RELEASE}\t{PKGVER}\tii \nlinux-image-{new}\t{newver}\tii \n"
+            f"linux-image-uconsole-rpi-v8\t{newver}\tii \n")
+        system.commands["dkms status"] = ok(
+            f"brcmfmac-nexmon/6.12.5, {RELEASE}, aarch64: installed (Original modules exist)\n"
+            f"brcmfmac-nexmon/6.12.5, {new}, aarch64: installed (Original modules exist)\n")
+        for path in list(system.files):
+            if RELEASE in path:
+                system.files[path.replace(RELEASE, new)] = system.files[path]
+
+    case("a new kernel is installed but not started yet", new_kernel,
+         {"kernel.installed": "WARNING 6.12.124-uconsole-rpi-v8 (6.12.124-1) is installed, "
+                              f"{RELEASE} is running",
+          "kernel.boot-files": "OK kernel8.img, initramfs8 and 6 device tree files match the kernel "
+                               "6.12.124-uconsole-rpi-v8",
+          "wifi.dkms": f"OK brcmfmac-nexmon built for 6.12.124-uconsole-rpi-v8, {RELEASE}"},
+         f"WARNING     Kernel: restart the uConsole to start the new kernel 6.12.124-uconsole-rpi-v8 (6.12.124-1); "
+         f"{RELEASE} is running now.", exit_code=0)
+    case("Kali's own kernel is installed too",
+         set_cmd(f"{PKG_FMT} linux-image-*", f"linux-image-6.12.34+rpt-rpi-v8\t1:6.12.34-1+rpt1\tii \n"
+                                             f"linux-image-{RELEASE}\t{PKGVER}\tii \n"
+                                             f"linux-image-uconsole-rpi-v8\t{PKGVER}\tii \n"),
+         {"kernel.installed": "PROBLEM other kernels installed: linux-image-6.12.34+rpt-rpi-v8"}, exit_code=1)
+    case("the boot partition has another kernel image",
+         set_file("/boot/firmware/kernel8.img", b"an older kernel"),
+         {"kernel.boot-files": "PROBLEM 1 of 8 boot files differ from the kernel package"}, exit_code=1)
+    case("the Kali kernel pin is missing", drop_file("/etc/apt/preferences.d/uconsole-kernel"),
+         {"kernel.kali-pin": "WARNING /etc/apt/preferences.d/uconsole-kernel is missing"}, exit_code=0)
+    case("the screen is not connected", set_file("/sys/class/drm/card1-DSI-1/status", "disconnected\n"),
+         {"screen.panel": "PROBLEM card1-DSI-1 is disconnected"}, exit_code=1)
+    case("there is no backlight device", all_of(*(drop_file(f"/sys/class/backlight/backlight@0/{f}") for f in
+                                                  ("brightness", "max_brightness", "actual_brightness"))),
+         {"screen.backlight": "PROBLEM no backlight device"}, exit_code=1)
+    case("the backlight is at 0", all_of(set_file("/sys/class/backlight/backlight@0/brightness", "0\n"),
+                                        set_file("/sys/class/backlight/backlight@0/actual_brightness", "0\n")),
+         {"screen.backlight": "WARNING backlight@0 brightness is 0"}, exit_code=0)
+    case("the battery is not detected", drop_file("/sys/class/power_supply/axp20x-battery/uevent"),
+         {"power.battery": "PROBLEM no axp20x-battery"}, exit_code=1)
+    case("the battery is almost empty",
+         set_file("/sys/class/power_supply/axp20x-battery/uevent",
+                  BATTERY_UEVENT.replace("CAPACITY=100", "CAPACITY=7").replace("STATUS=Charging", "STATUS=Discharging")),
+         {"power.battery": "WARNING battery 7%, discharging, 4.21 V, health Good; charger connected"}, exit_code=0)
+    case("a check that breaks is reported, not hidden",
+         set_file("/sys/class/power_supply/axp20x-battery/uevent",
+                  BATTERY_UEVENT.replace("VOLTAGE_NOW=4210000", "VOLTAGE_NOW=unknown")),
+         {"power.battery": "PROBLEM the check itself failed: ValueError: invalid literal for int() with base 10: "
+                           "'unknown'"}, exit_code=1)
+    case("the keyboard is not detected",
+         set_file("/proc/bus/input/devices", INPUT_DEVICES.replace("sysrq kbd leds event0", "sysrq leds event0")),
+         {"input.keyboard": "PROBLEM no USB keyboard"}, exit_code=1)
+    case("the sound service is not running",
+         set_cmd("systemctl show uconsole-audio.service -p ActiveState -p SubState -p NRestarts -p LoadState",
+                 "ActiveState=inactive\nSubState=dead\nNRestarts=0\nLoadState=loaded\n"),
+         {"audio.service": "PROBLEM uconsole-audio.service is inactive (dead)"},
+         "PROBLEM     Speaker and headphones: switching between them does not work, its service is not running.",
+         exit_code=1)
+    case("the amplifier does not follow the jack",
+         set_cmd("pinctrl get 10,11", "10: ip    pn | lo // GPIO10 = input\n11: op -- pd | lo // GPIO11 = output\n"),
+         {"audio.lines": "PROBLEM GPIO 11 is lo while GPIO 10 is lo"}, exit_code=1)
+    case("headphones plugged in, speaker off",
+         set_cmd("pinctrl get 10,11", "10: ip    pn | hi // GPIO10 = input\n11: op -- pd | lo // GPIO11 = output\n"),
+         {"audio.lines": "OK headphones plugged in, speaker amplifier off (GPIO 10 hi, GPIO 11 lo)"}, exit_code=0)
+    case("SPI0 took the sound and backlight lines",
+         set_cmd("pinctrl get 4-15,24", PINCTRL_ALL.replace(" 9: op -- pd | hi // GPIO9 = output",
+                                                            " 9: a0    pd | lo // GPIO9 = SPI0_MISO")),
+         {"gpio.lines": "PROBLEM GPIO 9 (backlight power) is a0, expected op; GPIO 9 (backlight power) is low; "
+                        "SPI0 has GPIO 9"}, exit_code=1)
+    case("an unpackaged pinctrl in /usr/local/bin", set_file("/usr/local/bin/pinctrl", "#!/bin/sh\n"),
+         {"tools.pinctrl": "WARNING services run pinctrl from /usr/local/bin/pinctrl"},
+         "WARNING     GPIO lines: an old pinctrl in /usr/local/bin runs instead of the packaged one and gets no "
+         "updates. Remove it: sudo rm /usr/local/bin/pinctrl", exit_code=0)
+    case("the Wi-Fi firmware crashed",
+         set_cmd("journalctl -k -b --no-pager -o short-monotonic", KERNEL_LOG
+                 + "[   18.388397] kali-raspberrypi kernel: ieee80211 phy0: brcmf_fw_crashed: Firmware has halted or crashed\n"
+                 + "[   28.396230] kali-raspberrypi kernel: ieee80211 phy0: brcmf_fw_crashed: Firmware has halted or crashed\n"),
+         {"wifi.device": "WARNING 2 firmware crashes since the start"},
+         "WARNING     Wi-Fi: the Wi-Fi chip's firmware crashed 2 times since the last start; Wi-Fi dropped out each "
+         "time until the driver restarted it.", exit_code=0)
+    case("Wi-Fi is not connected",
+         all_of(set_cmd("nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device",
+                        "wlan0:wifi:disconnected:\neth0:ethernet:unavailable:\n"),
+                set_cmd("nmcli -t -f TYPE,CONNECTION device", "wifi:\nethernet:\n")),
+         {"wifi.device": "WARNING wlan0 is disconnected"}, exit_code=0)
+    case("no monitor mode", set_cmd("iw list", IW_LIST.replace("\t\t * monitor\n", "")),
+         {"wifi.monitor": "PROBLEM no monitor mode"}, exit_code=1)
+    case("the nexmon driver is not built for the kernel",
+         set_cmd("dkms status", f"brcmfmac-nexmon/6.12.5, {RELEASE}, aarch64: built\n"),
+         {"wifi.dkms": f"PROBLEM not built: brcmfmac-nexmon for {RELEASE}"}, exit_code=1)
+    case("Bluetooth is switched off", set_cmd("bluetoothctl show", BLUETOOTH_SHOW.replace("Powered: yes", "Powered: no")),
+         {"bluetooth.adapter": "WARNING the adapter is off"}, exit_code=0)
+    case("the 4G modem is on", set_cmd("lsusb", "Bus 001 Device 004: ID 1e0e:9001 Qualcomm / Option SimTech, Incorporated\n"),
+         {"fourg.modem": "OK the modem is switched on: (not yet listed by ModemManager)"}, exit_code=0)
+    case("no 4G software", set_cmd(f"{PKG_FMT} uconsole-4g-util-cm4", "", 1),
+         {"fourg.modem": "NOT CHECKED uconsole-4g-util-cm4 is not installed"}, exit_code=0)
+    case("the start took long",
+         set_cmd("systemd-analyze", "Startup finished in 5.101s (kernel) + 36.111s (userspace) = 41.212s \n"),
+         {"system.startup": "WARNING the start took 41.2 s"}, exit_code=0)
+    case("a service failed", set_cmd("systemctl --failed --no-legend --plain",
+                                     "networking.service loaded failed failed Raise network interfaces\n"),
+         {"system.failed-units": "PROBLEM failed: networking.service"}, exit_code=1)
+    case("an invalid phandle in the kernel log",
+         set_cmd("journalctl -k -b --no-pager -o short-monotonic", KERNEL_LOG
+                 + "[    6.700000] kali-raspberrypi kernel: spi-bcm2835 fe204000.spi: prop pinctrl-0 index 1 invalid phandle\n"),
+         {"system.kernel-log": "PROBLEM 1 x A device has broken pin settings in the device tree and gets no driver"},
+         exit_code=1)
+    case("an unknown kernel error",
+         set_cmd("journalctl -k -b -p err --no-pager -o short-monotonic", KERNEL_ERRORS
+                 + "[   12.000000] kali-raspberrypi kernel: usb 1-1.2: device descriptor read/64, error -71\n"),
+         {"system.kernel-log": "WARNING 1 x The kernel logged 1 errors that uconsole-check does not know"},
+         exit_code=0)
+    case("under-voltage", set_cmd("vcgencmd get_throttled", "throttled=0x50005\n"),
+         {"power.supply": "PROBLEM under-voltage (0x50005)"}, exit_code=1)
+    case("the previous run did not shut down cleanly",
+         set_cmd("journalctl -b -1 -n 40 --no-pager -o short-monotonic",
+                 "[  100.000000] kali-raspberrypi kernel: usb 1-1: new device\n"),
+         {"system.last-shutdown": "WARNING the previous run did not shut down cleanly"}, exit_code=0)
+    case("the user's own xfwm4 setting is auto",
+         set_file("/home/kali/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml",
+                  XFWM4_XML.replace('value="xpresent"', 'value="auto"')),
+         {"desktop.vsync": "WARNING kali uses auto"}, exit_code=0)
+    case("the system default has no vsync setting",
+         set_file("/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml",
+                  XFWM4_XML.replace('    <property name="vblank_mode" type="string" value="xpresent"/>\n', "")),
+         {"desktop.vsync": "WARNING system default auto"}, exit_code=0)
+    case("the window manager is not running", set_cmd("pgrep -u 1000 -x xfwm4", "", 1),
+         {"desktop.running": "PROBLEM xfwm4 is not running for kali"},
+         "PROBLEM     Window manager: it is not running in the desktop of kali, so windows have no title bars. "
+         "Start it from a terminal there: xfwm4 &", exit_code=1)
+    case("Mesa offers texture_from_pixmap",
+         set_cmd("glxinfo", GLXINFO.replace("GLX_ARB_create_context, GLX_MESA_copy_sub_buffer",
+                                            "GLX_ARB_create_context, GLX_EXT_texture_from_pixmap")),
+         {"desktop.glx": "OK Mesa offers GLX_EXT_texture_from_pixmap"}, exit_code=0)
+    case("nobody is logged in", set_cmd("loginctl list-sessions --no-legend", ""),
+         {"desktop.running": "NOT CHECKED no desktop session", "desktop.glx": "NOT CHECKED no desktop session"},
+         exit_code=0)
+    case("a uConsole package is missing",
+         set_cmd(UCONSOLE_QUERY, f"linux-headers-uconsole-rpi-v8\t{PKGVER}\tii \n"
+                                 f"linux-image-uconsole-rpi-v8\t{PKGVER}\tii \npinctrl\t20261215-1\tii \n"
+                                 "uconsole-check\t1.0\tii \n", 1),
+         {"packages.uconsole": "PROBLEM not installed: uconsole-audio"},
+         "PROBLEM     Software: these uConsole packages are not installed: uconsole-audio. Install them: "
+         "sudo apt install uconsole-audio", exit_code=1)
+    case("half-installed packages", set_cmd("dpkg --audit", "The following packages are only half configured\n"),
+         {"packages.uconsole": "PROBLEM dpkg reports half-installed packages"}, exit_code=1)
+    case("the repository key expires soon",
+         set_cmd("gpg --homedir * --show-keys --with-colons *",
+                 GPG_KEY.replace("1892502639", "1799000000").replace("1892502641", "1799000002")),
+         {"packages.repository": "WARNING the repository key expires on 2027-01-03"}, exit_code=0)
+    case("the repository key has expired",
+         set_cmd("gpg --homedir * --show-keys --with-colons *",
+                 GPG_KEY.replace("1892502639", "1797000000").replace("1892502641", "1797000002")),
+         {"packages.repository": "PROBLEM the repository key expired on 2026-12-11"}, exit_code=1)
+    case("ifupdown sets up eth0", set_file("/etc/network/interfaces.d/eth0",
+                                           "auto eth0\n    allow-hotplug eth0\n    iface eth0 inet dhcp\n"),
+         {"network.ifupdown": "WARNING ifupdown sets up eth0"},
+         "WARNING     Start: each start waits up to 30 seconds for an Ethernet cable, because ifupdown sets up eth0. "
+         "Remove those lines (/etc/network/interfaces.d/eth0).", exit_code=0)
+    case("the boot partition is almost full",
+         set_cmd("df -B1 --output=target,size,avail / /boot/firmware",
+                 "Mounted on       1B-blocks       Avail\n/              62483226624 43969626112\n"
+                 "/boot/firmware   263240192    41943040\n"),
+         {"system.disk": "WARNING the boot partition has only 40.0 MiB free"}, exit_code=0)
+    case("the clock is not synchronised", set_cmd("timedatectl show -p NTPSynchronized", "NTPSynchronized=no\n"),
+         {"system.clock": "WARNING NTPSynchronized=no"}, exit_code=0)
+
+    def not_root(system):
+        system.euid = 1000
+
+    case("without root", not_root,
+         {"boot.firmware-log": "NOT CHECKED needs root to read the firmware's log",
+          "audio.lines": "NOT CHECKED needs root to read the GPIO lines",
+          "gpio.lines": "NOT CHECKED needs root to read the GPIO lines"},
+         "NOT CHECKED Speaker and headphones: not checked, it needs root. Run: sudo uconsole-check", exit_code=0)
+
+    # --static checks installed files only.
+    rc, out, err, _, _ = run(TestSystem(), "--static")
+    got = check_lines(out)
+    static = {"kernel.installed", "kernel.boot-files", "kernel.hooks", "kernel.kali-pin", "boot.config",
+              "screen.rotation", "tools.pinctrl", "wifi.dkms", "desktop.vsync", "packages.uconsole",
+              "packages.repository", "network.ifupdown", "system.disk"}
+    wrong = [f"{cid}: {got.get(cid)!r}" for cid in HEALTHY
+             if got.get(cid) != (HEALTHY[cid] if cid in static else "NOT CHECKED not checked with --static")]
+    expect("--static runs exactly the static checks", not wrong and rc == 0 and "kernel (not running)" in out,
+           "\n  ".join(wrong) + f"\nexit code {rc}\n" + out[:400])
+    expect("--static sums up what it leaves out in one line",
+           summary_lines(out) == [f"0 problems, 0 warnings, {len(HEALTHY) - len(static)} not checked.",
+                                  f"NOT CHECKED The {len(HEALTHY) - len(static)} checks of the running system, "
+                                  "which --static leaves out.", "Everything that was checked works."],
+           repr(summary_lines(out)))
+
+    # The tone the interactive mode plays: 2 s of 16-bit mono at 48 kHz.
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader("uconsole_check", PROGRAM)
+    spec = importlib.util.spec_from_loader("uconsole_check", loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    where = tempfile.mkdtemp()
+    try:
+        path = os.path.join(where, "tone.wav")
+        module.tone_wav(path)
+        with wave.open(path) as w:
+            params = (w.getnchannels(), w.getsampwidth(), w.getframerate(), w.getnframes())
+            frames = w.readframes(w.getnframes())
+        peak = max(abs(struct.unpack_from("<h", frames, i)[0]) for i in range(0, len(frames), 2))
+        expect("the test tone is 2 s of 16-bit mono at 48 kHz", params == (1, 2, 48000, 96000)
+               and 13000 <= peak <= 13107, f"{params}, peak {peak}")
+    finally:
+        shutil.rmtree(where)
+    expect("start times parse", (module.seconds("12.880s"), module.seconds("1min 2.5s"), module.seconds("880ms"))
+           == (12.88, 62.5, 0.88), "")
+
+    print()
+    if FAILURES:
+        print(f"{len(FAILURES)} tests failed: " + "; ".join(FAILURES))
+        sys.exit(1)
+    print("All tests passed.")
+
+
+if __name__ == "__main__":
+    main()

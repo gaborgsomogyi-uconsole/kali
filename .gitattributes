@@ -10,6 +10,9 @@ Dockerfile text eol=lf
 /packages/*/debian/** text eol=lf
 /packages/uconsole-audio/uconsole-audio text eol=lf
 /packages/uconsole-audio/*.preset text eol=lf
+/packages/uconsole-check/uconsole-check text eol=lf
+/packages/uconsole-check/90uconsole-check text eol=lf
+/packages/uconsole-check/tests/** text eol=lf
 # Unified patches keep upstream indentation and blank context lines.
 *.patch text eol=lf whitespace=-blank-at-eol,-space-before-tab
 # cmd.exe needs CRLF.

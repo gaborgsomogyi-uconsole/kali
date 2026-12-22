@@ -16,6 +16,7 @@ RUN apt-get update \
 		cmake \
 		debhelper \
 		git \
+		python3 \
 	&& rm -rf /var/lib/apt/lists/*
 
 WORKDIR /build

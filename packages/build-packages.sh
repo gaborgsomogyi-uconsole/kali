@@ -1,8 +1,9 @@
 #!/bin/bash
 #
 # Builds the uConsole's support packages: pinctrl from Raspberry Pi's
-# utils at the commit that pinctrl/source.env pins, and uconsole-audio
-# from its folder here. Runs in the uconsole-packages-builder container,
+# utils at the commit that pinctrl/source.env pins, and uconsole-audio and
+# uconsole-check from their folders here. Runs in the
+# uconsole-packages-builder container,
 # an arm64 Kali, started by build.ps1 or build.sh, with:
 #   /src   this directory (packages/), read-only
 #   /out   where the packages, their build info and the logs go
@@ -10,13 +11,14 @@
 # Each package is built twice, in two folders, and both builds have to
 # give the same package byte for byte. Then the packages are checked:
 # their control fields and files, pinctrl run on the CPU it is built for,
-# and uconsole-audio's switching script against a stand-in pinctrl.
+# uconsole-audio's switching script against a stand-in pinctrl, and
+# uconsole-check against the test systems of its tests.
 set -euo pipefail
 
 SRC=/src
 OUT=/out
 WORK=/build
-PACKAGES=(pinctrl uconsole-audio)
+PACKAGES=(pinctrl uconsole-audio uconsole-check)
 # Packages that apt users see carry this address, not a private one.
 MAINTAINER="Gabor Somogyi <18561820+gaborgsomogyi@users.noreply.github.com>"
 
@@ -64,7 +66,7 @@ trap finish EXIT
 
 # The packaging goes into the packages as it is, so line endings matter:
 # .gitattributes keeps these files LF in every checkout.
-if grep -r -l -I $'\r' "$SRC/pinctrl" "$SRC/uconsole-audio"; then
+if grep -r -l -I $'\r' "$SRC/pinctrl" "$SRC/uconsole-audio" "$SRC/uconsole-check"; then
 	fail "the files above have CRLF line endings; check them out again with the repository's .gitattributes"
 fi
 
@@ -76,6 +78,7 @@ fi
 version_of() { dpkg-parsechangelog -l "$SRC/$1/debian/changelog" -S Version; }
 PINCTRL_VERSION="$(version_of pinctrl)"
 AUDIO_VERSION="$(version_of uconsole-audio)"
+CHECK_VERSION="$(version_of uconsole-check)"
 # dpkg-buildpackage takes SOURCE_DATE_EPOCH from the changelog's date, and
 # dpkg-deb sets every file dated later to it. Files dated earlier keep their
 # date, so a changelog dated after the build leaves the build's own times
@@ -112,8 +115,8 @@ source_tree() { # <package> <folder>: the package's source with its packaging
 		mkdir "$2/debian"
 		copy_from_src "$SRC/pinctrl/debian" "$2/debian"
 		;;
-	uconsole-audio)
-		copy_from_src "$SRC/uconsole-audio" "$2"
+	uconsole-audio | uconsole-check)
+		copy_from_src "$SRC/$1" "$2"
 		;;
 	esac
 	chmod 0755 "$2/debian/rules"
@@ -138,7 +141,8 @@ build_round "$WORK/a"
 build_round "$WORK/b"
 
 log "Comparing the two builds"
-EXPECTED_DEBS="$(printf '%s\n' "pinctrl_${PINCTRL_VERSION}_arm64.deb" "uconsole-audio_${AUDIO_VERSION}_all.deb")"
+EXPECTED_DEBS="$(printf '%s\n' "pinctrl_${PINCTRL_VERSION}_arm64.deb" "uconsole-audio_${AUDIO_VERSION}_all.deb" \
+	"uconsole-check_${CHECK_VERSION}_all.deb")"
 expect "Packages of the first build" "$EXPECTED_DEBS" "$(cd "$WORK/a" && ls -- *.deb)"
 expect "Packages of the second build" "$EXPECTED_DEBS" "$(cd "$WORK/b" && ls -- *.deb)"
 for deb in $EXPECTED_DEBS; do
@@ -155,6 +159,7 @@ echo "Both builds gave the same packages, byte for byte"
 
 PINCTRL_DEB="$WORK/a/pinctrl_${PINCTRL_VERSION}_arm64.deb"
 AUDIO_DEB="$WORK/a/uconsole-audio_${AUDIO_VERSION}_all.deb"
+CHECK_DEB="$WORK/a/uconsole-check_${CHECK_VERSION}_all.deb"
 contents() { # <package>: "<mode> <owner> <path>" of each file, by path
 	dpkg-deb -c "$1" | awk '{print $1, $2, $6}' | LC_ALL=C sort -k3
 }
@@ -304,6 +309,49 @@ expect "uconsole-audio run, with the jack reading something else than 0 or 1" \
 expect "Its message" "pinctrl lev 10 printed '-' instead of 0 or 1" "$(cat "$STUB/stderr")"
 expect "uconsole-audio without a command" "exit 2" "$(run_script '')"
 rm -rf "$X" "$STUB"
+
+log "Checking uconsole-check"
+expect "uconsole-check's control fields" \
+	"$(printf '%s\n' "Package: uconsole-check" "Version: $CHECK_VERSION" "Architecture: all" "Maintainer: $MAINTAINER" \
+		"Recommends: bluez, gnupg, iw, mesa-utils, network-manager, usbutils")" \
+	"$(dpkg-deb -f "$CHECK_DEB" Package Version Architecture Maintainer Recommends)"
+expect "uconsole-check's dependencies" "$(printf '%s\n' pinctrl python3)" "$(dependencies "$CHECK_DEB")"
+expect "uconsole-check's files" "$(cat <<'EOF'
+drwxr-xr-x root/root ./
+drwxr-xr-x root/root ./etc/
+drwxr-xr-x root/root ./etc/apt/
+drwxr-xr-x root/root ./etc/apt/apt.conf.d/
+-rw-r--r-- root/root ./etc/apt/apt.conf.d/90uconsole-check
+drwxr-xr-x root/root ./usr/
+drwxr-xr-x root/root ./usr/bin/
+-rwxr-xr-x root/root ./usr/bin/uconsole-check
+drwxr-xr-x root/root ./usr/share/
+drwxr-xr-x root/root ./usr/share/doc/
+drwxr-xr-x root/root ./usr/share/doc/uconsole-check/
+-rw-r--r-- root/root ./usr/share/doc/uconsole-check/changelog.gz
+-rw-r--r-- root/root ./usr/share/doc/uconsole-check/copyright
+EOF
+)" "$(contents "$CHECK_DEB")"
+X="$(mktemp -d)"
+dpkg-deb -x "$CHECK_DEB" "$X"
+dpkg-deb -e "$CHECK_DEB" "$X/DEBIAN"
+expect "uconsole-check's configuration files" "/etc/apt/apt.conf.d/90uconsole-check" "$(cat "$X/DEBIAN/conffiles")"
+expect "The apt hook in the package" "$(cat "$SRC/uconsole-check/90uconsole-check")" \
+	"$(cat "$X/etc/apt/apt.conf.d/90uconsole-check")"
+# apt reads the hook: its configuration dump shows the one command.
+expect "The command apt runs after dpkg" \
+	'DPkg::Post-Invoke:: "if [ -x /usr/bin/uconsole-check ]; then /usr/bin/uconsole-check --after-apt || true; fi";' \
+	"$(apt-config -c "$X/etc/apt/apt.conf.d/90uconsole-check" dump DPkg::Post-Invoke | grep -F 'uconsole-check')"
+expect "uconsole-check --version, the package's version" "uconsole-check $CHECK_VERSION" \
+	"$("$X/usr/bin/uconsole-check" --version)"
+# Removing the package with purge takes its saved reports along.
+grep -q -x -F '	rm -rf /var/log/uconsole-check' "$X/DEBIAN/postrm" ||
+	fail "uconsole-check's postrm does not remove /var/log/uconsole-check"
+echo "uconsole-check's postrm removes /var/log/uconsole-check on purge"
+log "Running uconsole-check's tests on the packaged program"
+python3 "$SRC/uconsole-check/tests/run-tests.py" "$X/usr/bin/uconsole-check" ||
+	fail "uconsole-check's tests failed, listed above"
+rm -rf "$X"
 
 log "Writing the packages to the output folder"
 rm -f "$OUT"/*.deb "$OUT"/*.buildinfo "$OUT/SHA256SUMS" "$OUT/BUILDINFO"

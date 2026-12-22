@@ -1,0 +1,23 @@
+Source: uconsole-check
+Section: admin
+Priority: optional
+Maintainer: Gabor Somogyi <18561820+gaborgsomogyi@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13)
+Standards-Version: 4.7.2
+Homepage: https://github.com/gaborgsomogyi-uconsole/kali
+Rules-Requires-Root: no
+
+Package: uconsole-check
+Architecture: all
+Depends: pinctrl, python3, ${misc:Depends}
+Recommends: bluez, gnupg, iw, mesa-utils, network-manager, usbutils
+Description: checks that a ClockworkPi uConsole CM4 works, in plain words
+ uconsole-check looks at the uConsole's kernel, boot partition, hardware
+ setup, screen, backlight, battery, keyboard, sound, GPIO lines, Wi-Fi,
+ Bluetooth, 4G extension, start, services, kernel messages, window manager
+ and packages, and says in plain words what does not work and how to fix
+ it. A full report goes to /var/log/uconsole-check.
+ .
+ It runs by itself after every apt run that installs or removes packages.
+ With --interactive it guides a person through the tests that need eyes,
+ ears and hands: the picture, the keys, the sound, the charger.

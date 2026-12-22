@@ -1,0 +1,11 @@
+#!/usr/bin/make -f
+# The program goes to /usr/bin, and the apt hook that runs it after every
+# dpkg run of apt to /etc/apt/apt.conf.d, where dpkg keeps it as a
+# configuration file.
+
+%:
+	dh $@
+
+override_dh_auto_install:
+	install -D -m 0755 uconsole-check debian/uconsole-check/usr/bin/uconsole-check
+	install -D -m 0644 90uconsole-check debian/uconsole-check/etc/apt/apt.conf.d/90uconsole-check
