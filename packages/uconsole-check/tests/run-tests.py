@@ -478,7 +478,7 @@ def run(system, *args):
     try:
         system.build(where)
         p = subprocess.run([sys.executable, PROGRAM, "--test-system", where] + list(args),
-                           capture_output=True, text=True, timeout=120)
+                           capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
         reports = sorted(os.listdir(os.path.join(where, "reports"))) if os.path.isdir(
             os.path.join(where, "reports")) else []
         report = ""
@@ -889,6 +889,12 @@ def main():
                                   f"NOT CHECKED The {len(HEALTHY) - len(static)} checks of the running system, "
                                   "which --static leaves out.", "Everything that was checked works."],
            repr(summary_lines(out)))
+
+    # -i is --interactive, which needs a terminal to ask in.
+    for option in ("-i", "--interactive"):
+        rc, out, err, _, _ = run(TestSystem(), option)
+        expect(f"{option} without a terminal", rc == 2 and err == "uconsole-check: --interactive needs a terminal.\n",
+               f"exit code {rc}, stderr {err!r}")
 
     # The tone the interactive mode plays: 2 s of 16-bit mono at 48 kHz.
     import importlib.machinery

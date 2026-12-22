@@ -45,7 +45,7 @@ Engine on Linux.
    [image/kali-build-docker/README.md](image/kali-build-docker/README.md)
    for disk space and options.
 2. Write the image to a microSD card, boot the uConsole and run
-   `sudo uconsole-check --interactive` in a terminal. It checks the system,
+   `sudo uconsole-check -i` in a terminal. It checks the system,
    then guides you through the tests that need eyes, ears and hands, and
    saves a report in `/var/log/uconsole-check`. Then run
    `sudo apt full-upgrade`, restart, and run it once more.

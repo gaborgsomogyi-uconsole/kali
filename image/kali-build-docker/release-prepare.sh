@@ -198,7 +198,7 @@ prepare() {
 			echo
 			echo "Open a terminal and run"
 			echo
-			echo "    sudo uconsole-check --interactive"
+			echo "    sudo uconsole-check -i"
 			echo
 			echo "It checks the uConsole, guides you through the tests that need eyes, ears"
 			echo "and hands, and saves a report in /var/log/uconsole-check."

@@ -67,9 +67,8 @@ sudo dd if=kali-linux-<version>-uconsole-cm4-arm64-4g.img of=/dev/sdX bs=4M stat
 ```
 
 On Windows, flash the `.img` with a tool such as Raspberry Pi Imager or
-balenaEtcher instead of `dd`. On the uConsole, `sudo uconsole-check
---interactive` checks the system and guides through the tests that need a
-person.
+balenaEtcher instead of `dd`. On the uConsole, `sudo uconsole-check -i`
+checks the system and guides through the tests that need a person.
 
 Run `build.cmd --help` or `build.sh --help` for every option. `build.cmd` is
 a shortcut for `build.ps1` that works without changing the PowerShell

@@ -48,7 +48,7 @@ shared to get help.
 |---|---|
 | Every check | `sudo uconsole-check`; without root, the checks that need it say so |
 | After every apt run that installs or removes packages | by itself: `/etc/apt/apt.conf.d/90uconsole-check`. It never makes apt fail, and it does not run in a chroot |
-| With a person at the uConsole | `sudo uconsole-check --interactive`: after the checks it guides through the tests that need eyes, ears and hands (picture, brightness, keys, trackball, speaker, headphones and the jack, charger, Bluetooth search, Wi-Fi monitor mode, the 4G modem), measures what it can, asks about the rest, and puts the answers into the report |
+| With a person at the uConsole | `sudo uconsole-check -i` (`--interactive`): after the checks it guides through the tests that need eyes, ears and hands (picture, brightness, keys, trackball, speaker, headphones and the jack, charger, Bluetooth search, Wi-Fi monitor mode, the 4G modem), measures what it can, asks about the rest, and puts the answers into the report |
 | On an image, not running | `uconsole-check --static`: only the installed files and packages, as the image build does |
 
 What it checks: the kernel (the uConsole's, its package, whether a newer
@@ -88,8 +88,9 @@ runs in a container of Kali rolling for arm64; on an x86 host Docker runs
 it under qemu emulation, which Docker Desktop has set up already and
 Docker Engine on Linux gets with
 `docker run --privileged --rm tonistiigi/binfmt --install arm64`. A
-build takes about two and a half minutes on an x86 Windows PC, the first
-one included, which also installs the build tools in the container.
+build takes about six minutes on an x86 Windows PC, most of it
+uconsole-check's tests under emulation; the first one takes about two
+minutes more, to install the build tools in the container.
 Docker Desktop may ask whether it may share this folder and the output
 folder with the container; the build waits until you answer yes.
 
