@@ -31,6 +31,7 @@ is no longer loaded or a new kernel warning or error, needs a look.
 | Wi-Fi | Connect to a network | Connects and passes traffic |
 | Wi-Fi monitor mode | `sudo airmon-ng start wlan0`, then `iw dev` | An interface of type monitor appears, and `sudo airodump-ng <that interface>` lists access points (needs the nexmon DKMS module, see `dkms status`) |
 | Bluetooth | Pair a device | Pairs and works |
-| Speaker and headphone jack | Play a sound with and without headphones plugged in | Note which output plays in each case; the image does not install ClockworkPi's switching service (`clockworkpi-audio`) |
-| 4G (images with 4G support) | `sudo uconsole-4g-cm4 enable`, then `mmcli -L` | Note the result; the helper switches the modem with `pinctrl`, which neither the image nor Kali's repositories provide |
+| GPIO lines | `sudo pinctrl get 10,11` | Two lines: GPIO 10 an input (`ip`) without pull (`pn`), GPIO 11 an output (`op`), as `uconsole-audio` sets them up |
+| Speaker and headphone jack | `systemctl status uconsole-audio`; play a sound, then plug headphones in and out while it plays | The service is active (running). Without headphones the speaker plays; with headphones plugged in the headphones play and the speaker is silent, about a second after each change |
+| 4G (images with 4G support) | `sudo uconsole-4g-cm4 enable`, then `mmcli -L` | `mmcli -L` lists the modem |
 | Upgrade | `sudo apt update && sudo apt full-upgrade`, then reboot | Finishes without errors, raspi-firmware included, and asks nothing about `/etc/ssh/sshd_config` (note any other configuration file it asks about). After the reboot `uname -r` still ends in `-uconsole-rpi-v8`, and the screen and keyboard work |

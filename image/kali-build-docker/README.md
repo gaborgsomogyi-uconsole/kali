@@ -3,7 +3,8 @@
 [`../kali-build-cm4.sh`](../kali-build-cm4.sh) turns the official Kali Linux
 Raspberry Pi arm64 image into a uConsole CM4 image. It replaces Kali's
 kernels with the uConsole kernel from its signed apt repository
-([`../../apt`](../../apt)), adds the hardware overlays, sets the screen
+([`../../apt`](../../apt)), installs the support packages `pinctrl` and
+`uconsole-audio` from there, adds the hardware overlays, sets the screen
 rotation and, with `--with-4g`, adds support for the 4G extension. The
 repository's keyring package has to carry exactly the key in
 `apt/keyring/signing-key.asc`; it stays installed, so apt on the uConsole
@@ -21,10 +22,12 @@ macOS and Linux alike and needs nothing on the host besides Docker.
 
 ## Quick start
 
-The kernel comes from the published apt repository, so no kernel build
-is needed. To build the image with kernel packages from a folder instead,
-for example an unpublished kernel from `kernel/out`, add `--kernel-debs`
-with that folder; the image then gets no apt source for the kernel.
+The kernel and the support packages come from the published apt
+repository, so nothing has to be built first. To build the image with
+packages from folders instead, for example an unpublished kernel from
+`kernel/out`, add `--kernel-debs` with that folder; the support packages
+then come from `packages/out`, or from the folder `--support-debs` names,
+and the image gets no apt source for them.
 
 | Host | Command (from the repo root) |
 |---|---|
@@ -140,7 +143,8 @@ Run `release.cmd --help` or `release.sh --help` for every option.
    container.
 3. The workdir is mounted at `/work` in the container, the repo's `apt`
    folder at `/apt` (with `--kernel-debs`, the kernel package folder at
-   `/kernel-debs` instead), both read-only, and the repo's
+   `/kernel-debs` and the support package folder at `/support-debs`
+   instead), read-only, and the repo's
    `kali-build-cm4.sh` at `/src`. With Docker Desktop the `uconsole-kali-build` volume is
    mounted at `/build`, where the working image is built. Editing the
    script needs no image rebuild.
@@ -161,8 +165,8 @@ Run `release.cmd --help` or `release.sh --help` for every option.
 ## Troubleshooting
 
 - **The build waits right after it starts**: Docker Desktop may ask
-  whether it may share the workdir, the `apt` folder (or the kernel
-  package folder) and the script with the container; answer yes. It keeps the approved folders in
+  whether it may share the workdir, the `apt` folder (or the package
+  folders) and the script with the container; answer yes. It keeps the approved folders in
   its settings.
 - **"Not enough free space"**: the message names the folder. For the
   workdir, point `--workdir` at a drive with more room. For Docker's volume

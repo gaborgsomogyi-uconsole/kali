@@ -13,26 +13,31 @@ $buildVolume = 'uconsole-kali-build'
 $workDir = Join-Path $scriptsDir 'kali-build-work'
 $kernelRepo = Join-Path $repoDir 'apt'
 $kernelDebs = ''
+$supportDebs = ''
 $buildArgs = @()
 
 function Show-Usage {
 	Write-Host @"
-Usage: build.ps1 build [--with-4g] [--kernel-debs DIR] [--workdir DIR] [other options]
-   or: build.cmd build [--with-4g] [--kernel-debs DIR] [--workdir DIR] [other options]
+Usage: build.ps1 build [--with-4g] [--kernel-debs DIR [--support-debs DIR]] [--workdir DIR] [other options]
+   or: build.cmd build [--with-4g] [--kernel-debs DIR [--support-debs DIR]] [--workdir DIR] [other options]
 
 Runs kali-build-cm4.sh in a privileged Docker container. The downloaded
 Kali image and the finished image go to the workdir on this machine,
 default: $workDir
 The working image is built in the Docker volume $buildVolume.
-The uConsole kernel comes from its apt repository, as $kernelRepo
-describes it, and the image keeps that repository as an apt source. With
---kernel-debs it comes from a folder of kernel packages on this machine
-instead, such as kernel\out, where kernel\build.cmd puts them.
+The uConsole kernel and the support packages come from their apt
+repository, as $kernelRepo describes it, and the image keeps that
+repository as an apt source. With --kernel-debs they come from folders on
+this machine instead: the kernel packages from that folder, such as
+kernel\out, where kernel\build.cmd puts them, and the support packages
+from --support-debs, by default packages\out, where packages\build.cmd
+puts them.
 
 Options of kali-build-cm4.sh, all passed through:
   build               Required command.
   --with-4g, -4       Add support for the uConsole 4G extension.
   --kernel-debs, -k DIR  Folder with the uConsole kernel packages, instead of the apt repository.
+  --support-debs, -p DIR Folder with the support packages, with --kernel-debs.
   --force, -f         Re-download the Kali image.
   --workdir, -w DIR   Where the download and the finished image go (a folder on this machine).
   --image-url, -u URL Kali RPi arm64 image URL (skips the checksum check).
@@ -57,6 +62,14 @@ for ($i = 0; $i -lt $args.Count; $i++) {
 		}
 		$i++
 		$kernelDebs = [string]$args[$i]
+	}
+	elseif ($arg -ceq '--support-debs' -or $arg -ceq '-p') {
+		if ($i + 1 -ge $args.Count) {
+			Write-Error "$arg needs a directory"
+			exit 1
+		}
+		$i++
+		$supportDebs = [string]$args[$i]
 	}
 	elseif ($arg -ceq '--build-dir' -or $arg -ceq '-b') {
 		Write-Error "$arg is chosen by this wrapper: the working image is built in the Docker volume $buildVolume."
@@ -92,10 +105,22 @@ if ($kernelDebs -and -not (Test-Path -LiteralPath $kernelDebs -PathType Containe
 	Write-Error "Kernel package folder not found: $kernelDebs. Build the kernel first (kernel\build.cmd)."
 	exit 1
 }
+if ($supportDebs -and -not $kernelDebs) {
+	Write-Error '--support-debs goes with --kernel-debs; otherwise the support packages come from the apt repository.'
+	exit 1
+}
 if ($kernelDebs) {
+	if (-not $supportDebs) {
+		$supportDebs = Join-Path (Join-Path $repoDir 'packages') 'out'
+	}
+	if (-not (Test-Path -LiteralPath $supportDebs -PathType Container)) {
+		Write-Error "Support package folder not found: $supportDebs. Build the support packages first (packages\build.cmd)."
+		exit 1
+	}
 	$kernelDebs = (Resolve-Path -LiteralPath $kernelDebs).Path
-	$kernelArgs = @('-v', "${kernelDebs}:/kernel-debs:ro")
-	$kernelScriptArgs = @('--kernel-debs', '/kernel-debs')
+	$supportDebs = (Resolve-Path -LiteralPath $supportDebs).Path
+	$kernelArgs = @('-v', "${kernelDebs}:/kernel-debs:ro", '-v', "${supportDebs}:/support-debs:ro")
+	$kernelScriptArgs = @('--kernel-debs', '/kernel-debs', '--support-debs', '/support-debs')
 }
 else {
 	$kernelArgs = @('-v', "${kernelRepo}:/apt:ro")

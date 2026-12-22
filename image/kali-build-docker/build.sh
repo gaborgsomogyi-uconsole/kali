@@ -13,21 +13,25 @@ BUILD_VOLUME="uconsole-kali-build"
 WORKDIR="$SCRIPTS_DIR/kali-build-work"
 KERNEL_REPO="$REPO_DIR/apt"
 KERNEL_DEBS=""
+SUPPORT_DEBS=""
 ARGS=()
 
 usage() {
 	cat <<EOF
-Usage: $0 build [--with-4g] [--kernel-debs DIR] [--workdir DIR] [other options]
+Usage: $0 build [--with-4g] [--kernel-debs DIR [--support-debs DIR]] [--workdir DIR] [other options]
 
 Runs kali-build-cm4.sh in a privileged Docker container. The downloaded
 Kali image and the finished image go to the workdir on this machine,
 default: $WORKDIR
 The working image is built in the workdir with Docker Engine on Linux,
 and in the Docker volume $BUILD_VOLUME with Docker Desktop.
-The uConsole kernel comes from its apt repository, as $KERNEL_REPO
-describes it, and the image keeps that repository as an apt source. With
---kernel-debs it comes from a folder of kernel packages on this machine
-instead, such as kernel/out, where ../../kernel/build.sh puts them.
+The uConsole kernel and the support packages come from their apt
+repository, as $KERNEL_REPO describes it, and the image keeps that
+repository as an apt source. With --kernel-debs they come from folders on
+this machine instead: the kernel packages from that folder, such as
+kernel/out, where ../../kernel/build.sh puts them, and the support
+packages from --support-debs, by default packages/out, where
+../../packages/build.sh puts them.
 
 Options of kali-build-cm4.sh, all passed through:
 
@@ -51,6 +55,14 @@ while [ $# -gt 0 ]; do
 			exit 1
 		fi
 		KERNEL_DEBS="$2"
+		shift
+		;;
+	--support-debs | -p)
+		if [ $# -lt 2 ]; then
+			echo "$1 needs a directory" >&2
+			exit 1
+		fi
+		SUPPORT_DEBS="$2"
 		shift
 		;;
 	--build-dir | -b)
@@ -82,14 +94,24 @@ fi
 
 mkdir -p "$WORKDIR"
 WORKDIR="$(cd "$WORKDIR" && pwd)"
+if [ -n "$SUPPORT_DEBS" ] && [ -z "$KERNEL_DEBS" ]; then
+	echo "--support-debs goes with --kernel-debs; otherwise the support packages come from the apt repository." >&2
+	exit 1
+fi
 if [ -n "$KERNEL_DEBS" ]; then
 	if [ ! -d "$KERNEL_DEBS" ]; then
 		echo "Kernel package folder not found: $KERNEL_DEBS. Build the kernel first (kernel/build.sh)." >&2
 		exit 1
 	fi
+	SUPPORT_DEBS="${SUPPORT_DEBS:-$REPO_DIR/packages/out}"
+	if [ ! -d "$SUPPORT_DEBS" ]; then
+		echo "Support package folder not found: $SUPPORT_DEBS. Build the support packages first (packages/build.sh)." >&2
+		exit 1
+	fi
 	KERNEL_DEBS="$(cd "$KERNEL_DEBS" && pwd)"
-	KERNEL_ARGS=(-v "$KERNEL_DEBS:/kernel-debs:ro")
-	KERNEL_SCRIPT_ARGS=(--kernel-debs /kernel-debs)
+	SUPPORT_DEBS="$(cd "$SUPPORT_DEBS" && pwd)"
+	KERNEL_ARGS=(-v "$KERNEL_DEBS:/kernel-debs:ro" -v "$SUPPORT_DEBS:/support-debs:ro")
+	KERNEL_SCRIPT_ARGS=(--kernel-debs /kernel-debs --support-debs /support-debs)
 else
 	KERNEL_ARGS=(-v "$KERNEL_REPO:/apt:ro")
 	KERNEL_SCRIPT_ARGS=(--kernel-repo /apt)

@@ -2,9 +2,10 @@
 #
 # Build a Kali Linux image for the uConsole CM4 from the official Kali
 # Linux Raspberry Pi arm64 image: replace Kali's Raspberry Pi kernels with
-# the uConsole kernel packages built in ../kernel, add the uConsole
-# hardware overlays to config.txt, then check that raspi-firmware put that
-# kernel, its device trees and overlays into /boot/firmware.
+# the uConsole kernel packages built in ../kernel, install the uConsole's
+# support packages built in ../packages, add the uConsole hardware
+# overlays to config.txt, then check that raspi-firmware put that kernel,
+# its device trees and overlays into /boot/firmware.
 #
 # Runs directly on a Linux host as root, or on any Docker host through the
 # wrappers in kali-build-docker/ (see kali-build-docker/README.md).
@@ -27,6 +28,7 @@ WORKDIR="$SCRIPT_DIR/kali-build-work"
 BUILD_DIR=""
 KERNEL_DEBS=""
 KERNEL_REPO=""
+SUPPORT_DEBS=""
 WITH_4G=0
 FORCE=0
 EXTRA_SIZE_GB=8
@@ -34,14 +36,15 @@ COMMAND=""
 
 usage() {
 	cat <<EOF
-Usage: $0 build (--kernel-repo|-r DIR | --kernel-debs|-k DIR) [--with-4g|-4] [--force|-f] [--workdir|-w DIR] [--build-dir|-b DIR] [--image-url|-u URL] [--extra-size|-s GB]
+Usage: $0 build (--kernel-repo|-r DIR | --kernel-debs|-k DIR --support-debs|-p DIR) [--with-4g|-4] [--force|-f] [--workdir|-w DIR] [--build-dir|-b DIR] [--image-url|-u URL] [--extra-size|-s GB]
 
   build             Required command. This is currently the only supported
                     command.
   --kernel-repo, -r DIR
-                    Install the uConsole kernel from its apt repository,
-                    described by DIR, the ../apt folder: repo.env names the
-                    repository, and keyring/signing-key.asc is the key that
+                    Install the uConsole kernel and the support packages
+                    from their apt repository, described by DIR, the ../apt
+                    folder: repo.env names the repository and the
+                    packages, and keyring/signing-key.asc is the key that
                     the repository's keyring package has to carry. The
                     image keeps the repository as an apt source, so apt
                     upgrades the kernel from it.
@@ -51,6 +54,9 @@ Usage: $0 build (--kernel-repo|-r DIR | --kernel-debs|-k DIR) [--with-4g|-4] [--
                     linux-headers package and the two meta packages, as
                     ../kernel builds them. The image gets no apt source
                     for them.
+  --support-debs, -p DIR
+                    With --kernel-debs: install the support packages in
+                    DIR, every package once, as ../packages builds them.
   --with-4g, -4     Install pppoe + uconsole-4g-util-cm4 and blacklist
                     qmi_wwan/cdc_wdm for the uConsole 4G extension.
   --force, -f       Re-download the Kali image even if a (possibly
@@ -89,6 +95,10 @@ while [ $# -gt 0 ]; do
 		;;
 	--kernel-repo | -r)
 		KERNEL_REPO="$2"
+		shift
+		;;
+	--support-debs | -p)
+		SUPPORT_DEBS="$2"
 		shift
 		;;
 	--workdir | -w)
@@ -162,6 +172,14 @@ if [ -z "$KERNEL_REPO" ] && [ -z "$KERNEL_DEBS" ]; then
 	echo "--kernel-repo or --kernel-debs is required: where the uConsole kernel comes from." >&2
 	exit 1
 fi
+if [ -n "$KERNEL_DEBS" ] && [ -z "$SUPPORT_DEBS" ]; then
+	echo "--kernel-debs needs --support-debs: the support packages to install with that kernel." >&2
+	exit 1
+fi
+if [ -n "$KERNEL_REPO" ] && [ -n "$SUPPORT_DEBS" ]; then
+	echo "--support-debs goes with --kernel-debs; with --kernel-repo the support packages come from the repository." >&2
+	exit 1
+fi
 
 # The repository's keyring package is fetched and checked before the long
 # download. It installs the repository's key and apt source entry in the
@@ -209,10 +227,11 @@ if [ -n "$KERNEL_REPO" ]; then
 		read -r KERNEL_REPO_URL
 		read -r KEYRING_PACKAGE
 		read -r KERNEL_META_PKGS
+		read -r SUPPORT_PKGS
 	} < <(set -a && . <(tr -d '\r' <"$KERNEL_REPO/repo.env") &&
-		printf '%s\n' "${REPO_URL:-}" "${KEYRING_PACKAGE:-}" "${REPO_KERNEL_PACKAGES:-}")
-	if [ -z "$KERNEL_REPO_URL" ] || [ -z "$KEYRING_PACKAGE" ] || [ -z "$KERNEL_META_PKGS" ]; then
-		echo "$KERNEL_REPO/repo.env must set REPO_URL, KEYRING_PACKAGE and REPO_KERNEL_PACKAGES." >&2
+		printf '%s\n' "${REPO_URL:-}" "${KEYRING_PACKAGE:-}" "${REPO_KERNEL_PACKAGES:-}" "${REPO_SUPPORT_PACKAGES:-}")
+	if [ -z "$KERNEL_REPO_URL" ] || [ -z "$KEYRING_PACKAGE" ] || [ -z "$KERNEL_META_PKGS" ] || [ -z "$SUPPORT_PKGS" ]; then
+		echo "$KERNEL_REPO/repo.env must set REPO_URL, KEYRING_PACKAGE, REPO_KERNEL_PACKAGES and REPO_SUPPORT_PACKAGES." >&2
 		exit 1
 	fi
 	# The meta packages are named after the release without its version:
@@ -228,6 +247,7 @@ if [ -n "$KERNEL_REPO" ]; then
 	check_keyring_package "$KEYRING_DEB" "$KERNEL_REPO/keyring/signing-key.asc"
 	echo "The keyring package carries the key of keyring/signing-key.asc"
 	echo "Kernel to install: the newest in $KERNEL_REPO_URL, through $KERNEL_META_PKGS"
+	echo "Support packages to install from there: $SUPPORT_PKGS"
 fi
 
 # With --kernel-debs, the kernel packages are checked before the long
@@ -274,6 +294,32 @@ if [ -n "$KERNEL_DEBS" ]; then
 		fi
 	done
 	echo "Kernel to install: $KREL, package version $KERNEL_PKG_VERSION"
+fi
+
+# With --support-debs, every package in the folder is installed, each
+# package name once.
+if [ -n "$SUPPORT_DEBS" ]; then
+	if [ ! -d "$SUPPORT_DEBS" ]; then
+		echo "Support package folder not found: $SUPPORT_DEBS" >&2
+		exit 1
+	fi
+	SUPPORT_DEB_FILES=()
+	SUPPORT_PKGS=""
+	for f in "$SUPPORT_DEBS"/*.deb; do
+		[ -f "$f" ] || continue
+		pkg="$(dpkg-deb -f "$f" Package)"
+		if [[ " $SUPPORT_PKGS " == *" $pkg "* ]]; then
+			echo "$SUPPORT_DEBS holds more than one $pkg package; keep only the one to install." >&2
+			exit 1
+		fi
+		SUPPORT_PKGS="${SUPPORT_PKGS:+$SUPPORT_PKGS }$pkg"
+		SUPPORT_DEB_FILES+=("$f")
+	done
+	if [ ${#SUPPORT_DEB_FILES[@]} -eq 0 ]; then
+		echo "No packages in $SUPPORT_DEBS. Build the support packages first (../packages)." >&2
+		exit 1
+	fi
+	echo "Support packages to install: $SUPPORT_PKGS"
 fi
 
 # The commit this build comes from, recorded in the image's .info file so a
@@ -692,6 +738,29 @@ fi
 chroot "$MNT" dkms autoinstall -k "$KREL"
 rm -f "$DKMS_JOBS_CONF"
 
+echo "== Installing the support packages: $SUPPORT_PKGS =="
+# pinctrl switches the uConsole's GPIO lines, for uconsole-audio and the 4G
+# extension's helper; uconsole-audio's postinst enables its service, which
+# starts at boot.
+if [ -n "$KERNEL_REPO" ]; then
+	read -r -a SUPPORT_INSTALL <<<"$SUPPORT_PKGS"
+else
+	mkdir -p "$MNT/tmp/uconsole-support"
+	cp "${SUPPORT_DEB_FILES[@]}" "$MNT/tmp/uconsole-support/"
+	SUPPORT_INSTALL=()
+	for f in "${SUPPORT_DEB_FILES[@]}"; do
+		SUPPORT_INSTALL+=("/tmp/uconsole-support/$(basename "$f")")
+	done
+fi
+REMOVED_PKGS="$(chroot "$MNT" apt-get -s install "${SUPPORT_INSTALL[@]}" | awk '/^(Purg|Remv) / {print $2}')"
+if [ -n "$REMOVED_PKGS" ]; then
+	echo "Installing the support packages would remove these packages:" >&2
+	echo "$REMOVED_PKGS" >&2
+	exit 1
+fi
+chroot "$MNT" apt-get install -y -o APT::Keep-Downloaded-Packages=false "${SUPPORT_INSTALL[@]}"
+rm -rf "$MNT/tmp/uconsole-support"
+
 echo "== Adding uConsole hardware overlays to config.txt =="
 # The kernel packages don't touch config.txt, and Kali's stock one has
 # only the generic vc4-kms-v3d/dwc2 overlays, nothing for the uConsole's
@@ -866,6 +935,38 @@ if [ -n "$KERNEL_REPO" ]; then
 	echo "$KEYRING_PACKAGE is installed; apt takes $KERNEL_META_PKGS from $KERNEL_REPO_URL"
 fi
 
+echo "== Checking the support packages =="
+# Each is installed, from the repository when the kernel came from there.
+for pkg in $SUPPORT_PKGS; do
+	if [ "$(chroot "$MNT" dpkg-query -W -f '${db:Status-Abbrev}' "$pkg" 2>/dev/null)" != "ii " ]; then
+		echo "$pkg is not installed" >&2
+		exit 1
+	fi
+	if [ -n "$KERNEL_REPO" ]; then
+		POLICY="$(chroot "$MNT" apt-cache policy "$pkg")"
+		if ! grep -q -F " $KERNEL_REPO_URL " <<<"$POLICY"; then
+			echo "apt does not take $pkg from $KERNEL_REPO_URL" >&2
+			exit 1
+		fi
+	fi
+done
+echo "Installed$([ -n "$KERNEL_REPO" ] && echo " from $KERNEL_REPO_URL"): $SUPPORT_PKGS"
+# The pinctrl that uconsole-audio and the 4G extension's helper call is the
+# package's, and uconsole-audio's service starts at boot.
+PINCTRL_OWNER="$(chroot "$MNT" dpkg -S /usr/bin/pinctrl 2>/dev/null || true)"
+if [ "$PINCTRL_OWNER" != "pinctrl: /usr/bin/pinctrl" ]; then
+	echo "/usr/bin/pinctrl does not come from the pinctrl package (dpkg -S: ${PINCTRL_OWNER:-nothing})" >&2
+	exit 1
+fi
+# Kali disables new services unless a systemd preset enables them;
+# uconsole-audio ships one.
+AUDIO_STATE="$(chroot "$MNT" systemctl --root=/ is-enabled uconsole-audio.service 2>&1 || true)"
+if [ "$AUDIO_STATE" != enabled ]; then
+	echo "systemctl says uconsole-audio.service is '$AUDIO_STATE', not enabled" >&2
+	exit 1
+fi
+echo "/usr/bin/pinctrl comes from the pinctrl package; systemctl says uconsole-audio.service is enabled"
+
 # Every file raspi-firmware's hooks manage in /boot/firmware must be
 # byte-identical to the one the uConsole kernel package installed.
 check_boot_firmware() {
@@ -951,6 +1052,10 @@ echo "== Writing build info: $(basename "$BUILD_INFO_PATH") =="
 		for pkg in "linux-image-$KREL" "linux-headers-$KREL" $KERNEL_META_PKGS "$KEYRING_PACKAGE"; do
 			echo "  $(chroot "$MNT" apt-cache show --no-all-versions "$pkg" | sed -n 's/^SHA256: //p' | head -n 1)  $pkg"
 		done
+		echo "Support packages, with their SHA256 from the repository's signed index:"
+		for pkg in $SUPPORT_PKGS; do
+			echo "  $(chroot "$MNT" apt-cache show --no-all-versions "$pkg" | sed -n 's/^SHA256: //p' | head -n 1)  $pkg"
+		done
 	else
 		echo "Kernel packages:"
 		(cd "$KERNEL_DEBS" && sha256sum -- "$(basename "$KERNEL_IMAGE_DEB")" "$(basename "$KERNEL_HEADERS_DEB")" \
@@ -958,6 +1063,14 @@ echo "== Writing build info: $(basename "$BUILD_INFO_PATH") =="
 		if [ -f "$KERNEL_DEBS/BUILDINFO" ]; then
 			echo "Kernel build info:"
 			sed 's/^/  /' "$KERNEL_DEBS/BUILDINFO"
+		fi
+		echo "Support packages:"
+		for f in "${SUPPORT_DEB_FILES[@]}"; do
+			(cd "$SUPPORT_DEBS" && sha256sum -- "$(basename "$f")") | sed 's/^/  /'
+		done
+		if [ -f "$SUPPORT_DEBS/BUILDINFO" ]; then
+			echo "Support package build info:"
+			sed 's/^/  /' "$SUPPORT_DEBS/BUILDINFO"
 		fi
 	fi
 	echo
