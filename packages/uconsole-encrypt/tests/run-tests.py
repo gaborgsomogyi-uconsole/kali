@@ -73,7 +73,7 @@ GB here, so about 64 minutes, and shows its progress. Keep the charger
 connected. If it stops anyway, by a power cut too, the next start continues
 it. Back up first what you cannot lose.
 
-The cipher is Adiantum (xchacha12,aes-adiantum-plain64), 219.2 MiB/s on this uConsole.
+The cipher is Adiantum (xchacha12,aes-adiantum-plain64), 219.2 MiB/s on this uConsole. Its sectors are of 512 bytes, as the partition's size is not a multiple of 4096 bytes.
 
 """
 REBUILD = "Rebuilding the initramfs, which takes about a minute.\n"
@@ -305,7 +305,7 @@ def main():
     skipped_start.files[start_log] = "result: skipped: no passphrase given.\n"
     case("--finish after a start without a passphrase", run(skipped_start, "--finish"), 0,
          "The system is on /dev/mmcblk0p2, not encrypted yet; the next start encrypts it.\n"
-         "At this start the passphrase was left empty.\n", "",
+         "This start did not encrypt it: no passphrase given.\n", "",
          set_up_files(**{start_log: "result: skipped: no passphrase given.\n"}), [])
     finished = TestSystem().encrypted()
     del finished.files["/etc/uconsole-encrypt/request"], finished.files["/etc/uconsole-encrypt/cmdline.txt.before"]

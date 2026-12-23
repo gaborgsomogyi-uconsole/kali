@@ -112,6 +112,12 @@ How it works:
   no AES instructions; on it `cryptsetup benchmark` gives Adiantum
   219 MiB/s and AES-XTS 90 MiB/s, and the SD card reads 45 MB/s and
   writes 34 MB/s, so the card, not the cipher, sets the pace.
+- The encryption sectors are the largest, up to 4096 bytes, that the
+  filesystem's block and the partition's size allow: cryptsetup encrypts
+  only whole sectors. A partition that the first start grew to the end
+  of the card is rarely a multiple of 4 KiB, and gets 512-byte sectors;
+  through dm-crypt on a CM4 Adiantum then runs at about 130 MB/s, against
+  190 MB/s with 4096, still well above the card.
 - `--start` writes its request to `/etc/uconsole-encrypt/request`, names
   the root filesystem by its UUID in `cmdline.txt`, which finds it before
   and after the encryption, turns the text console the way the desktop

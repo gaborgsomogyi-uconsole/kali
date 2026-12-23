@@ -33,6 +33,7 @@ fail() {
 cleanup() {
 	umount "$WORK/mnt" 2>/dev/null || true
 	cryptsetup close "$NAME" 2>/dev/null || true
+	dmsetup remove uetest_holder 2>/dev/null || true
 	[ -n "$LOOP" ] && losetup -d "$LOOP" 2>/dev/null || true
 	[ -n "$CLONE" ] && losetup -d "$CLONE" 2>/dev/null || true
 	CLONE=""
@@ -74,11 +75,11 @@ exec $(command -v cryptsetup) "\$@"
 EOF
 chmod +x "$WORK/bin/cryptsetup"
 
-make_disk() { # <size MiB> [<block size>] [<mkfs options>] [<MiB of files>]: a disk with a small first partition and an ext4 second one, with files
+make_disk() { # <size MiB> [<block size>] [<mkfs options>] [<MiB of files>] [<sectors of the second partition>]: a disk with a small first partition and an ext4 second one, with files
 	cleanup
 	rm -f "$WORK/disk.img"
 	truncate -s "${1}M" "$WORK/disk.img"
-	printf 'label: dos\n,16M,c\n,,83\n' | sfdisk -q "$WORK/disk.img"
+	printf 'label: dos\n,16M,c\n,%s,83\n' "${5:-}" | sfdisk -q "$WORK/disk.img"
 	LOOP="$(losetup -f --show -P "$WORK/disk.img")"
 	local p dev
 	for p in 1 2; do
@@ -204,6 +205,16 @@ expect "the result" "" "$(result_line)"
 : >"$WORK/crypttab"
 echo "PASS"
 
+echo "== a device that cryptsetup cannot open for another reason than the passphrase is not asked for again"
+dmsetup create uetest_holder --table "0 $(blockdev --getsz "$PART") linear $PART 0"
+run_script "first secret" "first secret"
+dmsetup remove uetest_holder
+[ -b "/dev/mapper/$NAME" ] && fail "opened although the device is in use"
+expect "questions asked" 1 "$(prompts)"
+expect "the result" "result: failed: cryptsetup could not open $PART as $NAME; its message is above." "$(result_line)"
+grep -q 'in use' "$WORK/log" || fail "cryptsetup's message is not in the log: $(cat "$WORK/log")"
+echo "PASS"
+
 echo "== a failed opening after the encryption asks for the passphrase"
 make_disk 300
 write_request
@@ -264,6 +275,7 @@ sed -i 's/^CIPHER=.*/CIPHER=no-such-cipher-plain64/' "$WORK/request"
 run_script "secret" "secret"
 expect "the partition's type" ext4 "$(fs_type)"
 expect "the result" "result: failed: the encryption did not start; nothing encrypted." "$(result_line)"
+grep -q '^device-mapper: ' "$WORK/log" || fail "cryptsetup's message is not in the log: $(cat "$WORK/log")"
 check_files "$PART"
 echo "PASS"
 
@@ -303,6 +315,15 @@ interrupt() { # <signal>: starts an encryption, stops cryptsetup with the signal
 	expect "the result" "result: resumed: the encryption finished; $PART is open as $NAME." "$(result_line)"
 	no_secrets_logged
 }
+
+echo "== a partition whose size is not a multiple of 4 KiB gets 512-byte encryption sectors"
+make_disk 300 4096 "" 40 560001
+write_request
+run_script "secret" "secret"
+check_encrypted 512
+grep -q 'in sectors of 512 bytes' "$WORK/log" || fail "the log does not tell the sector size: $(cat "$WORK/log")"
+cryptsetup close "$NAME"
+echo "PASS"
 
 echo "== a bigalloc filesystem is not shrunk"
 make_disk 300 4096 "-O bigalloc -C 16384"

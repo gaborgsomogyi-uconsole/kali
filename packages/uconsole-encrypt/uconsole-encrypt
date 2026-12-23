@@ -28,7 +28,7 @@ import subprocess
 import sys
 import tempfile
 
-VERSION = "1.3"
+VERSION = "1.4"
 
 REQUEST = "/etc/uconsole-encrypt/request"
 CMDLINE_BEFORE = "/etc/uconsole-encrypt/cmdline.txt.before"
@@ -304,7 +304,7 @@ def not_done_line(s):
     if last and last[0] == "failed":
         return f"This start could not encrypt it: {last[1]} The messages are in {START_LOG}."
     if last and last[0] == "skipped":
-        return "At this start the passphrase was left empty."
+        return f"This start did not encrypt it: {last[1]}"
     return None
 
 
@@ -400,6 +400,14 @@ def start(s, confirm):
     sectors = (s.read(f"/sys/class/block/{os.path.basename(source)}/size") or "0").strip()
     gb = int(sectors) * 512 / 1e9 if sectors.isdigit() else 0
     minutes = max(1, math.ceil(gb))
+    # The encrypted part, the partition less the 32 MiB header, must be
+    # made of whole encryption sectors, as the initramfs script chooses them.
+    sector_size = SECTOR_SIZE
+    while sector_size > 512 and int(sectors or 0) % (sector_size // 512):
+        sector_size //= 2
+    sector_note = ("" if sector_size == SECTOR_SIZE else
+                   f" Its sectors are of {sector_size} bytes, as the partition's size is not a multiple of "
+                   f"{SECTOR_SIZE} bytes.")
 
     print(f"""uconsole-encrypt encrypts the uConsole's system, {source} ({gb:.1f} GB), at the next start.
 
@@ -413,7 +421,7 @@ GB here, so about {minutes} minutes, and shows its progress. Keep the charger
 connected. If it stops anyway, by a power cut too, the next start continues
 it. Back up first what you cannot lose.
 
-The cipher is Adiantum ({CIPHER}), {speed.group(1)} on this uConsole.
+The cipher is Adiantum ({CIPHER}), {speed.group(1)} on this uConsole.{sector_note}
 """)
     if confirm:
         answer = input("Type yes to set it up: ").strip()

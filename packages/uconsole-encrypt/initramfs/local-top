@@ -46,6 +46,9 @@ HEADER_MIB=32
 # there.
 LOG="${UCONSOLE_ENCRYPT_LOG:-/run/initramfs/uconsole-encrypt.log}"
 mkdir -p "${LOG%/*}"
+# cryptsetup's own messages, kept for the console and the log; its
+# progress goes to the console, a terminal, on standard output.
+ERRORS="$LOG.errors"
 # How long the first question waits for an answer before the uConsole
 # starts without encrypting, so that a screen or keyboard that does not
 # work in the initramfs cannot keep it from starting.
@@ -59,6 +62,15 @@ say() {
 result() { # <encrypted|resumed|opened|skipped|untouched|failed> <what happened>
 	echo "result: $1: $2" >>"$LOG"
 	echo "uconsole-encrypt: $2" >&2
+}
+
+# Shows cryptsetup's messages of its last run, and logs them.
+show_errors() {
+	if [ -s "$ERRORS" ]; then
+		cat "$ERRORS" >&2
+		cat "$ERRORS" >>"$LOG"
+	fi
+	rm -f "$ERRORS"
 }
 
 # Runs a command with its output on the console and in the log; returns
@@ -146,9 +158,15 @@ reprobe() {
 	wait_for_udev 10
 }
 
+# Opens the device. Returns cryptsetup's exit code, which is 2 when the
+# passphrase opens no key slot (cryptsetup(8), RETURN CODES).
 open_with() { # <passphrase>
-	printf '%s' "$1" | cryptsetup open --type luks2 --key-file=- "$DEV" "$NAME" || return 1
-	reprobe
+	local rc
+	printf '%s' "$1" | cryptsetup open --type luks2 --key-file=- "$DEV" "$NAME" 2>"$ERRORS"
+	rc=$?
+	show_errors
+	[ "$rc" -eq 0 ] && reprobe
+	return "$rc"
 }
 
 convert() {
@@ -198,9 +216,16 @@ EOF
 		return 0
 	fi
 	limit=$(((sectors / 2048 - HEADER_MIB) * (1048576 / block_size)))
-	# An encryption sector must not be larger than a filesystem block.
+	# An encryption sector must not be larger than a filesystem block, and
+	# the encrypted part, the partition less the header, must be made of
+	# whole sectors, or cryptsetup refuses ("Device size is not aligned to
+	# requested sector size"): the largest size, up to the request's, that
+	# fits both. A partition that ends anywhere gets 512 bytes.
 	sector_size="$SECTOR_SIZE"
-	[ "$block_size" -lt "$sector_size" ] && sector_size="$block_size"
+	while [ "$sector_size" -gt 512 ] && { [ "$block_size" -lt "$sector_size" ] ||
+		[ $(((sectors - HEADER_MIB * 2048) % (sector_size / 512))) -ne 0 ]; }; do
+		sector_size=$((sector_size / 2))
+	done
 	if [ "$block_count" -gt "$limit" ]; then
 		# resize2fs shrinks only a filesystem checked since its last mount,
 		# which it reads from the check's time; the initramfs has no clock
@@ -235,11 +260,14 @@ EOF
 		fi
 	fi
 
-	say "encrypting $DEV"
+	say "encrypting $DEV in sectors of $sector_size bytes"
 	keep_lit
-	if ! printf '%s' "$pass" | cryptsetup reencrypt --encrypt --type luks2 --cipher "$CIPHER" \
+	printf '%s' "$pass" | cryptsetup reencrypt --encrypt --type luks2 --cipher "$CIPHER" \
 		--key-size "$KEY_SIZE" --sector-size "$sector_size" --pbkdf argon2id \
-		--reduce-device-size "${HEADER_MIB}m" --batch-mode --progress-frequency 10 --key-file=- "$DEV"; then
+		--reduce-device-size "${HEADER_MIB}m" --batch-mode --progress-frequency 10 --key-file=- "$DEV" 2>"$ERRORS"
+	rc=$?
+	show_errors
+	if [ "$rc" -ne 0 ]; then
 		if [ "$(blkid -p -o value -s TYPE "$DEV")" = crypto_LUKS ]; then
 			result failed "the encryption stopped; the next start continues it."
 		else
@@ -251,6 +279,8 @@ EOF
 		result encrypted "encrypted, and opened as $NAME."
 	elif ask_and_open; then
 		result encrypted "encrypted, and opened as $NAME after asking for the passphrase."
+	else
+		result failed "encrypted, but cryptsetup could not open $DEV; its message is above."
 	fi
 }
 
@@ -258,35 +288,47 @@ EOF
 # in the middle of a step, as a power cut does (cryptsetup-reencrypt(8));
 # the encryption then continues on the opened device.
 resume() {
-	local pass
+	local pass rc
 	use_console
 	say "the encryption of $DEV was interrupted, and continues now."
 	keep_lit
 	# Asks until the passphrase opens it: without it the system cannot start.
 	while :; do
 		pass="$("$ASKPASS" "Passphrase of the uConsole's disk: ")"
-		if open_with "$pass"; then
-			if printf '%s' "$pass" | cryptsetup reencrypt --resume-only --batch-mode --progress-frequency 10 \
-				--key-file=- "$DEV"; then
+		open_with "$pass"
+		rc=$?
+		if [ "$rc" -eq 0 ]; then
+			printf '%s' "$pass" | cryptsetup reencrypt --resume-only --batch-mode --progress-frequency 10 \
+				--key-file=- "$DEV" 2>"$ERRORS"
+			rc=$?
+			show_errors
+			if [ "$rc" -eq 0 ]; then
 				result resumed "the encryption finished; $DEV is open as $NAME."
 				return 0
 			fi
 			result failed "the encryption stopped again; the next start continues it."
 			return 1
 		fi
+		if [ "$rc" -ne 2 ]; then
+			result failed "cryptsetup could not open $DEV (exit code $rc); its message is above."
+			return 1
+		fi
 		say "that passphrase does not open $DEV."
 	done
 }
 
-# Asks for the passphrase until it opens the device: without it the
-# system cannot start.
+# Asks for the passphrase until it opens the device, as without it the
+# system cannot start; stops at any other failure than a wrong
+# passphrase, which asking again does not cure, with cryptsetup's message
+# on the console and in the log.
 ask_and_open() {
-	local pass
+	local pass rc
 	while :; do
 		pass="$("$ASKPASS" "Please unlock the uConsole's disk ($NAME): ")"
-		if open_with "$pass"; then
-			return 0
-		fi
+		open_with "$pass"
+		rc=$?
+		[ "$rc" -eq 0 ] && return 0
+		[ "$rc" -eq 2 ] || return "$rc"
 		say "that passphrase does not open $DEV."
 	done
 }
@@ -297,8 +339,11 @@ open_if_needed() {
 	if [ -r "$CRYPTTAB" ] && grep -q "^$NAME[[:space:]]" "$CRYPTTAB"; then
 		return 0
 	fi
-	ask_and_open
-	result opened "$DEV is open as $NAME."
+	if ask_and_open; then
+		result opened "$DEV is open as $NAME."
+	else
+		result failed "cryptsetup could not open $DEV as $NAME; its message is above."
+	fi
 }
 
 if ! DEV="$(find_partition)"; then
