@@ -10,7 +10,7 @@ repository ([`../apt`](../apt)) publishes them, and the image build
 | `pinctrl` | Shows and switches the GPIO lines of a Raspberry Pi. The uConsole switches its speaker amplifier and the power of its 4G extension through GPIO lines, and ClockworkPi's helper for the 4G extension (`uconsole-4g-cm4`) calls `pinctrl`. | Raspberry Pi's [utils](https://github.com/raspberrypi/utils) at the commit in [pinctrl/source.env](pinctrl/source.env), packaged by [pinctrl/debian](pinctrl/debian) |
 | `uconsole-audio` | A service that switches the sound between the speaker and the headphone jack: GPIO 10 reads the jack (high with headphones plugged in), GPIO 11 switches the speaker amplifier. It checks the jack every second; when it stops, as at shutdown, it switches the amplifier off, which keeps the speaker from popping. | [uconsole-audio/uconsole-audio](uconsole-audio/uconsole-audio), with the GPIO lines of ClockworkPi's `clockworkpi-audio` |
 | `uconsole-check` | Checks that the uConsole works and says in plain words what does not, and how to fix it; see [uconsole-check](#uconsole-check). | [uconsole-check/uconsole-check](uconsole-check/uconsole-check) |
-| `uconsole-defaults` | The desktop's default settings for the uConsole: the window manager's vsync method is XPresent, the screen saver does not start by itself, and the screen does not go dark or dim; see [uconsole-defaults](#uconsole-defaults). | [uconsole-defaults](uconsole-defaults) |
+| `uconsole-defaults` | The desktop's default settings for the uConsole: the window manager's vsync method is XPresent, the screen saver does not start by itself, and the screen does not go dark or dim. NetworkManager leaves USB Wi-Fi adapters alone, for monitor mode and packet injection; see [uconsole-defaults](#uconsole-defaults). | [uconsole-defaults](uconsole-defaults) |
 
 Kali starts a newly installed service only if a systemd preset enables
 it: its `base-files` package disables every other one
@@ -58,6 +58,15 @@ The files are configuration files, so dpkg keeps a local change to them.
 (`screen.blanking`, `desktop.vsync`) and whether the running one reads
 this folder (`desktop.defaults`).
 
+Its udev rule, `/usr/lib/udev/rules.d/85-uconsole-usb-wifi.rules`, gives
+every Wi-Fi adapter on USB the property `NM_UNMANAGED=1`, so NetworkManager
+leaves it alone: it stays free for monitor mode and packet injection, on
+any channel, while the uConsole's own Wi-Fi, on SDIO, keeps the network
+connection. The package's postinst applies the rule to adapters plugged
+in already. A file of the same name in `/etc/udev/rules.d` replaces the
+rule. `uconsole-check` lists the adapters and whether NetworkManager
+leaves them alone (`wifi.adapters`).
+
 ## uconsole-check
 
 `uconsole-check` looks at everything this project sets up and everything
@@ -78,7 +87,7 @@ shared to get help.
 |---|---|
 | Every check | `sudo uconsole-check`; without root, the checks that need it say so |
 | After every apt run that installs or removes packages | by itself: `/etc/apt/apt.conf.d/90uconsole-check`. It never makes apt fail, and it does not run in a chroot. apt reads its configuration before it unpacks a package, so the apt run that first installs uconsole-check ends with a note on how to check at once instead |
-| With a person at the uConsole | `sudo uconsole-check -i` (`--interactive`): after the checks it guides through the tests that need eyes, ears and hands (picture, brightness, keys, trackball or trackpad, speaker, headphones and the jack, charger, Bluetooth search, Wi-Fi monitor mode, the 4G modem), measures what it can, asks about the rest, and puts the answers into the report |
+| With a person at the uConsole | `sudo uconsole-check -i` (`--interactive`): after the checks it guides through the tests that need eyes, ears and hands (picture, brightness, keys, trackball or trackpad, speaker, headphones and the jack, charger, Bluetooth search, Wi-Fi monitor mode, with wlan0 disconnected as Kali's nexmon firmware needs, and monitor mode and packet injection on every other Wi-Fi adapter, the 4G modem), measures what it can, asks about the rest, and puts the answers into the report |
 | On an image, not running | `uconsole-check --static`: only the installed files and packages, as the image build does |
 
 What it checks: the kernel (the uConsole's, its package, whether a newer
@@ -94,14 +103,16 @@ goes dark by itself, battery and charger, keyboard and trackball (or
 the BlackBerry 9900 trackpad, and whether a lock key makes it scroll), the
 sound service, the jack and amplifier lines and the sound card, the GPIO
 lines of SPI4, backlight and sound, which pinctrl services run, Wi-Fi
-(driver, nexmon firmware, crashes, connection, monitor mode, the DKMS
-driver for every kernel), Bluetooth, the 4G modem, the start time, failed
+(driver, nexmon firmware, crashes and those that monitor mode caused,
+connection, monitor mode, other Wi-Fi adapters, the DKMS driver for every
+kernel), Bluetooth, the 4G modem, the start time, failed
 services, the kernel log (known harmless messages are named as such),
 under-voltage and throttling, the previous shutdown, the window manager
 (XPresent vsync, running, and whether Mesa offers the GLX extension that
 GLX vsync needs), whether the desktop reads the uConsole's defaults, the
 uConsole packages and their updates, the repository
-and its key's expiry, eth0's ifupdown setup, free space and the clock.
+and its key's expiry, eth0's ifupdown setup, free space, and the clock
+and its time zone.
 config.txt may load `clockworkpi-uconsole-cm4`, the kernel's other
 uConsole overlay for a CM4, instead of `clockworkpi-uconsole`; a
 hand-made copy works too, but gets a warning, as kernel updates do not
@@ -174,8 +185,10 @@ give the same package byte for byte. Then:
   when there are none; with the package installed, `xfconfd` itself
   gives the package's values in a session with the script, over values
   in `/etc/xdg`, keeps what only `/etc/xdg` sets, and puts a user's own
-  setting first, and without the script gives `/etc/xdg`'s values; and
-  purging removes the files.
+  setting first, and without the script gives `/etc/xdg`'s values; the
+  udev rule is the one in the folder and `udevadm verify` accepts it; the
+  postinst changes nothing without a running udev; and purging removes
+  the files.
 
 The image build checks the installed result: `/usr/bin/pinctrl` comes
 from the `pinctrl` package, `systemctl` reports `uconsole-audio.service`

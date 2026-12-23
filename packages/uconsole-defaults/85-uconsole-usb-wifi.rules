@@ -1,0 +1,5 @@
+# NetworkManager leaves USB Wi-Fi adapters alone, so that they stay free for
+# monitor mode and packet injection; the uConsole's own Wi-Fi, on SDIO, keeps
+# the network connection. A file of the same name in /etc/udev/rules.d
+# replaces this one.
+ACTION=="add|change|move", SUBSYSTEM=="net", ENV{DEVTYPE}=="wlan", SUBSYSTEMS=="usb", ENV{NM_UNMANAGED}="1"

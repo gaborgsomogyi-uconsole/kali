@@ -10,7 +10,7 @@ Rules-Requires-Root: no
 Package: uconsole-defaults
 Architecture: all
 Depends: ${misc:Depends}
-Description: desktop defaults for the ClockworkPi uConsole
+Description: desktop and network defaults for the ClockworkPi uConsole
  Default settings of the Xfce desktop on the uConsole; a user's own
  settings still come first:
   - the window manager draws with XPresent, as Mesa 26.3 does not offer
@@ -19,3 +19,7 @@ Description: desktop defaults for the ClockworkPi uConsole
     put to sleep, switched off, nor dimmed on battery after a time.
  The settings are in /etc/uconsole/xdg, which an X session script puts
  ahead of /etc/xdg, so the distribution's own defaults stay as they are.
+ .
+ A udev rule tells NetworkManager to leave USB Wi-Fi adapters alone, so
+ that they stay free for monitor mode and packet injection, while the
+ uConsole's own Wi-Fi keeps the network connection.

@@ -14,6 +14,7 @@ Dockerfile text eol=lf
 /packages/uconsole-check/90uconsole-check text eol=lf
 /packages/uconsole-check/tests/** text eol=lf
 /packages/uconsole-defaults/45uconsole-defaults text eol=lf
+/packages/uconsole-defaults/85-uconsole-usb-wifi.rules text eol=lf
 /packages/uconsole-defaults/xdg/** text eol=lf
 # Unified patches keep upstream indentation and blank context lines.
 *.patch text eol=lf whitespace=-blank-at-eol,-space-before-tab

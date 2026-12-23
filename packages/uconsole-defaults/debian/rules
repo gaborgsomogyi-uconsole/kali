@@ -1,13 +1,17 @@
 #!/usr/bin/make -f
 # The xfconf defaults go to /etc/uconsole/xdg, and the X session script
-# that puts that folder ahead of /etc/xdg to /etc/X11/Xsession.d. Both are
-# under /etc, so dpkg keeps them as configuration files.
+# that puts that folder ahead of /etc/xdg to /etc/X11/Xsession.d; both are
+# under /etc, so dpkg keeps them as configuration files. The udev rule for
+# USB Wi-Fi adapters goes to /usr/lib/udev/rules.d, where a file of the
+# same name in /etc/udev/rules.d replaces it.
 
 %:
 	dh $@
 
 override_dh_auto_install:
 	install -D -m 0644 45uconsole-defaults debian/uconsole-defaults/etc/X11/Xsession.d/45uconsole-defaults
+	install -D -m 0644 85-uconsole-usb-wifi.rules \
+		debian/uconsole-defaults/usr/lib/udev/rules.d/85-uconsole-usb-wifi.rules
 	for f in xdg/xfce4/xfconf/xfce-perchannel-xml/*.xml; do \
 		install -D -m 0644 "$$f" "debian/uconsole-defaults/etc/uconsole/$$f" || exit 1; \
 	done

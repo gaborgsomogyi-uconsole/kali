@@ -302,7 +302,7 @@ PINCTRL_ALL = """ 4: op -- pu | hi // GPIO4 = output
 24: ip    pd | lo // GPIO24 = input
 """
 
-IW_LIST = """Wiphy phy0
+IW_PHY0 = """Wiphy phy0
 	Supported interface modes:
 		 * IBSS
 		 * managed
@@ -313,6 +313,70 @@ IW_LIST = """Wiphy phy0
 		 * P2P-device
 	Band 1:
 """
+# The uConsole's USB Wi-Fi adapter in the tests: a MediaTek MT7612U, as
+# iw shows its radio.
+IW_PHY2 = """Wiphy phy2
+	Supported interface modes:
+		 * IBSS
+		 * managed
+		 * AP
+		 * AP/VLAN
+		 * monitor
+		 * mesh point
+		 * P2P-client
+		 * P2P-GO
+	Band 1:
+"""
+# wlan0's access point, as iw dev wlan0 link shows it.
+AP_MAC = "11:22:33:44:55:66"
+IW_LINK = f"""Connected to {AP_MAC} (on wlan0)
+	SSID: {SSID}
+	freq: 5240.0
+	signal: -66 dBm
+	beacon int: 100
+"""
+# aireplay-ng --test against wlan0's access point, and against a weak
+# access point that does not answer.
+AIREPLAY_WORKING = f"""14:50:08  Waiting for beacon frame (BSSID: {AP_MAC}) on channel 48
+14:50:08  Trying broadcast probe requests...
+14:50:08  Injection is working!
+14:50:09  Found 1 AP 
+
+14:50:09  Trying directed probe requests...
+14:50:09  {AP_MAC} - channel: 0 - '{SSID}'
+14:50:10  Ping (min/avg/max): 0.355ms/6.718ms/54.806ms Power: -51.00
+14:50:10  29/30:  96%
+
+"""
+AIREPLAY_SILENT = """13:44:21  Trying broadcast probe requests...
+13:44:22  No Answer...
+13:44:22  Found 1 AP 
+
+13:44:22  Trying directed probe requests...
+13:44:22  AA:BB:CC:DD:EE:01 - channel: 1 - 'Neighbour'
+13:44:22   0/1:   0%
+13:44:28   0/30:   0%
+
+"""
+NM_STATES = "wlan0:connected\nlo:connected (externally)\np2p-dev-wlan0:disconnected\neth0:unavailable\n"
+
+
+def usb_adapter(state="unmanaged"):
+    """The MT7612U plugged in as wlan1, NetworkManager's state of it as given.
+    On a uConsole device/.. is the USB device, which holds idVendor and
+    idProduct; in a test system device is a folder, so its parent is the
+    interface's own folder."""
+    def change(system):
+        system.links.update({"/sys/class/net/wlan1/phy80211": "../../ieee80211/phy2",
+                             "/sys/class/net/wlan1/device/driver": "../../../../../../bus/usb/drivers/mt76x2u",
+                             "/sys/class/net/wlan1/device/subsystem": "../../../../../../bus/usb"})
+        system.files.update({"/sys/class/net/wlan1/idVendor": "0e8d\n", "/sys/class/net/wlan1/idProduct": "7612\n"})
+        system.commands["iw phy phy2 info"] = ok(IW_PHY2)
+        system.commands["nmcli -t -f DEVICE,STATE device"] = ok(NM_STATES.replace(
+            "p2p-dev-wlan0", f"wlan1:{state}\np2p-dev-wlan0"))
+    return change
+
+
 
 BLUETOOTH_SHOW = f"""Controller {BT_MAC} (public)
 	Manufacturer: 0x0131 (305)
@@ -394,7 +458,7 @@ def healthy_commands():
         "journalctl -k -b --no-pager -o short-monotonic": ok(KERNEL_LOG),
         "journalctl -k -b -p err --no-pager -o short-monotonic": ok(KERNEL_ERRORS),
         "journalctl -b -1 -n 40 --no-pager -o short-monotonic": ok(PREVIOUS_RUN),
-        "iw list": ok(IW_LIST),
+        "iw phy phy0 info": ok(IW_PHY0),
         "dkms status": ok(f"brcmfmac-nexmon/6.12.5, {RELEASE}, aarch64: installed (Original modules exist)\n"),
         "systemctl is-active bluetooth.service": ok("active\n"),
         "bluetoothctl show": ok(BLUETOOTH_SHOW),
@@ -418,7 +482,8 @@ def healthy_commands():
         "pgrep -u 1000 -x xfconfd": ok("1500\n"),
         "glxinfo": ok(GLXINFO),
         "gpg --homedir * --show-keys --with-colons *": ok(GPG_KEY),
-        "timedatectl show -p NTPSynchronized": ok("NTPSynchronized=yes\n"),
+        "timedatectl show -p Timezone -p NTP -p NTPSynchronized": ok("Timezone=Europe/Budapest\nNTP=yes\n"
+                                                                    "NTPSynchronized=yes\n"),
         "apt-cache policy linux-image-uconsole-rpi-v8": ok(policy(("linux-image-uconsole-rpi-v8", PKGVER, PKGVER))),
         UCONSOLE_POLICY: ok(policy(
             ("pinctrl", "20261215-1", "20261215-1"), ("uconsole-audio", "1.0", "1.0"),
@@ -527,6 +592,7 @@ def healthy_files():
         "/etc/lightdm/lightdm.conf.d/50-uconsole.conf": ("[LightDM]\nlogind-check-graphical=false\n\n"
                                                          "[Seat:*]\ngreeter-setup-script=/etc/lightdm/setup.sh\n"),
         "/etc/X11/Xsession.d/45uconsole-defaults": defaults_file("45uconsole-defaults"),
+        "/usr/lib/udev/rules.d/85-uconsole-usb-wifi.rules": defaults_file("85-uconsole-usb-wifi.rules"),
         # The settings service of kali's desktop, started with the session
         # script's folders.
         "/proc/1500/environ": "HOME=/home/kali\0XDG_CONFIG_DIRS=/etc/uconsole/xdg:/etc/xdg\0XDG_SESSION_TYPE=x11\0",
@@ -654,7 +720,8 @@ HEALTHY = {
     "gpio.lines": "OK SPI4 has GPIO 6 and 7, the backlight GPIO 9, the sound GPIO 12 and 13",
     "tools.pinctrl": "OK services run the packaged /usr/bin/pinctrl",
     "wifi.device": "OK Wi-Fi is connected (brcmfmac, nexmon firmware)",
-    "wifi.monitor": "OK the Wi-Fi driver offers monitor mode",
+    "wifi.monitor": "OK the Wi-Fi driver offers monitor mode; use it with wlan0 disconnected",
+    "wifi.adapters": "OK no other Wi-Fi adapter",
     "wifi.dkms": f"OK brcmfmac-nexmon built for {RELEASE}",
     "bluetooth.adapter": "OK the Bluetooth adapter is on",
     "fourg.modem": "OK the modem is switched off (switch it on with: sudo uconsole-4g enable)",
@@ -672,7 +739,7 @@ HEALTHY = {
                             "its key is valid until 2029-12-20"),
     "network.ifupdown": "OK NetworkManager manages eth0; no wait for a cable",
     "system.disk": "OK /: 40.9 GiB free of 58.2 GiB; /boot/firmware: 194.4 MiB free of 251.0 MiB",
-    "system.clock": "OK the clock is synchronised",
+    "system.clock": "OK the clock is synchronised over NTP; time zone Europe/Budapest",
 }
 
 FAILURES = []
@@ -975,12 +1042,47 @@ def main():
          {"wifi.device": "WARNING 2 firmware crashes since the start"},
          "WARNING     Wi-Fi: the Wi-Fi chip's firmware crashed 2 times since the last start; Wi-Fi dropped out each "
          "time until the driver restarted it.", exit_code=0)
+    # Kali's nexmon firmware halts when monitor mode comes up while wlan0 is
+    # connected: a crash at most 30 s after a monitor interface was added
+    # counts as such.
+    added = '[  600.000000] kali-raspberrypi kernel: brcmfmac: brcmf_mon_add_vif: Adding vif "wlan0mon"\n'
+    halted = "kali-raspberrypi kernel: ieee80211 phy1: brcmf_fw_crashed: Firmware has halted or crashed\n"
+    case("the Wi-Fi firmware crashed once, when monitor mode came up",
+         set_cmd("journalctl -k -b --no-pager -o short-monotonic",
+                 KERNEL_LOG + added + f"[  604.075517] {halted}"),
+         {"wifi.device": "WARNING 1 firmware crash since the start, 1 right after a monitor interface was added"},
+         "WARNING     Wi-Fi: the Wi-Fi chip's firmware crashed once since the last start; Wi-Fi dropped out until "
+         "the driver restarted it. It came right after a monitor interface was added: Kali's nexmon firmware halts "
+         "when monitor mode comes up while wlan0 is connected. Disconnect it first: nmcli device disconnect wlan0",
+         exit_code=0)
+    case("Wi-Fi firmware crashes, some when monitor mode came up",
+         set_cmd("journalctl -k -b --no-pager -o short-monotonic",
+                 KERNEL_LOG + f"[   18.388397] {halted}" + added + f"[  604.075517] {halted}"
+                 + f"[  645.500000] {halted}" + added.replace("600.000000", "700.000000") + f"[  701.000000] {halted}"),
+         {"wifi.device": "WARNING 4 firmware crashes since the start, 2 right after a monitor interface was added"},
+         "WARNING     Wi-Fi: the Wi-Fi chip's firmware crashed 4 times since the last start; Wi-Fi dropped out each "
+         "time until the driver restarted it. 2 of them came right after a monitor interface was added: Kali's nexmon "
+         "firmware halts when monitor mode comes up while wlan0 is connected. Disconnect it first: nmcli device "
+         "disconnect wlan0", exit_code=0)
+    case("a USB Wi-Fi adapter that NetworkManager leaves alone", usb_adapter(),
+         {"wifi.adapters": "OK wlan1 (USB 0e8d:7612, mt76x2u), monitor mode, left to you"}, exit_code=0)
+    case("a USB Wi-Fi adapter that NetworkManager holds", usb_adapter("disconnected"),
+         {"wifi.adapters": "WARNING NetworkManager holds wlan1"},
+         "WARNING     Wi-Fi: NetworkManager still uses the USB Wi-Fi adapter wlan1, so it is not free for monitor "
+         "mode and packet injection. Plug it in again.", exit_code=0)
+    case("a USB Wi-Fi adapter that NetworkManager holds, without uconsole-defaults' rule",
+         all_of(usb_adapter("disconnected"), drop_file("/usr/lib/udev/rules.d/85-uconsole-usb-wifi.rules")),
+         {"wifi.adapters": "OK wlan1 (USB 0e8d:7612, mt76x2u), monitor mode, NetworkManager: disconnected"},
+         exit_code=0)
+    case("a USB Wi-Fi adapter without monitor mode",
+         all_of(usb_adapter(), set_cmd("iw phy phy2 info", IW_PHY2.replace("\t\t * monitor\n", ""))),
+         {"wifi.adapters": "OK wlan1 (USB 0e8d:7612, mt76x2u), no monitor mode, left to you"}, exit_code=0)
     case("Wi-Fi is not connected",
          all_of(set_cmd("nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device",
                         "wlan0:wifi:disconnected:\neth0:ethernet:unavailable:\n"),
                 set_cmd("nmcli -t -f TYPE,CONNECTION device", "wifi:\nethernet:\n")),
          {"wifi.device": "WARNING wlan0 is disconnected"}, exit_code=0)
-    case("no monitor mode", set_cmd("iw list", IW_LIST.replace("\t\t * monitor\n", "")),
+    case("no monitor mode", set_cmd("iw phy phy0 info", IW_PHY0.replace("\t\t * monitor\n", "")),
          {"wifi.monitor": "PROBLEM no monitor mode"}, exit_code=1)
     case("the nexmon driver is not built for the kernel",
          set_cmd("dkms status", f"brcmfmac-nexmon/6.12.5, {RELEASE}, aarch64: built\n"),
@@ -1139,7 +1241,15 @@ def main():
                  "Mounted on       1B-blocks       Avail\n/              62483226624 43969626112\n"
                  "/boot/firmware   263240192    41943040\n"),
          {"system.disk": "WARNING the boot partition has only 40.0 MiB free"}, exit_code=0)
-    case("the clock is not synchronised", set_cmd("timedatectl show -p NTPSynchronized", "NTPSynchronized=no\n"),
+    case("the time zone has no name, as the Time and Date window leaves it",
+         all_of(set_cmd("timedatectl show -p Timezone -p NTP -p NTPSynchronized",
+                        "Timezone=\nNTP=yes\nNTPSynchronized=yes\n"), set_file("/etc/timezone", "Europe/Budapest\n")),
+         {"system.clock": "WARNING the time zone has no name"},
+         "WARNING     Clock: /etc/localtime is a copy of a time zone file instead of a link to one, as the Time and Date "
+         "window leaves it, so systemd cannot name the time zone. Set it again: sudo timedatectl set-timezone "
+         "Europe/Budapest", exit_code=0)
+    case("the clock is not synchronised", set_cmd("timedatectl show -p Timezone -p NTP -p NTPSynchronized",
+                                                  "Timezone=Europe/Budapest\nNTP=yes\nNTPSynchronized=no\n"),
          {"system.clock": "WARNING NTPSynchronized=no"}, exit_code=0)
 
     def not_root(system):
@@ -1255,6 +1365,141 @@ def main():
            "Scroll Lock"])), module.locks_lit((0, [])), module.locks_lit(None))
     expect("lock keys among the lit lights", got == (["Caps Lock"], ["Num Lock", "Caps Lock", "Scroll Lock"], [], []),
            repr(got))
+
+    # The guided Wi-Fi step, run on test systems: wlan0 with Kali's nexmon
+    # firmware, and the USB adapter, tuned to wlan0's access point.
+    def module_system(*changes):
+        system = TestSystem()
+        for change in changes:
+            change(system)
+        where = tempfile.mkdtemp(prefix="uconsole-check-test-")
+        system.build(where)
+        return module.System(root=os.path.join(where, "root"), path=os.path.join(where, "bin"), euid=0, now=NOW,
+                             test=True), where
+
+    def commands(**outputs):
+        def change(system):
+            for command, out in outputs.items():
+                system.commands[command] = ok(out)
+        return change
+
+    wlan0_step = commands(**{"nmcli device disconnect wlan0": "Device 'wlan0' successfully disconnected.\n",
+                             "iw phy phy0 interface add uccmon0 type monitor": "",
+                             "ip link set uccmon0 up": "", "ip link set uccmon0 down": "", "iw dev uccmon0 del": "",
+                             "nmcli device connect wlan0": "Device 'wlan0' successfully activated.\n",
+                             "nmcli -t -f DEVICE,STATE device": NM_STATES,
+                             "journalctl -k --since * --no-pager":
+                                 'Dec 23 13:13:15 kali-raspberrypi kernel: brcmfmac: brcmf_mon_add_vif: Adding vif '
+                                 '"uccmon0"\n'})
+    captured = set_file("/sys/class/net/uccmon0/statistics/rx_packets", "894\n")
+    for name, changes, want in (
+            ("monitor mode with wlan0 disconnected", (wlan0_step, captured),
+             ("OK", "monitor mode captured 894 frames in 5 s with wlan0 disconnected; Wi-Fi reconnected", None)),
+            ("the firmware crashed", (wlan0_step, captured, commands(**{
+                "journalctl -k --since * --no-pager": f"Dec 23 13:12:49 {halted}"})),
+             ("PROBLEM", "the Wi-Fi firmware crashed in monitor mode",
+              "Wi-Fi: the Wi-Fi chip's firmware crashed in monitor mode, although wlan0 was disconnected.")),
+            ("no monitor interface", (wlan0_step,),
+             ("PROBLEM", "no monitor interface",
+              "Wi-Fi: no monitor interface could be set up on the uConsole's Wi-Fi; the details show why.")),
+            ("nothing captured", (wlan0_step, set_file("/sys/class/net/uccmon0/statistics/rx_packets", "0\n")),
+             ("PROBLEM", "monitor mode captured nothing in 5 s",
+              "Wi-Fi: monitor mode captured no traffic in 5 seconds."))):
+        s, where = module_system(*changes)
+        try:
+            got = module.monitor_on_wlan0(s, "phy0")[:3]
+            ran = [" ".join(c.argv) for c in s.commands]
+        finally:
+            shutil.rmtree(where)
+        expect(f"guided Wi-Fi step on wlan0: {name}", got == want, repr(got))
+        if name == "monitor mode with wlan0 disconnected":
+            # wlan0 is disconnected before the monitor interface comes up,
+            # and connected again after it is gone.
+            expect("guided Wi-Fi step on wlan0: the commands, in order", ran[:7] == [
+                "nmcli device disconnect wlan0", "iw phy phy0 interface add uccmon0 type monitor",
+                "ip link set uccmon0 up", "ip link set uccmon0 down", "iw dev uccmon0 del",
+                "nmcli device connect wlan0", "nmcli -t -f DEVICE,STATE device"]
+                and ran[-1].startswith("journalctl -k --since @"), repr(ran))
+
+    adapter_step = commands(**{"ip link set wlan1 down": "", "iw phy phy2 interface add uccmon1 type monitor": "",
+                               "ip link set uccmon1 up": "", "iw dev uccmon1 set freq 5240": "",
+                               "ip link set uccmon1 down": "", "iw dev uccmon1 del": "",
+                               f"aireplay-ng --test -a {AP_MAC} uccmon1": AIREPLAY_WORKING})
+    adapter_rx = set_file("/sys/class/net/uccmon1/statistics/rx_packets", "2397\n")
+    link = (AP_MAC, "5240")
+    for name, changes, link_given, want in (
+            ("monitor mode and injection", (usb_adapter(), adapter_step, adapter_rx), link,
+             ("OK", "monitor mode captured 2397 frames in 5 s on 5240 MHz; injection works: 29 of 30 probe requests "
+                    "answered", None)),
+            ("injection without answers", (usb_adapter(), adapter_step, adapter_rx, commands(**{
+                f"aireplay-ng --test -a {AP_MAC} uccmon1": AIREPLAY_SILENT})), link,
+             ("PROBLEM", "monitor mode captured 2397 frames in 5 s on 5240 MHz; injection does not work: 0 of 30 probe "
+                         "requests answered",
+              "Wi-Fi: packet injection does not work on wlan1: wlan0's access point answered none of its probe "
+              "requests.")),
+            ("wlan0 not connected", (usb_adapter(), adapter_step, adapter_rx), None,
+             ("OK", "monitor mode captured 2397 frames in 5 s; injection not tested, wlan0 has no access point to "
+                    "aim at", None)),
+            ("held by NetworkManager", (usb_adapter("disconnected"), adapter_step, adapter_rx), link,
+             ("WARNING", "not tested, NetworkManager uses wlan1",
+              "Wi-Fi: NetworkManager uses wlan1, so its monitor mode and packet injection were not tested. Plug it in "
+              "again, or release it: sudo nmcli device set wlan1 managed no"))):
+        s, where = module_system(*changes)
+        try:
+            got = module.monitor_on_adapter(s, "wlan1", "phy2", link_given)[:3]
+            ran = [" ".join(c.argv) for c in s.commands]
+        finally:
+            shutil.rmtree(where)
+        expect(f"guided Wi-Fi step on a USB adapter: {name}", got == want, repr(got))
+        if name == "monitor mode and injection":
+            # The adapter's own interface goes down, the monitor interface is
+            # tuned to wlan0's access point, and is gone at the end.
+            expect("guided Wi-Fi step on a USB adapter: the commands, in order", ran == [
+                "nmcli -t -f DEVICE,STATE device", "ip link set wlan1 down",
+                "iw phy phy2 interface add uccmon1 type monitor", "ip link set uccmon1 up",
+                "iw dev uccmon1 set freq 5240", f"aireplay-ng --test -a {AP_MAC} uccmon1",
+                "ip link set uccmon1 down", "iw dev uccmon1 del"], repr(ran))
+
+    s, where = module_system(commands(**{"iw dev wlan0 link": IW_LINK}))
+    try:
+        got = module.wlan0_link(s)
+    finally:
+        shutil.rmtree(where)
+    expect("wlan0's access point", got == (AP_MAC, "5240"), repr(got))
+    # The guided 4G step: mmcli -m of the uConsole's SIM7600G-H without a SIM
+    # card, and of one that is registered.
+    mmcli_failed = """  --------------------------------
+  Hardware |      manufacturer: SIMCOM INCORPORATED
+           |             model: SIMCOM_SIM7600G-H
+           | firmware revision: LE20B04SIM7600G22
+           |            plugin: simtech
+  --------------------------------
+  Status   |             state: failed
+           |     failed reason: sim-missing
+           |       power state: on
+"""
+    mmcli_registered = mmcli_failed.replace("state: failed\n           |     failed reason: sim-missing\n",
+                                            "state: registered\n")
+    for name, args, want in (
+            ("no SIM card", (5.2, 3.0, mmcli_failed),
+             ("WARNING", "the modem appeared after 5 s and switched off again; ModemManager: failed, sim-missing",
+              "4G extension: the modem switches on and off, but ModemManager reports it failed: there is no SIM card "
+              "in it.")),
+            ("registered", (5.2, 3.0, mmcli_registered),
+             ("OK", "the modem appeared after 5 s and switched off again; ModemManager: registered", None)),
+            ("failed without a reason", (5.2, 3.0, mmcli_failed.replace("           |     failed reason: sim-missing\n", "")),
+             ("WARNING", "the modem appeared after 5 s and switched off again; ModemManager: failed, no reason given",
+              "4G extension: the modem switches on and off, but ModemManager reports it failed: it gives no reason.")),
+            ("no modem", (None, None, ""),
+             ("PROBLEM", "the modem did not appear in 60 s",
+              "4G extension: the modem did not appear after switching it on.")),
+            ("still on", (5.2, None, mmcli_registered),
+             ("WARNING", "the modem appeared, but did not switch off",
+              "4G extension: the modem works but did not switch off when asked."))):
+        got = module.fourg_result(*args)
+        expect(f"guided 4G step: {name}", got == want, repr(got))
+    expect("aireplay-ng's answers", (module.parse_aireplay(AIREPLAY_WORKING), module.parse_aireplay(AIREPLAY_SILENT))
+           == ((True, 29, 30), (False, 0, 30)), "")
 
     # The events of the trackball or trackpad step, as Linux sends them
     # (linux/input-event-codes.h: EV_KEY 1, EV_REL 2, REL_X 0, REL_Y 1,

@@ -56,10 +56,6 @@ in [packages/](packages/), and both are published with [apt/](apt/).
 
 ## Open work
 
-- The image of these sources has not been tried on a uConsole yet. In
-  particular, speaker and headphone switching was tried there only with
-  Kali's unpackaged `pinctrl` in `/usr/local/bin`, which the image build
-  removes, not with the `pinctrl` package.
 - The window manager runs with XPresent vsync (set by `uconsole-defaults`),
   because Mesa 26.3 does not offer `GLX_EXT_texture_from_pixmap` on the CM4, whose display device has
   no render node (Mesa commit `bfd87ea6`, "loader: Split
@@ -72,4 +68,17 @@ in [packages/](packages/), and both are published with [apt/](apt/).
 - The Wi-Fi firmware (Kali's nexmon 7.45.206) crashed three times in one
   of six starts of a uConsole, and the driver restarted it each time.
   `uconsole-check` counts such crashes at every start.
+- Monitor mode on the uConsole's own Wi-Fi works only with wlan0
+  disconnected: Kali's nexmon firmware 7.45.206 halts as soon as monitor
+  mode comes up while wlan0 is connected (here to a 5 GHz access point,
+  80 MHz wide), and the driver restarts it. The fix belongs in Kali's
+  `firmware-nexmon`. `uconsole-check`'s guided test disconnects wlan0
+  first, and its check says which crashes monitor mode caused.
+- Kali's Time and Date window (`time-admin`, from `gnome-system-tools`,
+  which `kali-desktop-xfce` recommends) knows only `ntpd`: it shows the
+  clock as set by hand although `systemd-timesyncd` keeps it synchronised,
+  and setting a time zone in it replaces the `/etc/localtime` link with a
+  copy, whose zone systemd cannot name. The fix belongs in Kali;
+  `uconsole-check` warns about such a copy and gives the command that
+  sets the zone again.
 - ClockworkPi's 4G helper reports that the modem is off before it is.

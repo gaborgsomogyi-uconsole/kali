@@ -1,3 +1,11 @@
+uconsole-defaults (1.1) kali; urgency=medium
+
+  * A udev rule tells NetworkManager to leave USB Wi-Fi adapters alone,
+    so that they stay free for monitor mode and packet injection; the
+    postinst applies it to the adapters plugged in already.
+
+ -- Gabor Somogyi <18561820+gaborgsomogyi@users.noreply.github.com>  Wed, 23 Dec 2026 14:00:00 +0000
+
 uconsole-defaults (1.0) kali; urgency=medium
 
   * Default settings of the uConsole's Xfce desktop in /etc/uconsole/xdg,

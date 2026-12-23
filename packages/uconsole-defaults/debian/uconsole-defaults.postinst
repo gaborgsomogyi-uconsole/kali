@@ -1,0 +1,13 @@
+#!/bin/sh
+set -e
+
+# udev applies the USB Wi-Fi rule to adapters as they are plugged in; a
+# change event applies it to those plugged in already, and NetworkManager
+# then lets go of them. In a chroot, as in an image build, udev is not
+# running and nothing is plugged in.
+if [ "$1" = configure ] && [ -S /run/udev/control ] && command -v udevadm >/dev/null; then
+	udevadm control --reload-rules || true
+	udevadm trigger --action=change --subsystem-match=net --property-match=DEVTYPE=wlan || true
+fi
+
+#DEBHELPER#

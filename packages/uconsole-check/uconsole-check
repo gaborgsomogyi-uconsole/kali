@@ -24,7 +24,7 @@ import time
 import wave
 import xml.etree.ElementTree as ET
 
-VERSION = "1.3"
+VERSION = "1.4"
 
 REPO_URL = "https://gaborgsomogyi-uconsole.github.io/apt"
 SOURCES_FILE = "/etc/apt/sources.list.d/gaborgsomogyi-uconsole.sources"
@@ -42,6 +42,21 @@ UCONSOLE_PACKAGES = (
 )
 FOURG_PACKAGE = "uconsole-4g-util-cm4"
 FOURG_USB_ID = "1e0e:9001"
+# ModemManager's reasons for a failed modem, as mmcli names them
+# (ModemManager-enums.h: MMModemStateFailedReason).
+MODEM_FAILED_REASONS = {
+    "sim-missing": "there is no SIM card in it",
+    "sim-error": "its SIM card cannot be used, for example because it is locked for good",
+    "unknown-capabilities": "it reports capabilities that ModemManager does not know",
+    "esim-without-profiles": "its eSIM has no profile",
+}
+# uconsole-defaults' udev rule, which tells NetworkManager to leave USB Wi-Fi
+# adapters alone.
+USB_WIFI_RULE = "/usr/lib/udev/rules.d/85-uconsole-usb-wifi.rules"
+# Kali's nexmon firmware (7.45.206) halts as soon as monitor mode comes up
+# while wlan0 is connected; a crash at most this many seconds after a monitor
+# interface was added counts as such.
+MONITOR_CRASH_SECONDS = 30
 KALI_KERNEL_PIN = "/etc/apt/preferences.d/uconsole-kernel"
 KALI_KERNEL_PIN_LINES = (
     "Package: linux-image-* linux-headers-* linux-kbuild-*",
@@ -236,6 +251,11 @@ class System:
 
     def p(self, path):
         return self.root + path
+
+    def sleep(self, seconds):
+        """Waits, except on a test system."""
+        if not self.test:
+            time.sleep(seconds)
 
     def read(self, path, default=None):
         try:
@@ -1206,6 +1226,52 @@ def check_pinctrl_path(s):
 
 # ------------------------------------------------------------------- Wi-Fi
 
+def firmware_crashes(log):
+    """The times of the Wi-Fi firmware's crashes in a short-monotonic kernel
+    log, and those of them that came at most MONITOR_CRASH_SECONDS after a
+    monitor interface was added."""
+    crashes = re.findall(r"^\[\s*(\d+\.\d+)\].*Firmware has halted or crashed", log, re.M)
+    added = [float(t) for t in re.findall(r"^\[\s*(\d+\.\d+)\].*brcmf_mon_add_vif: Adding vif", log, re.M)]
+    after = [c for c in crashes if any(0 <= float(c) - a <= MONITOR_CRASH_SECONDS for a in added)]
+    return crashes, after
+
+
+def nm_device_states(s):
+    """{interface: its state in NetworkManager}."""
+    c = s.run(["nmcli", "-t", "-f", "DEVICE,STATE", "device"])
+    return dict(line.split(":", 1) for line in c.stdout.splitlines() if ":" in line)
+
+
+def phy_modes(s, phy):
+    """The interface modes a Wi-Fi radio offers, and the iw command that told."""
+    c = s.run(["iw", "phy", phy, "info"])
+    block = re.search(r"Supported interface modes:\n((?:\t\t \* .*\n)+)", c.stdout)
+    return (re.findall(r"\* (.+)", block.group(1)) if block else []), c
+
+
+def wifi_adapters(s):
+    """The Wi-Fi adapters besides wlan0: [(interface, driver, phy, bus, USB ids)]."""
+    found = []
+    for name in s.listdir("/sys/class/net"):
+        base = f"/sys/class/net/{name}"
+        if name == "wlan0" or not s.exists(f"{base}/phy80211"):
+            continue
+        bus = os.path.basename(s.readlink(f"{base}/device/subsystem") or "") or "?"
+        ids = ""
+        if bus == "usb":
+            # The adapter's interface is the net device's parent, the USB device its parent.
+            vendor = (s.read(f"{base}/device/../idVendor") or "").strip()
+            product = (s.read(f"{base}/device/../idProduct") or "").strip()
+            ids = f"{vendor}:{product}" if vendor and product else ""
+        found.append((name, os.path.basename(s.readlink(f"{base}/device/driver") or "") or "?",
+                      os.path.basename(s.readlink(f"{base}/phy80211") or ""), bus, ids))
+    return found
+
+
+def adapter_name(name, driver, bus, ids):
+    return f"{name} ({' '.join(p for p in (bus.upper() if bus == 'usb' else bus, ids) if p)}, {driver})"
+
+
 @check("wifi.device", "Wi-Fi")
 def check_wifi(s):
     if not s.exists("/sys/class/net/wlan0"):
@@ -1220,7 +1286,7 @@ def check_wifi(s):
             state = f[2]
     log = kernel_log(s)
     fw = re.findall(r"Firmware: (BCM\S+ wl0: .*)", log.stdout) if log.ok else []
-    crashes = re.findall(r"^\[\s*(\d+\.\d+)\].*Firmware has halted or crashed", log.stdout, re.M) if log.ok else []
+    crashes, after_monitor = firmware_crashes(log.stdout) if log.ok else ([], [])
     details = [f"driver: {driver}", f"firmware: {fw[-1] if fw else '(not in the kernel log)'}",
                f"NetworkManager state: {state}"] + nm.describe()
     if crashes:
@@ -1229,9 +1295,16 @@ def check_wifi(s):
         return Result("wifi.device", "Wi-Fi", PROBLEM, f"wlan0 uses {driver}",
                       f"Wi-Fi: wlan0 has the driver {driver} instead of brcmfmac.", details)
     if crashes:
-        return Result("wifi.device", "Wi-Fi", WARNING, f"{len(crashes)} firmware crashes since the start",
-                      f"Wi-Fi: the Wi-Fi chip's firmware crashed {len(crashes)} times since the last start; "
-                      "Wi-Fi dropped out each time until the driver restarted it.", details)
+        n, m = len(crashes), len(after_monitor)
+        line = ("1 firmware crash" if n == 1 else f"{n} firmware crashes") + " since the start"
+        summary = (f"Wi-Fi: the Wi-Fi chip's firmware crashed {'once' if n == 1 else f'{n} times'} since the last "
+                   "start; Wi-Fi dropped out " + ("" if n == 1 else "each time ") + "until the driver restarted it.")
+        if m:
+            line += f", {m} right after a monitor interface was added"
+            summary += (f" {'It' if n == 1 else 'All of them' if m == n else f'{m} of them'} came right after a "
+                        "monitor interface was added: Kali's nexmon firmware halts when monitor mode comes up while "
+                        "wlan0 is connected. Disconnect it first: nmcli device disconnect wlan0")
+        return Result("wifi.device", "Wi-Fi", WARNING, line, summary, details)
     if state != "connected":
         return Result("wifi.device", "Wi-Fi", WARNING, f"wlan0 is {state}",
                       "Wi-Fi: Wi-Fi is not connected to a network.", details)
@@ -1241,18 +1314,45 @@ def check_wifi(s):
 
 @check("wifi.monitor", "Wi-Fi")
 def check_monitor(s):
-    c = s.run(["iw", "list"])
+    phy = os.path.basename(s.readlink("/sys/class/net/wlan0/phy80211") or "")
+    if not phy:
+        return Result("wifi.monitor", "Wi-Fi", NOT_CHECKED, "no wlan0",
+                      "Wi-Fi: monitor mode was not checked, the Wi-Fi chip is not detected.")
+    modes, c = phy_modes(s, phy)
     if c.missing:
         return Result("wifi.monitor", "Wi-Fi", NOT_CHECKED, "iw is not installed",
                       "Wi-Fi: monitor mode was not checked, iw is not installed.")
-    block = re.search(r"Supported interface modes:\n((?:\t\t \* .*\n)+)", c.stdout)
-    modes = re.findall(r"\* (\S+)", block.group(1)) if block else []
     if "monitor" not in modes:
         return Result("wifi.monitor", "Wi-Fi", PROBLEM, "no monitor mode",
                       "Wi-Fi: monitor mode is not available, so capturing Wi-Fi traffic does not work "
                       "(Kali's nexmon driver or firmware is missing).", c.describe())
-    return Result("wifi.monitor", "Wi-Fi", OK, "the Wi-Fi driver offers monitor mode",
-                  details=["modes: " + ", ".join(modes)])
+    return Result("wifi.monitor", "Wi-Fi", OK, "the Wi-Fi driver offers monitor mode; use it with wlan0 disconnected",
+                  details=[f"{phy} modes: " + ", ".join(modes),
+                           "Kali's nexmon firmware halts when monitor mode comes up while wlan0 is connected"])
+
+
+@check("wifi.adapters", "Wi-Fi")
+def check_adapters(s):
+    adapters = wifi_adapters(s)
+    if not adapters:
+        return Result("wifi.adapters", "Wi-Fi", OK, "no other Wi-Fi adapter")
+    states = nm_device_states(s)
+    rule = s.exists(USB_WIFI_RULE)
+    parts, details, held = [], [], []
+    for name, driver, phy, bus, ids in adapters:
+        modes, c = phy_modes(s, phy)
+        state = states.get(name, "?")
+        parts.append(adapter_name(name, driver, bus, ids)
+                     + (", monitor mode" if "monitor" in modes else ", no monitor mode")
+                     + (", left to you" if state == "unmanaged" else f", NetworkManager: {state}"))
+        details += [f"{name}: {phy}, modes: {', '.join(modes) or '?'}; NetworkManager: {state}"] + c.describe()
+        if bus == "usb" and rule and state != "unmanaged":
+            held.append(name)
+    if held:
+        return Result("wifi.adapters", "Wi-Fi", WARNING, "NetworkManager holds " + ", ".join(held),
+                      "Wi-Fi: NetworkManager still uses the USB Wi-Fi adapter " + ", ".join(held) + ", so it is not "
+                      "free for monitor mode and packet injection. Plug it in again.", details)
+    return Result("wifi.adapters", "Wi-Fi", OK, "; ".join(parts), details=details)
 
 
 @check("wifi.dkms", "Wi-Fi", static=True)
@@ -1727,13 +1827,25 @@ def check_disk(s):
 
 @check("system.clock", "Clock")
 def check_clock(s):
-    c = s.run(["timedatectl", "show", "-p", "NTPSynchronized"])
-    value = c.stdout.strip().partition("=")[2]
-    if value != "yes":
-        return Result("system.clock", "Clock", WARNING, f"NTPSynchronized={value or '?'}",
+    c = s.run(["timedatectl", "show", "-p", "Timezone", "-p", "NTP", "-p", "NTPSynchronized"])
+    props = dict(line.split("=", 1) for line in c.stdout.splitlines() if "=" in line)
+    details = c.describe()
+    if s.exists("/usr/bin/time-admin"):
+        details.append("the Time and Date window (time-admin) shows the clock as set by hand: it knows only ntpd, "
+                       "not systemd-timesyncd")
+    if props.get("NTPSynchronized") != "yes":
+        return Result("system.clock", "Clock", WARNING, f"NTPSynchronized={props.get('NTPSynchronized') or '?'}",
                       "Clock: the clock is not synchronised, so downloads and updates may fail with certificate "
-                      "errors.", c.describe())
-    return Result("system.clock", "Clock", OK, "the clock is synchronised", details=c.describe())
+                      "errors.", details)
+    zone = props.get("Timezone", "")
+    if not zone:
+        named = (s.read("/etc/timezone") or "").strip()
+        return Result("system.clock", "Clock", WARNING, "the time zone has no name",
+                      "Clock: /etc/localtime is a copy of a time zone file instead of a link to one, as the Time and "
+                      "Date window leaves it, so systemd cannot name the time zone. Set it again: sudo timedatectl "
+                      f"set-timezone {named or '<zone from: timedatectl list-timezones>'}", details)
+    return Result("system.clock", "Clock", OK, f"the clock is synchronised over NTP; time zone {zone}",
+                  details=details)
 
 
 # ------------------------------------------------------------- the report
@@ -1995,6 +2107,133 @@ def quiet_terminal():
         return lambda: None
 
 
+def wlan0_link(s):
+    """(BSSID, frequency in MHz) of wlan0's access point, or None."""
+    c = s.run(["iw", "dev", "wlan0", "link"])
+    bssid = re.search(r"^Connected to ([0-9a-f:]{17})", c.stdout, re.M)
+    freq = re.search(r"^\s*freq: (\d+)", c.stdout, re.M)
+    return (bssid.group(1), freq.group(1)) if bssid and freq else None
+
+
+def parse_aireplay(text):
+    """From aireplay-ng --test's output: whether it saw injection work, and
+    how many of its directed probe requests the access point answered."""
+    progress = re.findall(r"(\d+)/(\d+):\s+\d+%", text)
+    answered, sent = (int(progress[-1][0]), int(progress[-1][1])) if progress else (0, 0)
+    return "Injection is working!" in text, answered, sent
+
+
+def rx_packets(s, interface):
+    text = (s.read(f"/sys/class/net/{interface}/statistics/rx_packets") or "").strip()
+    return int(text) if text.isdigit() else None
+
+
+def monitor_on_wlan0(s, phy):
+    """Monitor mode on the uConsole's own Wi-Fi: wlan0 is disconnected first,
+    as Kali's nexmon firmware needs, and connected again at the end. Returns
+    status, line, summary and details."""
+    start = int(time.time())
+    details = s.run(["nmcli", "device", "disconnect", "wlan0"], timeout=30).describe()
+    packets = None
+    try:
+        for argv in (["iw", "phy", phy, "interface", "add", "uccmon0", "type", "monitor"],
+                     ["ip", "link", "set", "uccmon0", "up"]):
+            details += s.run(argv).describe()
+        s.sleep(5)
+        packets = rx_packets(s, "uccmon0")
+    finally:
+        if s.exists("/sys/class/net/uccmon0"):
+            details += s.run(["ip", "link", "set", "uccmon0", "down"]).describe()
+            details += s.run(["iw", "dev", "uccmon0", "del"]).describe()
+        details += s.run(["nmcli", "device", "connect", "wlan0"], timeout=60).describe()
+    back = wait_for(lambda: nm_device_states(s).get("wlan0"), "connected", 30)
+    log = s.run(["journalctl", "-k", "--since", f"@{start}", "--no-pager"])
+    details += [line for line in log.stdout.splitlines() if "brcmf" in line][-20:]
+    if "Firmware has halted or crashed" in log.stdout:
+        return (PROBLEM, "the Wi-Fi firmware crashed in monitor mode",
+                "Wi-Fi: the Wi-Fi chip's firmware crashed in monitor mode, although wlan0 was disconnected.", details)
+    if packets is None:
+        return (PROBLEM, "no monitor interface",
+                "Wi-Fi: no monitor interface could be set up on the uConsole's Wi-Fi; the details show why.", details)
+    if back is None:
+        return (PROBLEM, f"monitor mode captured {packets} frames; Wi-Fi did not reconnect",
+                "Wi-Fi: after the monitor mode test the Wi-Fi did not reconnect. Reconnect it: "
+                "nmcli device connect wlan0", details)
+    if packets == 0:
+        return (PROBLEM, "monitor mode captured nothing in 5 s",
+                "Wi-Fi: monitor mode captured no traffic in 5 seconds.", details)
+    return OK, f"monitor mode captured {packets} frames in 5 s with wlan0 disconnected; Wi-Fi reconnected", None, details
+
+
+def monitor_on_adapter(s, name, phy, link):
+    """Monitor mode and packet injection on another Wi-Fi adapter, tuned to
+    the frequency of wlan0's access point (link), at which aireplay-ng --test
+    aims its probe requests. Returns status, line, summary and details."""
+    state = nm_device_states(s).get(name)
+    if state and state != "unmanaged":
+        return (WARNING, f"not tested, NetworkManager uses {name}",
+                f"Wi-Fi: NetworkManager uses {name}, so its monitor mode and packet injection were not tested. "
+                f"Plug it in again, or release it: sudo nmcli device set {name} managed no", [])
+    details = s.run(["ip", "link", "set", name, "down"]).describe()
+    packets, inject = None, None
+    try:
+        for argv in (["iw", "phy", phy, "interface", "add", "uccmon1", "type", "monitor"],
+                     ["ip", "link", "set", "uccmon1", "up"]):
+            details += s.run(argv).describe()
+        if link:
+            details += s.run(["iw", "dev", "uccmon1", "set", "freq", link[1]]).describe()
+        s.sleep(5)
+        packets = rx_packets(s, "uccmon1")
+        if link and packets is not None:
+            inject = s.run(["aireplay-ng", "--test", "-a", link[0], "uccmon1"], timeout=90)
+            details += inject.describe()
+    finally:
+        if s.exists("/sys/class/net/uccmon1"):
+            details += s.run(["ip", "link", "set", "uccmon1", "down"]).describe()
+            details += s.run(["iw", "dev", "uccmon1", "del"]).describe()
+    if packets is None:
+        return (PROBLEM, "no monitor interface",
+                f"Wi-Fi: no monitor interface could be set up on {name}; the details show why.", details)
+    line = f"monitor mode captured {packets} frames in 5 s" + (f" on {link[1]} MHz" if link else "")
+    if packets == 0:
+        return PROBLEM, line, f"Wi-Fi: monitor mode on {name} captured no traffic in 5 seconds.", details
+    if not link:
+        return OK, line + "; injection not tested, wlan0 has no access point to aim at", None, details
+    if inject.missing:
+        return OK, line + "; injection not tested, aireplay-ng is not installed", None, details
+    working, answered, sent = parse_aireplay(inject.stdout)
+    if not working and not answered:
+        return (PROBLEM, line + f"; injection does not work: {answered} of {sent} probe requests answered",
+                f"Wi-Fi: packet injection does not work on {name}: wlan0's access point answered none of its "
+                "probe requests.", details)
+    return OK, line + f"; injection works: {answered} of {sent} probe requests answered", None, details
+
+
+def modem_state(text):
+    """The modem's state, and the reason when it failed, from mmcli -m."""
+    state = re.search(r"\|\s+state: (\S+)", text)
+    reason = re.search(r"\|\s+failed reason: (\S+)", text)
+    return (state.group(1) if state else None), (reason.group(1) if reason else None)
+
+
+def fourg_result(appeared, gone, mmcli):
+    """Status, line and summary of the 4G step: appeared and gone are the
+    seconds the modem took to show up and to go away again, or None; mmcli
+    is what mmcli -m said about it."""
+    if appeared is None:
+        return PROBLEM, "the modem did not appear in 60 s", "4G extension: the modem did not appear after switching it on."
+    if gone is None:
+        return (WARNING, "the modem appeared, but did not switch off",
+                "4G extension: the modem works but did not switch off when asked.")
+    state, reason = modem_state(mmcli)
+    line = f"the modem appeared after {appeared:.0f} s and switched off again"
+    if state == "failed":
+        return (WARNING, line + f"; ModemManager: failed, {reason or 'no reason given'}",
+                "4G extension: the modem switches on and off, but ModemManager reports it failed: "
+                f"{MODEM_FAILED_REASONS.get(reason, reason or 'it gives no reason')}.")
+    return OK, line + f"; ModemManager: {state or 'state unknown'}", None
+
+
 def interactive(s):
     g = Guide(s)
     say = g.say
@@ -2248,36 +2487,23 @@ def interactive(s):
                      "Bluetooth: a search found no device nearby; make one discoverable and try again.",
                      c.describe(20))
 
-    # Wi-Fi monitor mode
+    # Wi-Fi monitor mode and packet injection
     say("")
-    say("[10/11] Wi-Fi monitor mode")
+    say("[10/11] Wi-Fi monitor mode and packet injection")
     phy = os.path.basename(s.readlink("/sys/class/net/wlan0/phy80211") or "")
     if s.euid != 0 or not phy:
         g.skipped("ask.monitor", "Wi-Fi", "it needs root and a Wi-Fi chip")
-    elif not g.start("This drops the Wi-Fi connection for about 10 seconds. Run it?"):
+    elif not g.start("Kali's Wi-Fi firmware takes monitor mode only with the Wi-Fi disconnected: this disconnects it "
+                     "for about 30 seconds, then connects it again. Run it?"):
         g.skipped("ask.monitor", "Wi-Fi")
     else:
-        details = []
-        try:
-            for argv in (["iw", "phy", phy, "interface", "add", "uccmon0", "type", "monitor"],
-                         ["ip", "link", "set", "uccmon0", "up"]):
-                details += s.run(argv).describe()
-            time.sleep(5)
-            packets = int((s.read("/sys/class/net/uccmon0/statistics/rx_packets") or "0").strip() or 0)
-        finally:
-            details += s.run(["ip", "link", "set", "uccmon0", "down"]).describe()
-            details += s.run(["iw", "dev", "uccmon0", "del"]).describe()
-        back = wait_for(lambda: any(line.startswith("wlan0:") and ":connected" in line for line in
-                                    s.run(["nmcli", "-t", "-f", "DEVICE,STATE", "device"]).stdout.splitlines()),
-                        True, 30)
-        if packets > 0 and back is not None:
-            g.record("ask.monitor", "Wi-Fi", OK, f"monitor mode captured {packets} frames in 5 s; Wi-Fi reconnected",
-                     details=details)
+        g.record("ask.monitor", "Wi-Fi", *monitor_on_wlan0(s, phy))
+    for name, driver, aphy, bus, ids in (wifi_adapters(s) if s.euid == 0 else []):
+        if not g.start(f"Test monitor mode and packet injection on {adapter_name(name, driver, bus, ids)}? "
+                       "It sends a few probe requests to wlan0's access point."):
+            g.skipped(f"ask.monitor.{name}", "Wi-Fi")
         else:
-            g.record("ask.monitor", "Wi-Fi", PROBLEM,
-                     f"monitor mode captured {packets} frames" + ("" if back is not None else "; Wi-Fi did not reconnect"),
-                     "Wi-Fi: monitor mode did not capture traffic" if packets == 0 else
-                     "Wi-Fi: after the monitor mode test the Wi-Fi did not reconnect.", details)
+            g.record(f"ask.monitor.{name}", "Wi-Fi", *monitor_on_adapter(s, name, aphy, wlan0_link(s)))
 
     # 4G
     say("")
@@ -2297,20 +2523,10 @@ def interactive(s):
         details += listing.describe()
         modem = re.search(r"/Modem/(\d+)", listing.stdout)
         sim = s.run(["mmcli", "-m", modem.group(1)]).stdout if modem else ""
-        state = re.search(r"state: (.*)", sim)
-        details += [line.strip() for line in sim.splitlines() if re.search(r"model|state|sim|signal", line, re.I)]
+        details += [line.strip() for line in sim.splitlines() if re.search(r"model|state|sim|signal|reason", line, re.I)]
         details += s.run([tool, "disable"], timeout=60).describe()
         gone = wait_for(lambda: FOURG_USB_ID not in s.run(["lsusb"]).stdout, True, 60)
-        if t is None:
-            g.record("ask.4g", "4G extension", PROBLEM, "the modem did not appear in 60 s",
-                     "4G extension: the modem did not appear after switching it on.", details)
-        elif gone is None:
-            g.record("ask.4g", "4G extension", WARNING, "the modem appeared, but did not switch off",
-                     "4G extension: the modem works but did not switch off when asked.", details)
-        else:
-            g.record("ask.4g", "4G extension", OK,
-                     f"the modem appeared after {t:.0f} s ({state.group(1).strip() if state else 'state unknown'}), "
-                     f"and switched off again", details=details)
+        g.record("ask.4g", "4G extension", *fourg_result(t, gone, sim), details)
 
     say("")
     say("Last step, by yourself: shut the uConsole down from the menu. The screen and the power LED must go dark.")

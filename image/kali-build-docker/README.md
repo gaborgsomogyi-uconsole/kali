@@ -15,7 +15,9 @@ the desktop's defaults for the uConsole without changing Kali's own
 files: the window manager's vsync method is XPresent, because with Mesa
 26.3 its default GLX method aborts on the CM4 and leaves the desktop
 without a window manager, the screen saver does not start by itself, and
-the screen does not go dark or dim. The build also changes what Kali's
+the screen does not go dark or dim; and NetworkManager leaves USB Wi-Fi
+adapters alone, for monitor mode and packet injection. The build also
+changes what Kali's
 image does not get right on a uConsole:
 
 - eth0 is left to NetworkManager, instead of ifupdown, which waited about

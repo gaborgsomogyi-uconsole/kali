@@ -1,3 +1,21 @@
+uconsole-check (1.4) kali; urgency=medium
+
+  * The guided Wi-Fi step disconnects wlan0 for monitor mode, as Kali's
+    nexmon firmware halts when monitor mode comes up while wlan0 is
+    connected, connects it again, and reports a firmware crash; on every
+    other Wi-Fi adapter it tests monitor mode and packet injection, aimed
+    at wlan0's access point.
+  * wifi.device says which firmware crashes came right after a monitor
+    interface was added; wifi.monitor reads wlan0's own radio.
+  * wifi.adapters lists the other Wi-Fi adapters, whether they offer
+    monitor mode, and whether NetworkManager leaves them alone.
+  * system.clock names the time zone, and warns when /etc/localtime is a
+    copy instead of a link, as the Time and Date window leaves it.
+  * The guided 4G step says why ModemManager reports the modem failed,
+    for example that there is no SIM card in it, as a warning.
+
+ -- Gabor Somogyi <18561820+gaborgsomogyi@users.noreply.github.com>  Wed, 23 Dec 2026 14:00:00 +0000
+
 uconsole-check (1.3) kali; urgency=medium
 
   * Counts uconsole-defaults among the uConsole packages, and reads the

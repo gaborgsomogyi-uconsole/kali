@@ -385,6 +385,10 @@ drwxr-xr-x root/root ./etc/uconsole/xdg/xfce4/xfconf/xfce-perchannel-xml/
 -rw-r--r-- root/root ./etc/uconsole/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-screensaver.xml
 -rw-r--r-- root/root ./etc/uconsole/xdg/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml
 drwxr-xr-x root/root ./usr/
+drwxr-xr-x root/root ./usr/lib/
+drwxr-xr-x root/root ./usr/lib/udev/
+drwxr-xr-x root/root ./usr/lib/udev/rules.d/
+-rw-r--r-- root/root ./usr/lib/udev/rules.d/85-uconsole-usb-wifi.rules
 drwxr-xr-x root/root ./usr/share/
 drwxr-xr-x root/root ./usr/share/doc/
 drwxr-xr-x root/root ./usr/share/doc/uconsole-defaults/
@@ -404,6 +408,18 @@ for f in xfce4-power-manager.xml xfce4-screensaver.xml xfwm4.xml; do
 	expect "$f in the package" "$(cat "$SRC/uconsole-defaults/xdg/$XFCONF_FILES/$f")" \
 		"$(cat "$X/etc/uconsole/xdg/$XFCONF_FILES/$f")"
 done
+RULE=/usr/lib/udev/rules.d/85-uconsole-usb-wifi.rules
+expect "The udev rule in the package" "$(cat "$SRC/uconsole-defaults/85-uconsole-usb-wifi.rules")" "$(cat "$X$RULE")"
+# udev reads the rule without complaint. Which devices it matches shows on a
+# uConsole with a USB Wi-Fi adapter: NetworkManager lists it as unmanaged.
+udevadm verify "$X$RULE" || fail "udevadm verify finds fault with $RULE"
+echo "udevadm verify accepts $RULE"
+# Without a running udev, as in a chroot, the postinst prints and changes
+# nothing; with one, it sends Wi-Fi devices a change event.
+expect "uconsole-defaults' postinst without udev running" "" "$(sh "$X/DEBIAN/postinst" configure '' 2>&1)"
+grep -q -x -F '	udevadm trigger --action=change --subsystem-match=net --property-match=DEVTYPE=wlan || true' \
+	"$X/DEBIAN/postinst" || fail "uconsole-defaults' postinst does not send Wi-Fi devices a change event"
+echo "uconsole-defaults' postinst sends Wi-Fi devices a change event when udev runs"
 # Xsession sources the script with sh, and the session's programs inherit
 # what it exports: /etc/uconsole/xdg goes first, and /etc/xdg, the
 # default when XDG_CONFIG_DIRS is unset or empty, stays.
