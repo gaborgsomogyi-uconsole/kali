@@ -154,8 +154,8 @@ release.cmd --tag kali-2026.3-uconsole-1             # create a draft release
   `.001` file and extracts the `.img` from all parts in one go; on Linux
   `cat` joins them.
 - **Release notes.** The generated notes say what the image holds (the
-  kernel version, the support packages, the apt repository it keeps as a
-  source), the microSD card size it needs, the steps for Windows and for
+  day its packages were upgraded to, the kernel version, the support
+  packages, the apt repository it keeps as a source), the microSD card size it needs, the steps for Windows and for
   Linux, and, for an image with `uconsole-check`, the command that checks
   the uConsole after its first start; they link the open work in this
   repository's README at the release's commit.

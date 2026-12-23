@@ -82,7 +82,7 @@ prepare() {
 	local tag="$1" repo="$2" commit="$3"
 	shift 3
 	local out="release/$tag" img bz info part version="" kernel="" card=0 count=$#
-	local intro="" windows="" linux="" with4g repo_url="" support="" img_sum bz_sum
+	local intro="" windows="" linux="" with4g repo_url="" support="" built="" img_sum bz_sum
 	rm -rf "$out"
 	mkdir -p "$out"
 	: >"$out/assets.txt"
@@ -114,6 +114,9 @@ prepare() {
 		[ -n "$kernel" ] || kernel="$(sed -n 's/^Kernel: \([0-9][0-9.]*\)-.*/\1/p' "$info")"
 		[ -n "$repo_url" ] || repo_url="$(sed -n 's/^Kernel repository: //p' "$info")"
 		[ -n "$support" ] || support="$(support_packages "$info")"
+		# The build upgrades every package to Kali rolling's versions of
+		# its day.
+		[ -n "$built" ] || built="$(sed -n 's/^Built at: \([0-9-]*\)T.*/\1/p' "$info")"
 		[ "$(card_gb "$(stat -c %s "$img")")" -gt "$card" ] && card="$(card_gb "$(stat -c %s "$img")")"
 		with4g=no
 		grep -qx '4G extension support: yes' "$info" && with4g=yes
@@ -170,7 +173,8 @@ prepare() {
 			echo "Kali Linux $version for the ClockworkPi uConsole with a CM4."
 		fi
 		echo
-		echo "Built from the official Kali $version Raspberry Pi image, with this project's"
+		echo "Built from the official Kali $version Raspberry Pi image, with every package"
+		echo "upgraded to Kali rolling as of $built, and with this project's"
 		echo "build of the uConsole kernel (Linux $kernel) for the screen, keyboard and"
 		if [ -n "$support" ]; then
 			echo "battery, and its support packages: $support."
