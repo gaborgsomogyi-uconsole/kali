@@ -1,0 +1,227 @@
+#!/bin/sh
+#
+# uconsole-encrypt in the initramfs. When "uconsole-encrypt --start" asked
+# for it, this encrypts the root filesystem in place with the passphrase
+# typed here, and opens it. It also resumes an encryption that a power cut
+# or a crash interrupted, and opens the encrypted root while the
+# initramfs's own cryptroot script has no entry for it, which it gets from
+# the first start after the encryption on.
+#
+# cryptroot runs last in local-top (it lists every other local-top script
+# as its prerequisite), so this script runs before it.
+
+PREREQ=""
+prereqs() {
+	echo "$PREREQ"
+}
+case "$1" in
+prereqs)
+	prereqs
+	exit 0
+	;;
+esac
+
+REQUEST="${UCONSOLE_ENCRYPT_REQUEST:-/etc/uconsole-encrypt/request}"
+[ -r "$REQUEST" ] || exit 0
+
+# log_*_msg, wait_for_udev, resolve_device
+. "${UCONSOLE_ENCRYPT_FUNCTIONS:-/scripts/functions}"
+
+# What "uconsole-encrypt --start" wrote: SOURCE (PARTUUID=...), FS_UUID,
+# NAME, CIPHER, KEY_SIZE, SECTOR_SIZE.
+. "$REQUEST"
+
+# Encrypting in place, cryptsetup keeps a temporary header file in the
+# working directory.
+cd /run || exit 0
+
+ASKPASS="${UCONSOLE_ENCRYPT_ASKPASS:-/lib/cryptsetup/askpass}"
+CRYPTTAB="${UCONSOLE_ENCRYPT_CRYPTTAB:-/cryptroot/crypttab}"
+# LUKS2 puts its header at the start of the partition and moves the
+# filesystem back by this much, so the filesystem first shrinks by it.
+HEADER_MIB=32
+
+say() {
+	echo "uconsole-encrypt: $*" >&2
+}
+
+# Waits up to 30 seconds for the partition to appear.
+find_partition() {
+	local tries=0 found
+	while [ "$tries" -lt 30 ]; do
+		if found="$(resolve_device "$SOURCE")" && [ -n "$found" ]; then
+			readlink -f "$found"
+			return 0
+		fi
+		wait_for_udev 1
+		sleep 1
+		tries=$((tries + 1))
+	done
+	return 1
+}
+
+# Plymouth draws over the text console, where the questions and the
+# progress of an encryption are shown: it stops for this start.
+use_console() {
+	if command -v plymouth >/dev/null 2>&1 && plymouth --ping 2>/dev/null; then
+		plymouth quit
+	fi
+	if [ -c /dev/console ]; then
+		exec </dev/console >/dev/console 2>&1
+	fi
+}
+
+# Prints the new passphrase, typed twice; fails when it is left empty.
+new_passphrase() {
+	local first second
+	while :; do
+		first="$("$ASKPASS" "New passphrase for the uConsole's disk (leave empty to start without encrypting): ")"
+		[ -n "$first" ] || return 1
+		second="$("$ASKPASS" "The same passphrase again: ")"
+		[ "$first" = "$second" ] && break
+		say "the two passphrases differ; type them once more."
+	done
+	printf '%s' "$first"
+}
+
+# Tells udev that the partition holds LUKS now, so that the filesystem's
+# UUID names the opened device only.
+reprobe() {
+	udevadm trigger --action=change "/sys/class/block/${DEV##*/}" 2>/dev/null || true
+	wait_for_udev 10
+}
+
+open_with() { # <passphrase>
+	printf '%s' "$1" | cryptsetup open --type luks2 --key-file=- "$DEV" "$NAME" || return 1
+	reprobe
+}
+
+convert() {
+	local uuid pass rc sectors block_size block_count limit sector_size
+	uuid="$(blkid -p -o value -s UUID "$DEV")"
+	if [ "$uuid" != "$FS_UUID" ]; then
+		say "$DEV holds the filesystem $uuid, not $FS_UUID, which was to be encrypted; nothing changed."
+		return 0
+	fi
+	use_console
+	cat >&2 <<EOF
+
+The uConsole's system is encrypted now, as "uconsole-encrypt --start" set up.
+Type the passphrase that unlocks it from now on, twice. It is asked at every
+start; without it nothing on the disk can be read, and it cannot be
+recovered. Encrypting reads and writes the whole partition and shows its
+progress; keep the charger connected. If it stops, by a power cut too, the
+next start continues it.
+
+EOF
+	if ! pass="$(new_passphrase)"; then
+		say "no passphrase given: the uConsole starts without encrypting, and asks again at the next start."
+		return 0
+	fi
+
+	say "checking the filesystem"
+	e2fsck -f -p "$DEV"
+	rc=$?
+	if [ "$rc" -gt 1 ]; then
+		say "the filesystem check ended with code $rc; nothing encrypted."
+		return 0
+	fi
+
+	sectors="$(cat "/sys/class/block/${DEV##*/}/size")"
+	block_size="$(dumpe2fs -h "$DEV" 2>/dev/null | sed -n 's/^Block size: *//p')"
+	block_count="$(dumpe2fs -h "$DEV" 2>/dev/null | sed -n 's/^Block count: *//p')"
+	if [ -z "$sectors" ] || [ -z "$block_size" ] || [ -z "$block_count" ]; then
+		say "could not read the sizes of $DEV and its filesystem; nothing encrypted."
+		return 0
+	fi
+	limit=$(((sectors / 2048 - HEADER_MIB) * (1048576 / block_size)))
+	# An encryption sector must not be larger than a filesystem block.
+	sector_size="$SECTOR_SIZE"
+	[ "$block_size" -lt "$sector_size" ] && sector_size="$block_size"
+	if [ "$block_count" -gt "$limit" ]; then
+		say "making room for the encryption header: the filesystem shrinks by $HEADER_MIB MiB"
+		if ! resize2fs "$DEV" "$limit"; then
+			say "resize2fs failed; nothing encrypted."
+			return 0
+		fi
+	fi
+
+	say "encrypting $DEV"
+	if ! printf '%s' "$pass" | cryptsetup reencrypt --encrypt --type luks2 --cipher "$CIPHER" \
+		--key-size "$KEY_SIZE" --sector-size "$sector_size" --pbkdf argon2id \
+		--reduce-device-size "${HEADER_MIB}m" --batch-mode --progress-frequency 10 --key-file=- "$DEV"; then
+		if [ "$(blkid -p -o value -s TYPE "$DEV")" = crypto_LUKS ]; then
+			say "the encryption stopped; the next start continues it."
+		else
+			say "the encryption did not start; nothing encrypted."
+		fi
+		return 1
+	fi
+	say "encrypted; opening it as $NAME"
+	open_with "$pass" || say "could not open $DEV as $NAME"
+}
+
+# Opening the device first also recovers it when the encryption stopped
+# in the middle of a step, as a power cut does (cryptsetup-reencrypt(8));
+# the encryption then continues on the opened device.
+resume() {
+	local tries=0 pass
+	use_console
+	say "the encryption of $DEV was interrupted, and continues now."
+	while [ "$tries" -lt 3 ]; do
+		pass="$("$ASKPASS" "Passphrase of the uConsole's disk: ")"
+		if open_with "$pass"; then
+			if printf '%s' "$pass" | cryptsetup reencrypt --resume-only --batch-mode --progress-frequency 10 \
+				--key-file=- "$DEV"; then
+				say "encrypted"
+				return 0
+			fi
+			say "the encryption stopped again; the next start continues it."
+			return 1
+		fi
+		tries=$((tries + 1))
+	done
+	say "could not open $DEV; the next start tries again."
+	return 1
+}
+
+# Opens the encrypted root while cryptroot has no entry for it.
+open_if_needed() {
+	local tries=0 pass
+	[ -b "/dev/mapper/$NAME" ] && return 0
+	if [ -r "$CRYPTTAB" ] && grep -q "^$NAME[[:space:]]" "$CRYPTTAB"; then
+		return 0
+	fi
+	while [ "$tries" -lt 3 ]; do
+		pass="$("$ASKPASS" "Please unlock the uConsole's disk ($NAME): ")"
+		open_with "$pass" && return 0
+		tries=$((tries + 1))
+	done
+	say "could not open $DEV as $NAME."
+	return 1
+}
+
+if ! DEV="$(find_partition)"; then
+	say "the partition $SOURCE did not appear; nothing done."
+	exit 0
+fi
+# askpass sees which device it asks for, as with cryptroot: Kali's askpass
+# (cryptsetup-nuke-password) needs it to recognise the nuke password.
+export CRYPTTAB_NAME="$NAME" CRYPTTAB_SOURCE="$DEV"
+
+case "$(blkid -p -o value -s TYPE "$DEV")" in
+ext4)
+	convert
+	;;
+crypto_LUKS)
+	if cryptsetup luksDump "$DEV" | grep -q 'online-reencrypt'; then
+		resume
+	else
+		open_if_needed
+	fi
+	;;
+*)
+	say "$DEV holds neither ext4 nor LUKS; nothing done."
+	;;
+esac
+exit 0

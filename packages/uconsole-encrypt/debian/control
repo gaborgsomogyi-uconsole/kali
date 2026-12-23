@@ -1,0 +1,24 @@
+Source: uconsole-encrypt
+Section: admin
+Priority: optional
+Maintainer: Gabor Somogyi <18561820+gaborgsomogyi@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13)
+Standards-Version: 4.7.2
+Homepage: https://github.com/gaborgsomogyi-uconsole/kali
+Rules-Requires-Root: no
+
+Package: uconsole-encrypt
+Architecture: all
+Depends: cryptsetup-bin, cryptsetup-initramfs, e2fsprogs, initramfs-tools, python3, ${misc:Depends}
+Description: encrypts the ClockworkPi uConsole's system in place
+ "uconsole-encrypt --start" sets up the encryption of the uConsole's root
+ filesystem for the next start. At that start, before the system is
+ mounted, the initramfs asks for a new passphrase twice on the uConsole's
+ own screen, shrinks the filesystem by 32 MiB to make room for the LUKS2
+ header, and encrypts the partition in place with cryptsetup, using the
+ Adiantum cipher, which the uConsole's CM4, without AES instructions,
+ runs faster than AES. An encryption that a power cut stops continues at
+ the next start. From then on the passphrase is asked at every start.
+ .
+ The boot partition, with the kernel and the firmware, stays unencrypted:
+ the Raspberry Pi firmware cannot read an encrypted one.

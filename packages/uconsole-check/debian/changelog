@@ -1,3 +1,15 @@
+uconsole-check (1.7) kali; urgency=medium
+
+  * system.encryption tells whether the system is encrypted, and whether
+    the next start can encrypt it, as "uconsole-encrypt --start" set up,
+    or unlock it: the initramfs holds cryptsetup, the passphrase prompt,
+    dm-crypt, Adiantum, the display, panel and backlight drivers, and a
+    cryptroot entry for the system, and cmdline.txt starts the system
+    from the opened device. It runs after apt too, so a kernel update
+    whose initramfs could not unlock the system shows before a restart.
+
+ -- Gabor Somogyi <18561820+gaborgsomogyi@users.noreply.github.com>  Wed, 23 Dec 2026 18:30:00 +0000
+
 uconsole-check (1.6) kali; urgency=medium
 
   * Kali's nexmon driver allows monitor mode once per firmware load: it

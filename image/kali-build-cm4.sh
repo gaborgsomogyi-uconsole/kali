@@ -1110,6 +1110,27 @@ if [ "$AUDIO_STATE" != enabled ]; then
 	exit 1
 fi
 echo "/usr/bin/pinctrl comes from the pinctrl package; systemctl says uconsole-audio.service is enabled"
+# uconsole-encrypt's initramfs hook, run by update-initramfs with Kali's
+# initramfs-tools and the uConsole kernel, puts into the initramfs that
+# the next start loads what an encryption at that start needs: its script,
+# resize2fs, dumpe2fs, cryptsetup, dm-crypt, Adiantum, and the display
+# driver, panel and backlight that show the passphrase prompt. Its service,
+# which finishes an encryption, starts at boot.
+ENCRYPT_STATE="$(chroot "$MNT" systemctl --root=/ is-enabled uconsole-encrypt.service 2>&1 || true)"
+if [ "$ENCRYPT_STATE" != enabled ]; then
+	echo "systemctl says uconsole-encrypt.service is '$ENCRYPT_STATE', not enabled" >&2
+	exit 1
+fi
+INITRAMFS_FILES="$(chroot "$MNT" lsinitramfs /boot/firmware/initramfs8)"
+for f in scripts/local-top/uconsole-encrypt usr/sbin/resize2fs usr/sbin/dumpe2fs usr/sbin/cryptsetup \
+	kernel/drivers/md/dm-crypt.ko kernel/crypto/adiantum.ko kernel/drivers/gpu/drm/vc4/vc4.ko \
+	kernel/drivers/gpu/drm/panel/panel-cwu50.ko kernel/drivers/video/backlight/ocp8178_bl.ko; do
+	if ! grep -q -F "$f" <<<"$INITRAMFS_FILES"; then
+		echo "/boot/firmware/initramfs8 lacks $f, which uconsole-encrypt needs" >&2
+		exit 1
+	fi
+done
+echo "systemctl says uconsole-encrypt.service is enabled; /boot/firmware/initramfs8 holds what uconsole-encrypt needs"
 
 # Every file raspi-firmware's hooks manage in /boot/firmware must be
 # byte-identical to the one the uConsole kernel package installed.

@@ -1,0 +1,6 @@
+# Kali enables a new service only if a systemd preset says so: its
+# base-files package disables every other one (99-default.preset). This
+# preset, read before Kali's own, enables the service that finishes setting
+# up the encryption at the first start on the encrypted system. A file of
+# the same name in /etc/systemd/system-preset overrides it.
+enable uconsole-encrypt.service

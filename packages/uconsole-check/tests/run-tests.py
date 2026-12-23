@@ -42,9 +42,10 @@ def shell_quote(text):
 def stub_script(name, table, outdir):
     """A shell script that stands in for the command name: for each entry of
     the table that starts with name, a case pattern for its arguments, the
-    exact ones first, then those with * as a wildcard. It prints the entry's
-    output, from a file, and exits with its code; for other arguments it
-    says so and exits with 127."""
+    exact ones first, then those with * as a wildcard. It runs the entry's
+    shell commands ("sh"), if any, with the arguments as $1, $2 and so on,
+    prints the entry's output, from a file, and exits with its code; for
+    other arguments it says so and exits with 127."""
     exact, wild = [], []
     for n, (key, entry) in enumerate(table.items()):
         cmd, _, args = key.partition(" ")
@@ -53,7 +54,7 @@ def stub_script(name, table, outdir):
         for kind, field in (("out", "out"), ("err", "err")):
             with open(os.path.join(outdir, f"{n}.{kind}"), "w", encoding="utf-8") as f:
                 f.write(entry.get(field, ""))
-        action = (f'cat "$D/{n}.out"; cat "$D/{n}.err" >&2; exit {entry.get("rc", 0)};;')
+        action = (entry.get("sh", ":") + f'; cat "$D/{n}.out"; cat "$D/{n}.err" >&2; exit {entry.get("rc", 0)};;')
         exact.append(f"{shell_quote(args)}) {action}")
         if "*" in args:
             wild.append("*".join(shell_quote(part) for part in args.split("*")) + f") {action}")
@@ -440,8 +441,40 @@ def policy(*packages):
     return out
 
 
+FS_UUID = "79e77285-c1a0-4ef5-a977-69766f63cb99"
+FINDMNT = "findmnt -n -P -o SOURCE,FSTYPE,UUID --target /"
+CMDLINE_TXT = ("console=serial0,115200 console=tty1 root=PARTUUID=31a490c7-02 rootfstype=ext4 fsck.repair=yes "
+               "rootwait net.ifnames=0 ds=nocloud\n")
+# cmdline.txt as "uconsole-encrypt --start" leaves it.
+CMDLINE_ENCRYPTED = CMDLINE_TXT.replace("root=PARTUUID=31a490c7-02", f"root=UUID={FS_UUID}").replace(
+    "ds=nocloud\n", "ds=nocloud fbcon=rotate:1\n")
+ENCRYPT_REQUEST = (f"SOURCE=PARTUUID=31a490c7-02\nFS_UUID={FS_UUID}\nNAME=root_crypt\n"
+                   "CIPHER=xchacha12,aes-adiantum-plain64\nKEY_SIZE=256\nSECTOR_SIZE=4096\n")
+MODULES_DIR = f"usr/lib/modules/{RELEASE}/kernel/"
+# Files of the initramfs that matter for the encryption.
+INITRAMFS_FILES = ["init", "usr/sbin/cryptsetup", "usr/lib/cryptsetup/askpass", "usr/sbin/resize2fs",
+                   "cryptroot/crypttab", "scripts/local-top/cryptroot", "scripts/local-top/uconsole-encrypt",
+                   MODULES_DIR + "drivers/md/dm-crypt.ko.xz", MODULES_DIR + "crypto/adiantum.ko.xz",
+                   MODULES_DIR + "drivers/gpu/drm/vc4/vc4.ko.xz",
+                   MODULES_DIR + "drivers/gpu/drm/panel/panel-cwu50.ko.xz",
+                   MODULES_DIR + "drivers/video/backlight/ocp8178_bl.ko.xz"]
+CRYPT_STATUS = """/dev/mapper/root_crypt is active and is in use.
+  type:    LUKS2
+  cipher:  xchacha12,aes-adiantum-plain64
+  keysize: 256 bits
+  key location: keyring
+  device:  /dev/mmcblk0p2
+  sector size:  4096
+  offset:  65536 sectors
+  size:    124145631 sectors
+  mode:    read/write
+"""
+LUKS_DUMP = "LUKS header information\nVersion:       \t2\nEpoch:         \t5\n"
+
+
 def healthy_commands():
     return {
+        FINDMNT: ok(f'SOURCE="/dev/mmcblk0p2" FSTYPE="ext4" UUID="{FS_UUID}"\n'),
         "uname -r": ok(RELEASE + "\n"),
         "dpkg-query -W -f ${Depends} linux-image-uconsole-rpi-v8": ok(f"linux-image-{RELEASE} (= {PKGVER})"),
         f"{PKG_FMT} linux-image-{RELEASE}": ok(f"linux-image-{RELEASE}\t{PKGVER}\tii \n"),
@@ -561,6 +594,7 @@ def healthy_files():
                         "kali:x:1000:1003:,,,:/home/kali:/usr/bin/zsh\n"
                         "nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin\n"),
         "/boot/firmware/config.txt": CONFIG_TXT,
+        "/boot/firmware/cmdline.txt": CMDLINE_TXT,
         f"/boot/vmlinuz-{RELEASE}": kernel,
         "/boot/firmware/kernel8.img": kernel,
         f"/boot/initrd.img-{RELEASE}": initrd,
@@ -656,8 +690,9 @@ class TestSystem:
             with open(path, "w", encoding="utf-8") as f:
                 f.write(stub_script(name, self.commands, outdir))
             os.chmod(path, 0o755)
-        # The stand-in scripts need cat from the real system.
-        os.symlink(shutil.which("cat"), os.path.join(where, "bin", "cat"))
+        # The stand-in scripts need cat and mkdir from the real system.
+        for tool in ("cat", "mkdir"):
+            os.symlink(shutil.which(tool), os.path.join(where, "bin", tool))
         with open(os.path.join(where, "system.conf"), "w") as f:
             f.write(f"euid={self.euid}\nnow={NOW}\n")
 
@@ -752,6 +787,7 @@ HEALTHY = {
                             "its key is valid until 2029-12-20"),
     "network.ifupdown": "OK NetworkManager manages eth0; no wait for a cable",
     "system.disk": "OK /: 40.9 GiB free of 58.2 GiB; /boot/firmware: 194.4 MiB free of 251.0 MiB",
+    "system.encryption": "OK the system is not encrypted",
     "system.clock": "OK the clock is synchronised over NTP; time zone Europe/Budapest",
 }
 
@@ -1301,6 +1337,84 @@ def main():
                                                   "Timezone=Europe/Budapest\nNTP=yes\nNTPSynchronized=no\n"),
          {"system.clock": "WARNING NTPSynchronized=no"}, exit_code=0)
 
+    # The encryption of the system with uconsole-encrypt: set up for the
+    # next start, then done, and what keeps the next start from unlocking it.
+    def initramfs(files, crypttab=""):
+        """lsinitramfs lists the files; unmkinitramfs unpacks cryptroot's crypttab."""
+        def change(system):
+            system.commands["lsinitramfs /boot/firmware/initramfs8"] = ok("\n".join(files) + "\n")
+            system.commands["unmkinitramfs /boot/firmware/initramfs8 *"] = {
+                "out": "", "rc": 0, "err": "",
+                "sh": f'mkdir -p "$2/main/cryptroot" && printf %s {shell_quote(crypttab)} >"$2/main/cryptroot/crypttab"'}
+        return change
+
+    entry = "root_crypt\tPARTUUID=31a490c7-02\tnone\tluks\n"
+    pending = all_of(set_file("/etc/uconsole-encrypt/request", ENCRYPT_REQUEST),
+                     set_file("/boot/firmware/cmdline.txt", CMDLINE_ENCRYPTED),
+                     initramfs(INITRAMFS_FILES + ["etc/uconsole-encrypt/request"]))
+
+    def encrypted(*more):
+        return all_of(set_cmd(FINDMNT, f'SOURCE="/dev/mapper/root_crypt" FSTYPE="ext4" UUID="{FS_UUID}"\n'),
+                      set_cmd("cryptsetup status root_crypt", CRYPT_STATUS),
+                      set_cmd("cryptsetup luksDump /dev/mmcblk0p2", LUKS_DUMP),
+                      set_file("/boot/firmware/cmdline.txt", CMDLINE_ENCRYPTED),
+                      initramfs(INITRAMFS_FILES, entry), *more)
+
+    case("uconsole-encrypt --start set up the encryption for the next start", pending,
+         {"system.encryption": "WARNING the system is encrypted at the next start"},
+         "WARNING     Encryption: the system is encrypted at the next start, which reads and writes the whole "
+         "partition, about a minute per GB; keep the charger connected. Undo it with: sudo uconsole-encrypt --cancel",
+         exit_code=0)
+    case("the initramfs lacks the request of uconsole-encrypt --start",
+         all_of(pending, initramfs(INITRAMFS_FILES)),
+         {"system.encryption": "PROBLEM the next start cannot encrypt the system"},
+         "PROBLEM     Encryption: the next start cannot encrypt the system, as the initramfs lacks the request of "
+         "uconsole-encrypt --start. Set it up again: sudo uconsole-encrypt --cancel, then sudo uconsole-encrypt "
+         "--start", exit_code=1)
+    case("the encrypted system", encrypted(),
+         {"system.encryption": "OK the system is encrypted (LUKS2, xchacha12,aes-adiantum-plain64)"}, exit_code=0)
+    case("the first start on the encrypted system, before uconsole-encrypt.service",
+         encrypted(set_file("/etc/uconsole-encrypt/request", ENCRYPT_REQUEST),
+                   initramfs(INITRAMFS_FILES + ["etc/uconsole-encrypt/request"])),
+         {"system.encryption": "WARNING the system is encrypted (LUKS2, xchacha12,aes-adiantum-plain64); its setup "
+                               "is not finished"},
+         "WARNING     Encryption: the system is encrypted, and uconsole-encrypt's own script in the initramfs opens "
+         "it, as uconsole-encrypt.service has not finished setting it up for cryptroot; its log says why: "
+         "journalctl -b -u uconsole-encrypt.service", exit_code=0)
+    case("an initramfs from before the request was removed still opens the system",
+         encrypted(initramfs(INITRAMFS_FILES + ["etc/uconsole-encrypt/request"])),
+         {"system.encryption": "WARNING the system is encrypted (LUKS2, xchacha12,aes-adiantum-plain64); its setup "
+                               "is not finished"}, exit_code=0)
+    case("the rebuilt initramfs has no cryptroot entry for the encrypted system",
+         encrypted(initramfs(INITRAMFS_FILES)),
+         {"system.encryption": "PROBLEM the next start cannot unlock the system"},
+         "PROBLEM     Encryption: the next start cannot unlock the system: the initramfs lacks a cryptroot entry for "
+         "root_crypt. Do not restart before that is fixed: rebuild it: sudo update-initramfs -u -k all; then run "
+         "uconsole-check again.", exit_code=1)
+    case("the initramfs lacks the panel driver for the passphrase prompt",
+         encrypted(initramfs([f for f in INITRAMFS_FILES if "panel-cwu50" not in f], entry)),
+         {"system.encryption": "PROBLEM the next start cannot unlock the system"},
+         "PROBLEM     Encryption: the next start cannot unlock the system: the initramfs lacks the panel driver "
+         "panel-cwu50. Do not restart before that is fixed: rebuild it: sudo update-initramfs -u -k all; then run "
+         "uconsole-check again.", exit_code=1)
+    case("the initramfs lacks Adiantum, the system's cipher",
+         encrypted(initramfs([f for f in INITRAMFS_FILES if "adiantum" not in f], entry)),
+         {"system.encryption": "PROBLEM the next start cannot unlock the system"},
+         "PROBLEM     Encryption: the next start cannot unlock the system: the initramfs lacks Adiantum. Do not "
+         "restart before that is fixed: rebuild it: sudo update-initramfs -u -k all; then run uconsole-check again.",
+         exit_code=1)
+    case("cmdline.txt starts the system from the encrypted partition",
+         encrypted(set_file("/boot/firmware/cmdline.txt", CMDLINE_TXT)),
+         {"system.encryption": "PROBLEM the next start cannot unlock the system"},
+         "PROBLEM     Encryption: the next start cannot unlock the system: /boot/firmware/cmdline.txt starts the "
+         "system from root=PARTUUID=31a490c7-02. Do not restart before that is fixed: set "
+         f"root=UUID={FS_UUID} in /boot/firmware/cmdline.txt; then run uconsole-check again.", exit_code=1)
+    case("the encryption is not finished",
+         encrypted(set_cmd("cryptsetup luksDump /dev/mmcblk0p2", LUKS_DUMP + "Requirements:\tonline-reencrypt-v2 \n")),
+         {"system.encryption": "PROBLEM the encryption is not finished"},
+         "PROBLEM     Encryption: the encryption of the system is not finished; restart the uConsole, with the "
+         "charger connected, and it continues.", exit_code=1)
+
     def not_root(system):
         system.euid = 1000
 
@@ -1309,6 +1423,12 @@ def main():
           "audio.lines": "NOT CHECKED needs root to read the GPIO lines",
           "gpio.lines": "NOT CHECKED needs root to read the GPIO lines"},
          "NOT CHECKED Speaker and headphones: not checked, it needs root. Run: sudo uconsole-check", exit_code=0)
+    case("the encrypted system, without root", all_of(encrypted(), not_root),
+         {"boot.firmware-log": "NOT CHECKED needs root to read the firmware's log",
+          "audio.lines": "NOT CHECKED needs root to read the GPIO lines",
+          "gpio.lines": "NOT CHECKED needs root to read the GPIO lines",
+          "system.encryption": "NOT CHECKED needs root to read the encryption's state"},
+         "NOT CHECKED Encryption: not checked, it needs root. Run: sudo uconsole-check", exit_code=0)
 
     # --static checks installed files only.
     rc, out, err, _, _ = run(TestSystem(), "--static")

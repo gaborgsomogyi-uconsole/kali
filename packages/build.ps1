@@ -11,9 +11,12 @@ function Show-Usage {
 Usage: build.ps1 [--out DIR]
    or: build.cmd [--out DIR]
 
-Builds pinctrl, from the source pinned in pinctrl\source.env, and
-uconsole-audio as Debian packages for arm64, in a Docker container. The
-packages, logs and build info go to the output folder, default: $outDir
+Builds the uConsole's support packages for arm64 in a Docker container:
+pinctrl, from the source pinned in pinctrl\source.env, and uconsole-audio,
+uconsole-check, uconsole-defaults and uconsole-encrypt. Then it tests
+uconsole-encrypt's encryption on loop devices, in a privileged container.
+The packages, logs and build info go to the output folder, default:
+$outDir
 
   --out, -o DIR   Output folder
   --help, -h      Show this help
@@ -82,5 +85,17 @@ $runArgs += @(
 Write-Host "== Building the packages (output folder $outDir is /out in the container) =="
 & docker @runArgs
 $rc = $LASTEXITCODE
+if ($rc -eq 0) {
+	# The encryption needs loop devices and device-mapper, which only a
+	# privileged container has.
+	$testerTag = 'uconsole-encrypt-tester'
+	Write-Host "== Testing uconsole-encrypt's encryption on loop devices, in a privileged container =="
+	& docker build -t $testerTag (Join-Path $here 'uconsole-encrypt\tests')
+	$rc = $LASTEXITCODE
+	if ($rc -eq 0) {
+		& docker run --rm --privileged -v "${here}:/src:ro" -v "${outDir}:/out" $testerTag
+		$rc = $LASTEXITCODE
+	}
+}
 Write-Host "Packages are in $outDir"
 exit $rc

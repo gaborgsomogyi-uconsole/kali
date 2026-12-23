@@ -1,0 +1,38 @@
+#!/bin/sh
+#
+# uconsole-encrypt's initramfs hook: adds what its local-top script needs
+# to encrypt the root filesystem in place and to ask for the passphrase on
+# the uConsole's own screen, and the request "uconsole-encrypt --start"
+# wrote, when there is one.
+
+PREREQ=""
+prereqs() {
+	echo "$PREREQ"
+}
+case "$1" in
+prereqs)
+	prereqs
+	exit 0
+	;;
+esac
+
+. /usr/share/initramfs-tools/hook-functions
+
+# Checking, shrinking and probing the filesystem before encrypting it.
+copy_exec /usr/sbin/e2fsck
+copy_exec /usr/sbin/resize2fs
+copy_exec /usr/sbin/dumpe2fs
+copy_exec /usr/sbin/blkid
+
+# dm-crypt and the Adiantum cipher with the NEON versions of its parts,
+# and the uConsole's display driver, panel and backlight, so that the
+# passphrase prompt shows on its screen. MODULES=most adds them as well;
+# these keep them with MODULES=dep. Modules a kernel lacks are skipped:
+# "uconsole-encrypt --start" checks that the initramfs holds them.
+manual_add_modules dm_crypt adiantum chacha_neon nhpoly1305_neon aes_arm64 algif_skcipher
+manual_add_modules vc4 panel_cwu50 ocp8178_bl
+
+if [ -f /etc/uconsole-encrypt/request ]; then
+	mkdir -p "$DESTDIR/etc/uconsole-encrypt"
+	cp -p /etc/uconsole-encrypt/request "$DESTDIR/etc/uconsole-encrypt/request"
+fi

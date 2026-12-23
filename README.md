@@ -14,14 +14,15 @@ DKMS can't build modules such as Kali's nexmon Wi-Fi driver.
 Here the uConsole kernel, Raspberry Pi's kernel with the community's
 uConsole drivers on top, is built as standard `linux-image` and
 `linux-headers` packages, which raspi-firmware's hooks install like Kali's
-own kernels. Four packages the uConsole needs and Kali lacks are built
+own kernels. Five packages the uConsole needs and Kali lacks are built
 alongside: `pinctrl`, Raspberry Pi's tool that switches the GPIO lines,
 through which the uConsole switches its speaker amplifier and the power of
 its 4G extension; `uconsole-audio`, which switches the sound between the
 speaker and the headphone jack; `uconsole-check`, which checks that the
 uConsole works and says in plain words what does not, by itself after
-every apt run; and `uconsole-defaults`, the desktop's default settings
-for the uConsole. All of them are published in a signed apt repository, from
+every apt run; `uconsole-defaults`, the desktop's default settings for
+the uConsole; and `uconsole-encrypt`, which encrypts the system in place
+against loss or theft. All of them are published in a signed apt repository, from
 which the image gets them and the uConsole later gets new versions.
 
 ## What is where
@@ -29,7 +30,7 @@ which the image gets them and the uConsole later gets new versions.
 | Folder | What it does |
 |---|---|
 | [kernel/](kernel/) | Builds the kernel packages from a pinned source, patches and configuration, and checks them |
-| [packages/](packages/) | Builds the support packages, `pinctrl`, `uconsole-audio`, `uconsole-check` and `uconsole-defaults`, and checks them |
+| [packages/](packages/) | Builds the support packages, `pinctrl`, `uconsole-audio`, `uconsole-check`, `uconsole-defaults` and `uconsole-encrypt`, and checks them |
 | [image/](image/) | Turns the official Kali image into the uConsole image with those packages, checks the result, and publishes releases |
 | [apt/](apt/) | Makes the signed apt repository from which a uConsole installs and upgrades the kernel and support packages, and tests it |
 

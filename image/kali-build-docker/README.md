@@ -8,7 +8,8 @@ packages that were installed only as dependencies, but the build stops
 before it removes one installed for its own sake. It replaces Kali's kernels
 with the uConsole kernel from its signed apt repository
 ([`../../apt`](../../apt)), installs the support packages `pinctrl`,
-`uconsole-audio`, `uconsole-check` and `uconsole-defaults` from there,
+`uconsole-audio`, `uconsole-check`, `uconsole-defaults` and
+`uconsole-encrypt` from there,
 adds the hardware overlays, sets the screen rotation and, with
 `--with-4g`, adds support for the 4G extension. `uconsole-defaults` sets
 the desktop's defaults for the uConsole without changing Kali's own

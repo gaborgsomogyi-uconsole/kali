@@ -13,9 +13,12 @@ usage() {
 	cat <<EOF
 Usage: $0 [--out DIR]
 
-Builds pinctrl, from the source pinned in pinctrl/source.env, and
-uconsole-audio as Debian packages for arm64, in a Docker container. The
-packages, logs and build info go to the output folder, default: $OUT_DIR
+Builds the uConsole's support packages for arm64 in a Docker container:
+pinctrl, from the source pinned in pinctrl/source.env, and uconsole-audio,
+uconsole-check, uconsole-defaults and uconsole-encrypt. Then it tests
+uconsole-encrypt's encryption on loop devices, in a privileged container.
+The packages, logs and build info go to the output folder, default:
+$OUT_DIR
 
   --out, -o DIR   Output folder
   --help, -h      Show this help
@@ -87,5 +90,16 @@ docker run --rm --init --platform linux/arm64 \
 	-v "$HERE:/src:ro" \
 	-v "$OUT_DIR:/out" \
 	"$IMAGE_TAG"
+
+# The encryption needs loop devices and device-mapper, which only a
+# privileged container has.
+TESTER_TAG="uconsole-encrypt-tester"
+echo "== Testing uconsole-encrypt's encryption on loop devices, in a privileged container =="
+docker build -t "$TESTER_TAG" "$HERE/uconsole-encrypt/tests"
+docker run --rm --privileged \
+	${OWNER_ARGS[@]+"${OWNER_ARGS[@]}"} \
+	-v "$HERE:/src:ro" \
+	-v "$OUT_DIR:/out" \
+	"$TESTER_TAG"
 
 echo "Packages are in $OUT_DIR"

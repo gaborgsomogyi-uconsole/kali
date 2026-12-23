@@ -11,6 +11,7 @@ repository ([`../apt`](../apt)) publishes them, and the image build
 | `uconsole-audio` | A service that switches the sound between the speaker and the headphone jack: GPIO 10 reads the jack (high with headphones plugged in), GPIO 11 switches the speaker amplifier. It checks the jack every second; when it stops, as at shutdown, it switches the amplifier off, which keeps the speaker from popping. | [uconsole-audio/uconsole-audio](uconsole-audio/uconsole-audio), with the GPIO lines of ClockworkPi's `clockworkpi-audio` |
 | `uconsole-check` | Checks that the uConsole works and says in plain words what does not, and how to fix it; see [uconsole-check](#uconsole-check). | [uconsole-check/uconsole-check](uconsole-check/uconsole-check) |
 | `uconsole-defaults` | The desktop's default settings for the uConsole: the window manager's vsync method is XPresent, the screen saver does not start by itself, and the screen does not go dark or dim. NetworkManager leaves USB Wi-Fi adapters alone, for monitor mode and packet injection; see [uconsole-defaults](#uconsole-defaults). | [uconsole-defaults](uconsole-defaults) |
+| `uconsole-encrypt` | Encrypts the uConsole's system in place, at the next start, with a passphrase it then asks for at every start, so that a lost or stolen uConsole gives nothing away while it is switched off; see [uconsole-encrypt](#uconsole-encrypt). | [uconsole-encrypt](uconsole-encrypt) |
 
 Kali starts a newly installed service only if a systemd preset enables
 it: its `base-files` package disables every other one
@@ -67,6 +68,78 @@ in already. A file of the same name in `/etc/udev/rules.d` replaces the
 rule. `uconsole-check` lists the adapters and whether NetworkManager
 leaves them alone (`wifi.adapters`).
 
+## uconsole-encrypt
+
+It protects what is on the uConsole if the uConsole is lost or stolen:
+switched off, everything on its system partition can only be read with
+the passphrase. While the uConsole is on, the system is open, and only
+the screen lock protects it.
+
+    sudo uconsole-encrypt --start     sets it up for the next start
+    sudo reboot                       encrypts it, at that start
+    sudo uconsole-encrypt             tells whether the system is encrypted
+    sudo uconsole-encrypt --cancel    undoes --start before that start
+
+`--start` needs the charger connected, the battery at 50% or more, and
+1 GiB free. It shows what happens and asks for a "yes". At the next start,
+before the system is mounted, the uConsole asks for the new passphrase
+twice on its own screen; leaving it empty starts the uConsole without
+encrypting, and it asks again at the next start. Then it encrypts the
+system partition in place and shows the progress. That reads and writes
+the whole partition: about a minute per GB, so about an hour for a 64 GB
+card. From then on it asks for the passphrase at every start. Nobody can
+recover a forgotten passphrase.
+
+A power cut does not lose the system: cryptsetup's in-place encryption
+records each step in the LUKS2 header, and the next start opens the
+partition, which recovers an unfinished step, and continues. Back up
+first all the same, as cryptsetup's manual asks.
+
+The boot partition, with the kernel, the firmware and the initramfs,
+stays unencrypted: the Raspberry Pi firmware cannot read an encrypted
+one. Whoever has the uConsole could therefore change its kernel or
+initramfs and catch the passphrase at a later start; the encryption
+protects against losing the uConsole, not against getting it back
+changed. Encrypting in place also leaves old data in the SD card's spare
+flash blocks, out of reach of the card's normal reads; a new card with a
+fresh system has none.
+
+How it works:
+
+- The cipher is Adiantum (`xchacha12,aes-adiantum-plain64`). The CM4 has
+  no AES instructions; on it `cryptsetup benchmark` gives Adiantum
+  219 MiB/s and AES-XTS 90 MiB/s, and the SD card reads 45 MB/s and
+  writes 34 MB/s, so the card, not the cipher, sets the pace.
+- `--start` writes its request to `/etc/uconsole-encrypt/request`, names
+  the root filesystem by its UUID in `cmdline.txt`, which finds it before
+  and after the encryption, turns the text console the way the desktop
+  turns the screen (`fbcon=rotate:1`) so the questions read the right way
+  up, and rebuilds the initramfs. It checks that the new initramfs holds
+  the script, the request, cryptsetup, resize2fs, dm-crypt, Adiantum, and
+  the display driver, panel and backlight for the prompt, and undoes
+  everything when it does not.
+- At the start, uconsole-encrypt's local-top script in the initramfs
+  runs before cryptsetup's own (`cryptroot`). It shrinks the filesystem
+  by 32 MiB, the room LUKS2 needs for its header, and encrypts the
+  partition with `cryptsetup reencrypt --encrypt`, then opens it as
+  `root_crypt`.
+- At the first start on the encrypted system, `uconsole-encrypt.service`
+  adds `root_crypt` to `/etc/crypttab` and rebuilds the initramfs; from
+  then on Kali's `cryptroot` asks for the passphrase. Until then, and
+  whenever it could not, uconsole-encrypt's own script opens it.
+- `uconsole-check` reports the encryption (`system.encryption`), after
+  every apt run too: a kernel update whose initramfs could not unlock the
+  system shows before a restart.
+
+Its tests: [uconsole-encrypt/tests/conversion-test.sh](uconsole-encrypt/tests/conversion-test.sh)
+runs the initramfs script with cryptsetup on loop devices: it encrypts a
+filesystem in place, resumes after an encryption stopped with SIGINT and
+after one killed as by a power cut, opens the encrypted device, leaves an
+empty passphrase, another filesystem and a cipher the kernel lacks alone,
+and checks every file against its SHA-256 from before.
+[uconsole-encrypt/tests/run-tests.py](uconsole-encrypt/tests/run-tests.py)
+runs the command against test systems with stand-in commands.
+
 ## uconsole-check
 
 `uconsole-check` looks at everything this project sets up and everything
@@ -111,8 +184,9 @@ under-voltage and throttling, the previous shutdown, the window manager
 (XPresent vsync, running, and whether Mesa offers the GLX extension that
 GLX vsync needs), whether the desktop reads the uConsole's defaults, the
 uConsole packages and their updates, the repository
-and its key's expiry, eth0's ifupdown setup, free space, and the clock
-and its time zone.
+and its key's expiry, eth0's ifupdown setup, free space, the encryption
+of the system and whether the next start can encrypt or unlock it, and
+the clock and its time zone.
 config.txt may load `clockworkpi-uconsole-cm4`, the kernel's other
 uConsole overlay for a CM4, instead of `clockworkpi-uconsole`; a
 hand-made copy works too, but gets a warning, as kernel updates do not
@@ -132,7 +206,10 @@ every other test changes one thing and states the line that has to change.
 | macOS (Docker Desktop), Linux (Docker Engine) | `packages/build.sh` |
 
 The packages, `BUILDINFO`, `SHA256SUMS`, dpkg's `.buildinfo` files and
-`build.log` go to `packages/out` (`--out` names another folder). The build
+`build.log` go to `packages/out` (`--out` names another folder). After the
+packages, the wrapper tests uconsole-encrypt's encryption in a second
+container, privileged, as it needs loop devices and device-mapper; its
+log is `uconsole-encrypt-conversion-test.log` in the same folder. The build
 runs in a container of Kali rolling for arm64; on an x86 host Docker runs
 it under qemu emulation, which Docker Desktop has set up already and
 Docker Engine on Linux gets with
@@ -189,10 +266,19 @@ give the same package byte for byte. Then:
   udev rule is the one in the folder and `udevadm verify` accepts it; the
   postinst changes nothing without a running udev; and purging removes
   the files.
+- **uconsole-encrypt:** its control fields, dependencies and files, which
+  are the ones in [uconsole-encrypt](uconsole-encrypt); installing it
+  rebuilds the initramfs (its trigger); the initramfs hook, run with
+  stand-in hook functions, adds the tools and modules, and the request of
+  `--start` only when there is one; the command's tests pass, run on the
+  program as the package installs it. The encryption itself is tested in
+  the privileged container (see [Building](#building)).
 
 The image build checks the installed result: `/usr/bin/pinctrl` comes
 from the `pinctrl` package, `systemctl` reports `uconsole-audio.service`
-as enabled, and `uconsole-check --static` finds no problem. The apt
+and `uconsole-encrypt.service` as enabled, the initramfs that the next
+start loads holds what uconsole-encrypt needs, and
+`uconsole-check --static` finds no problem. The apt
 repository's `upgrade-test` installs the packages on an existing image
 from the repository and checks the same.
 

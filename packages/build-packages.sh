@@ -2,7 +2,8 @@
 #
 # Builds the uConsole's support packages: pinctrl from Raspberry Pi's
 # utils at the commit that pinctrl/source.env pins, and uconsole-audio,
-# uconsole-check and uconsole-defaults from their folders here. Runs in the
+# uconsole-check, uconsole-defaults and uconsole-encrypt from their folders
+# here. Runs in the
 # uconsole-packages-builder container,
 # an arm64 Kali, started by build.ps1 or build.sh, with:
 #   /src   this directory (packages/), read-only
@@ -12,14 +13,18 @@
 # give the same package byte for byte. Then the packages are checked:
 # their control fields and files, pinctrl run on the CPU it is built for,
 # uconsole-audio's switching script against a stand-in pinctrl,
-# uconsole-check against the test systems of its tests, and
-# uconsole-defaults with xfconf's own settings service.
+# uconsole-check against the test systems of its tests,
+# uconsole-defaults with xfconf's own settings service, and
+# uconsole-encrypt's command against the test systems of its tests and its
+# initramfs hook against stand-in hook functions. The encryption itself,
+# which needs loop devices and device-mapper, is tested by the wrappers in
+# a privileged container of its own (uconsole-encrypt/tests).
 set -euo pipefail
 
 SRC=/src
 OUT=/out
 WORK=/build
-PACKAGES=(pinctrl uconsole-audio uconsole-check uconsole-defaults)
+PACKAGES=(pinctrl uconsole-audio uconsole-check uconsole-defaults uconsole-encrypt)
 # Packages that apt users see carry this address, not a private one.
 MAINTAINER="Gabor Somogyi <18561820+gaborgsomogyi@users.noreply.github.com>"
 
@@ -67,7 +72,8 @@ trap finish EXIT
 
 # The packaging goes into the packages as it is, so line endings matter:
 # .gitattributes keeps these files LF in every checkout.
-if grep -r -l -I $'\r' "$SRC/pinctrl" "$SRC/uconsole-audio" "$SRC/uconsole-check" "$SRC/uconsole-defaults"; then
+if grep -r -l -I $'\r' "$SRC/pinctrl" "$SRC/uconsole-audio" "$SRC/uconsole-check" "$SRC/uconsole-defaults" \
+	"$SRC/uconsole-encrypt"; then
 	fail "the files above have CRLF line endings; check them out again with the repository's .gitattributes"
 fi
 
@@ -81,6 +87,7 @@ PINCTRL_VERSION="$(version_of pinctrl)"
 AUDIO_VERSION="$(version_of uconsole-audio)"
 CHECK_VERSION="$(version_of uconsole-check)"
 DEFAULTS_VERSION="$(version_of uconsole-defaults)"
+ENCRYPT_VERSION="$(version_of uconsole-encrypt)"
 # dpkg-buildpackage takes SOURCE_DATE_EPOCH from the changelog's date, and
 # dpkg-deb sets every file dated later to it. Files dated earlier keep their
 # date, so a changelog dated after the build leaves the build's own times
@@ -117,7 +124,7 @@ source_tree() { # <package> <folder>: the package's source with its packaging
 		mkdir "$2/debian"
 		copy_from_src "$SRC/pinctrl/debian" "$2/debian"
 		;;
-	uconsole-audio | uconsole-check | uconsole-defaults)
+	uconsole-audio | uconsole-check | uconsole-defaults | uconsole-encrypt)
 		copy_from_src "$SRC/$1" "$2"
 		;;
 	esac
@@ -144,7 +151,8 @@ build_round "$WORK/b"
 
 log "Comparing the two builds"
 EXPECTED_DEBS="$(printf '%s\n' "pinctrl_${PINCTRL_VERSION}_arm64.deb" "uconsole-audio_${AUDIO_VERSION}_all.deb" \
-	"uconsole-check_${CHECK_VERSION}_all.deb" "uconsole-defaults_${DEFAULTS_VERSION}_all.deb")"
+	"uconsole-check_${CHECK_VERSION}_all.deb" "uconsole-defaults_${DEFAULTS_VERSION}_all.deb" \
+	"uconsole-encrypt_${ENCRYPT_VERSION}_all.deb")"
 expect "Packages of the first build" "$EXPECTED_DEBS" "$(cd "$WORK/a" && ls -- *.deb)"
 expect "Packages of the second build" "$EXPECTED_DEBS" "$(cd "$WORK/b" && ls -- *.deb)"
 for deb in $EXPECTED_DEBS; do
@@ -163,6 +171,7 @@ PINCTRL_DEB="$WORK/a/pinctrl_${PINCTRL_VERSION}_arm64.deb"
 AUDIO_DEB="$WORK/a/uconsole-audio_${AUDIO_VERSION}_all.deb"
 CHECK_DEB="$WORK/a/uconsole-check_${CHECK_VERSION}_all.deb"
 DEFAULTS_DEB="$WORK/a/uconsole-defaults_${DEFAULTS_VERSION}_all.deb"
+ENCRYPT_DEB="$WORK/a/uconsole-encrypt_${ENCRYPT_VERSION}_all.deb"
 contents() { # <package>: "<mode> <owner> <path>" of each file, by path
 	dpkg-deb -c "$1" | awk '{print $1, $2, $6}' | LC_ALL=C sort -k3
 }
@@ -522,6 +531,94 @@ for f in /etc/X11/Xsession.d/45uconsole-defaults /etc/uconsole; do
 done
 echo "dpkg --purge uconsole-defaults removes its files"
 rm -rf "$USER_HOME" "$DISTRO/xfce4-screensaver.xml"
+
+log "Checking uconsole-encrypt"
+expect "uconsole-encrypt's control fields" \
+	"$(printf '%s\n' "Package: uconsole-encrypt" "Version: $ENCRYPT_VERSION" "Architecture: all" "Maintainer: $MAINTAINER")" \
+	"$(dpkg-deb -f "$ENCRYPT_DEB" Package Version Architecture Maintainer)"
+expect "uconsole-encrypt's dependencies" \
+	"$(printf '%s\n' cryptsetup-bin cryptsetup-initramfs e2fsprogs initramfs-tools python3)" \
+	"$(dependencies "$ENCRYPT_DEB")"
+expect "uconsole-encrypt's files" "$(cat <<'EOF'
+drwxr-xr-x root/root ./
+drwxr-xr-x root/root ./usr/
+drwxr-xr-x root/root ./usr/lib/
+drwxr-xr-x root/root ./usr/lib/systemd/
+drwxr-xr-x root/root ./usr/lib/systemd/system-preset/
+-rw-r--r-- root/root ./usr/lib/systemd/system-preset/50-uconsole-encrypt.preset
+drwxr-xr-x root/root ./usr/lib/systemd/system/
+-rw-r--r-- root/root ./usr/lib/systemd/system/uconsole-encrypt.service
+drwxr-xr-x root/root ./usr/sbin/
+-rwxr-xr-x root/root ./usr/sbin/uconsole-encrypt
+drwxr-xr-x root/root ./usr/share/
+drwxr-xr-x root/root ./usr/share/doc/
+drwxr-xr-x root/root ./usr/share/doc/uconsole-encrypt/
+-rw-r--r-- root/root ./usr/share/doc/uconsole-encrypt/changelog.gz
+-rw-r--r-- root/root ./usr/share/doc/uconsole-encrypt/copyright
+drwxr-xr-x root/root ./usr/share/initramfs-tools/
+drwxr-xr-x root/root ./usr/share/initramfs-tools/hooks/
+-rwxr-xr-x root/root ./usr/share/initramfs-tools/hooks/uconsole-encrypt
+drwxr-xr-x root/root ./usr/share/initramfs-tools/scripts/
+drwxr-xr-x root/root ./usr/share/initramfs-tools/scripts/local-top/
+-rwxr-xr-x root/root ./usr/share/initramfs-tools/scripts/local-top/uconsole-encrypt
+EOF
+)" "$(contents "$ENCRYPT_DEB")"
+X="$(mktemp -d)"
+dpkg-deb -x "$ENCRYPT_DEB" "$X"
+dpkg-deb -e "$ENCRYPT_DEB" "$X/DEBIAN"
+HOOK=usr/share/initramfs-tools/hooks/uconsole-encrypt
+LOCAL_TOP=usr/share/initramfs-tools/scripts/local-top/uconsole-encrypt
+for f in "uconsole-encrypt usr/sbin/uconsole-encrypt" "initramfs/hook $HOOK" "initramfs/local-top $LOCAL_TOP" \
+	"50-uconsole-encrypt.preset usr/lib/systemd/system-preset/50-uconsole-encrypt.preset" \
+	"debian/uconsole-encrypt.service usr/lib/systemd/system/uconsole-encrypt.service"; do
+	set -- $f
+	cmp "$SRC/uconsole-encrypt/$1" "$X/$2" || fail "/$2 in the package differs from $1"
+	echo "/$2 in the package is $1"
+done
+# Installing the package rebuilds the initramfs, which then holds the
+# script and what it needs (debhelper's dh_installinitramfs).
+expect "uconsole-encrypt's triggers" "activate-noawait update-initramfs" "$(cat "$X/DEBIAN/triggers")"
+expect "uconsole-encrypt's configuration files" "" "$(cat "$X/DEBIAN/conffiles" 2>/dev/null)"
+sh -n "$X/$LOCAL_TOP" || fail "sh finds a syntax error in /$LOCAL_TOP"
+expect "The local-top script's prerequisites" "" "$("$X/$LOCAL_TOP" prereqs)"
+expect "The hook's prerequisites" "" "$("$X/$HOOK" prereqs)"
+# The hook, run with stand-in hook functions that log each call: it adds
+# the tools and modules, and the request of --start only when there is one.
+STUB="$(mktemp -d)"
+cat >"$STUB/hook-functions" <<'EOF'
+copy_exec() { echo "copy_exec $*" >>"$STUB_DIR/calls"; }
+manual_add_modules() { echo "manual_add_modules $*" >>"$STUB_DIR/calls"; }
+EOF
+sed "s|/usr/share/initramfs-tools/hook-functions|$STUB/hook-functions|" "$X/$HOOK" >"$STUB/hook"
+run_hook() { # prints the calls of the hook, then the files it put into the initramfs
+	rm -rf "$STUB/initramfs" "$STUB/calls"
+	mkdir "$STUB/initramfs"
+	STUB_DIR="$STUB" DESTDIR="$STUB/initramfs" sh "$STUB/hook" || fail "the hook failed"
+	cat "$STUB/calls"
+	(cd "$STUB/initramfs" && find . -type f -printf '%m %p\n' | sort)
+}
+HOOK_CALLS="$(cat <<'EOF'
+copy_exec /usr/sbin/e2fsck
+copy_exec /usr/sbin/resize2fs
+copy_exec /usr/sbin/dumpe2fs
+copy_exec /usr/sbin/blkid
+manual_add_modules dm_crypt adiantum chacha_neon nhpoly1305_neon aes_arm64 algif_skcipher
+manual_add_modules vc4 panel_cwu50 ocp8178_bl
+EOF
+)"
+[ ! -e /etc/uconsole-encrypt ] || fail "/etc/uconsole-encrypt exists in the build container"
+expect "The hook without a request" "$HOOK_CALLS" "$(run_hook)"
+mkdir /etc/uconsole-encrypt
+printf 'SOURCE=PARTUUID=31a490c7-02\n' >/etc/uconsole-encrypt/request
+chmod 0600 /etc/uconsole-encrypt/request
+expect "The hook with a request" "$HOOK_CALLS
+600 ./etc/uconsole-encrypt/request" "$(run_hook)"
+expect "The request in the initramfs" "SOURCE=PARTUUID=31a490c7-02" "$(cat "$STUB/initramfs/etc/uconsole-encrypt/request")"
+rm -rf /etc/uconsole-encrypt "$STUB"
+log "Running uconsole-encrypt's tests on the packaged program"
+python3 "$SRC/uconsole-encrypt/tests/run-tests.py" "$X/usr/sbin/uconsole-encrypt" ||
+	fail "uconsole-encrypt's tests failed, listed above"
+rm -rf "$X"
 
 log "Writing the packages to the output folder"
 rm -f "$OUT"/*.deb "$OUT"/*.buildinfo "$OUT/SHA256SUMS" "$OUT/BUILDINFO"

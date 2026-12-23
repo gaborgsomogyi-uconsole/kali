@@ -15,16 +15,18 @@ import math
 import os
 import re
 import select
+import shlex
 import shutil
 import struct
 import subprocess
 import sys
 import tempfile
+import tempfile
 import time
 import wave
 import xml.etree.ElementTree as ET
 
-VERSION = "1.6"
+VERSION = "1.7"
 
 REPO_URL = "https://gaborgsomogyi-uconsole.github.io/apt"
 SOURCES_FILE = "/etc/apt/sources.list.d/gaborgsomogyi-uconsole.sources"
@@ -1868,6 +1870,129 @@ def check_disk(s):
         return Result("system.disk", "Storage", WARNING, "; ".join(findings),
                       "Storage: " + "; ".join(findings) + "; updates may fail.", details)
     return Result("system.disk", "Storage", OK, "; ".join(details), details=details)
+
+
+ENCRYPT_REQUEST = "/etc/uconsole-encrypt/request"
+BOOT_INITRAMFS = "/boot/firmware/initramfs8"
+BOOT_CMDLINE = "/boot/firmware/cmdline.txt"
+# What the initramfs needs to open an encrypted system with a passphrase
+# typed on the uConsole: cryptsetup, its prompt, dm-crypt, and the display
+# driver, panel and backlight that show the prompt.
+UNLOCK_NEEDS = {
+    "cryptsetup": r"^usr/sbin/cryptsetup$",
+    "the passphrase prompt (askpass)": r"^usr/lib/cryptsetup/askpass$",
+    "dm-crypt": r"/dm-crypt\.ko(\.[a-z]+)?$",
+    "the display driver vc4": r"/vc4\.ko(\.[a-z]+)?$",
+    "the panel driver panel-cwu50": r"/panel-cwu50\.ko(\.[a-z]+)?$",
+    "the backlight driver ocp8178_bl": r"/ocp8178_bl\.ko(\.[a-z]+)?$",
+}
+# What uconsole-encrypt's script needs besides, to encrypt at the next start.
+ENCRYPT_NEEDS = {
+    "uconsole-encrypt's script": r"^scripts/local-top/uconsole-encrypt$",
+    "the request of uconsole-encrypt --start": r"^etc/uconsole-encrypt/request$",
+    "resize2fs": r"^usr/sbin/resize2fs$",
+    "Adiantum": r"/adiantum\.ko(\.[a-z]+)?$",
+}
+
+
+def initramfs_lacks(files, needs):
+    return [what for what, pattern in needs.items() if not any(re.search(pattern, f) for f in files)]
+
+
+def cryptroot_targets(s):
+    """The mappings that the initramfs's cryptroot script opens: the first
+    field of each line of its cryptroot/crypttab."""
+    with tempfile.TemporaryDirectory() as tmp:
+        c = s.run(["unmkinitramfs", BOOT_INITRAMFS, tmp], timeout=120)
+        for base in ("", "main"):
+            try:
+                with open(os.path.join(tmp, base, "cryptroot", "crypttab"), encoding="utf-8") as f:
+                    return c, [line.split()[0] for line in f if line.split()]
+            except OSError:
+                continue
+    return c, []
+
+
+@check("system.encryption", "Encryption")
+def check_encryption(s):
+    c = s.run(["findmnt", "-n", "-P", "-o", "SOURCE,FSTYPE,UUID", "--target", "/"])
+    details = c.describe()
+    try:
+        fs = dict(item.split("=", 1) for item in shlex.split(c.stdout.strip()))
+    except ValueError:
+        fs = {}
+    source = fs.get("SOURCE", "")
+    if not c.ok or not source:
+        return Result("system.encryption", "Encryption", NOT_CHECKED, "findmnt did not name the root filesystem",
+                      "Encryption: not checked, findmnt did not name the system's filesystem.", details)
+    request = s.read(ENCRYPT_REQUEST)
+    root_arg = next((w for w in (s.read(BOOT_CMDLINE) or "").split() if w.startswith("root=")), "")
+    details.append(f"{BOOT_CMDLINE}: {root_arg or 'no root='}")
+    if not source.startswith("/dev/mapper/") and request is None:
+        if s.exists("/usr/sbin/uconsole-encrypt"):
+            details.append("to encrypt it: sudo uconsole-encrypt --start")
+        return Result("system.encryption", "Encryption", OK, "the system is not encrypted", details=details)
+    lc = s.run(["lsinitramfs", BOOT_INITRAMFS], timeout=120)
+    files = lc.stdout.splitlines() if lc.ok else []
+    details.append(f"$ lsinitramfs {BOOT_INITRAMFS}: " + (f"{len(files)} files" if lc.ok else
+                                                          f"exit code {lc.returncode}"))
+    if not source.startswith("/dev/mapper/"):
+        lacks = initramfs_lacks(files, {**UNLOCK_NEEDS, **ENCRYPT_NEEDS})
+        if lacks:
+            return Result("system.encryption", "Encryption", PROBLEM, "the next start cannot encrypt the system",
+                          "Encryption: the next start cannot encrypt the system, as the initramfs lacks "
+                          + ", ".join(lacks) + ". Set it up again: sudo uconsole-encrypt --cancel, then "
+                          "sudo uconsole-encrypt --start", details)
+        return Result("system.encryption", "Encryption", WARNING, "the system is encrypted at the next start",
+                      "Encryption: the system is encrypted at the next start, which reads and writes the whole "
+                      "partition, about a minute per GB; keep the charger connected. Undo it with: "
+                      "sudo uconsole-encrypt --cancel", details)
+    if s.euid != 0:
+        return needs_root("system.encryption", "Encryption", "read the encryption's state")
+    name = source[len("/dev/mapper/"):]
+    st = s.run(["cryptsetup", "status", name])
+    details += st.describe()
+    info = {k.strip(): v.strip() for k, _, v in (line.partition(":") for line in st.stdout.splitlines()[1:]) if v}
+    if not info.get("type", "").startswith("LUKS"):
+        return Result("system.encryption", "Encryption", OK, f"the system is on {source}, which is not LUKS",
+                      details=details)
+    device = info.get("device", "")
+    dump = s.run(["cryptsetup", "luksDump", device])
+    if "online-reencrypt" in dump.stdout:
+        return Result("system.encryption", "Encryption", PROBLEM, "the encryption is not finished",
+                      "Encryption: the encryption of the system is not finished; restart the uConsole, with the "
+                      "charger connected, and it continues.", details)
+    problems, advice = [], []
+    if root_arg not in (f"root=UUID={fs.get('UUID', '')}", f"root={source}"):
+        problems.append(f"{BOOT_CMDLINE} starts the system from {root_arg or 'no root='}")
+        advice.append(f"set root=UUID={fs.get('UUID', '?')} in {BOOT_CMDLINE}")
+    needs = dict(UNLOCK_NEEDS)
+    if "adiantum" in info.get("cipher", ""):
+        needs["Adiantum"] = ENCRYPT_NEEDS["Adiantum"]
+    lacks = initramfs_lacks(files, needs)
+    uc, targets = cryptroot_targets(s)
+    details.append(f"$ unmkinitramfs {BOOT_INITRAMFS}: cryptroot opens " + (", ".join(targets) or "nothing"))
+    # Until cryptroot has an entry for it, uconsole-encrypt's script in the
+    # initramfs opens the system, with the request the initramfs holds.
+    own = not initramfs_lacks(files, {k: ENCRYPT_NEEDS[k] for k in (
+        "uconsole-encrypt's script", "the request of uconsole-encrypt --start")})
+    if name not in targets and not own:
+        lacks.append(f"a cryptroot entry for {name}")
+    if lacks:
+        problems.append("the initramfs lacks " + ", ".join(lacks))
+        advice.append("rebuild it: sudo update-initramfs -u -k all")
+    if problems:
+        return Result("system.encryption", "Encryption", PROBLEM, "the next start cannot unlock the system",
+                      "Encryption: the next start cannot unlock the system: " + "; ".join(problems)
+                      + ". Do not restart before that is fixed: " + "; ".join(advice)
+                      + "; then run uconsole-check again.", details)
+    line = f"the system is encrypted ({info['type']}, {info.get('cipher', '?')})"
+    if name not in targets:
+        return Result("system.encryption", "Encryption", WARNING, line + "; its setup is not finished",
+                      "Encryption: the system is encrypted, and uconsole-encrypt's own script in the initramfs opens "
+                      "it, as uconsole-encrypt.service has not finished setting it up for cryptroot; its log says "
+                      "why: journalctl -b -u uconsole-encrypt.service", details)
+    return Result("system.encryption", "Encryption", OK, line, details=details)
 
 
 @check("system.clock", "Clock")

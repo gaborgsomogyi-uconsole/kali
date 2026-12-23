@@ -1,0 +1,12 @@
+[Unit]
+Description=Finish setting up the encryption of the uConsole's system
+ConditionPathExists=/etc/uconsole-encrypt/request
+RequiresMountsFor=/boot/firmware
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/uconsole-encrypt --finish
+
+[Install]
+WantedBy=multi-user.target

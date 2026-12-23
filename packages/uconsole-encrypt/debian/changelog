@@ -1,0 +1,7 @@
+uconsole-encrypt (1.0) kali; urgency=medium
+
+  * Encrypts the uConsole's root filesystem in place at the next start,
+    with LUKS2 and Adiantum, and asks for the passphrase at every start
+    from then on.
+
+ -- Gabor Somogyi <18561820+gaborgsomogyi@users.noreply.github.com>  Wed, 23 Dec 2026 18:30:00 +0000
