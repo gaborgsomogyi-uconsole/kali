@@ -25,7 +25,7 @@ import subprocess
 import sys
 import tempfile
 
-VERSION = "1.0"
+VERSION = "1.1"
 
 REQUEST = "/etc/uconsole-encrypt/request"
 CMDLINE_BEFORE = "/etc/uconsole-encrypt/cmdline.txt.before"
@@ -277,7 +277,7 @@ The cipher is Adiantum ({CIPHER}), {speed.group(1)} on this uConsole.
             print("Nothing changed.")
             return 1
 
-    request = (f"SOURCE=PARTUUID={partuuid}\nFS_UUID={fs_uuid}\nNAME={NAME}\nCIPHER={CIPHER}\n"
+    request = (f"DEVICE={source}\nSOURCE=PARTUUID={partuuid}\nFS_UUID={fs_uuid}\nNAME={NAME}\nCIPHER={CIPHER}\n"
                f"KEY_SIZE={KEY_SIZE}\nSECTOR_SIZE={SECTOR_SIZE}\n")
     s.write(CMDLINE_BEFORE, cmdline)
     s.write(REQUEST, request, 0o600)

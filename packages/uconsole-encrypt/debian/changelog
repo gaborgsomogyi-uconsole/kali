@@ -1,3 +1,13 @@
+uconsole-encrypt (1.1) kali; urgency=medium
+
+  * The request names the device the system was on, and the initramfs
+    encrypts or opens that device only, when it holds the requested
+    partition: every card written from the same image has the same
+    partition and filesystem UUIDs, so another such card, in a USB card
+    reader for one, could be found first by those.
+
+ -- Gabor Somogyi <18561820+gaborgsomogyi@users.noreply.github.com>  Wed, 23 Dec 2026 19:45:00 +0000
+
 uconsole-encrypt (1.0) kali; urgency=medium
 
   * Encrypts the uConsole's root filesystem in place at the next start,

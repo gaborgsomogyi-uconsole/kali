@@ -119,7 +119,11 @@ How it works:
   the display driver, panel and backlight for the prompt, and undoes
   everything when it does not.
 - At the start, uconsole-encrypt's local-top script in the initramfs
-  runs before cryptsetup's own (`cryptroot`). It shrinks the filesystem
+  runs before cryptsetup's own (`cryptroot`). It works only on the device
+  the system was on at `--start`, and only if that still holds the same
+  partition: every card written from the same image has the same
+  partition and filesystem UUIDs, so another such card, in a USB card
+  reader for one, could be found first by those. It shrinks the filesystem
   by 32 MiB, the room LUKS2 needs for its header, and encrypts the
   partition with `cryptsetup reencrypt --encrypt`, then opens it as
   `root_crypt`.
@@ -135,8 +139,9 @@ Its tests: [uconsole-encrypt/tests/conversion-test.sh](uconsole-encrypt/tests/co
 runs the initramfs script with cryptsetup on loop devices: it encrypts a
 filesystem in place, resumes after an encryption stopped with SIGINT and
 after one killed as by a power cut, opens the encrypted device, leaves an
-empty passphrase, another filesystem and a cipher the kernel lacks alone,
-and checks every file against its SHA-256 from before.
+empty passphrase, another filesystem, a cipher the kernel lacks and a
+second card with the same identifiers alone, and checks every file
+against its SHA-256 from before.
 [uconsole-encrypt/tests/run-tests.py](uconsole-encrypt/tests/run-tests.py)
 runs the command against test systems with stand-in commands.
 

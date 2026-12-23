@@ -20,6 +20,7 @@ NAME=uetest_crypt
 rm -rf "$WORK"
 mkdir -p "$WORK"
 LOOP=""
+CLONE=""
 
 fail() {
 	echo "FAIL: $*"
@@ -29,6 +30,8 @@ cleanup() {
 	umount "$WORK/mnt" 2>/dev/null || true
 	cryptsetup close "$NAME" 2>/dev/null || true
 	[ -n "$LOOP" ] && losetup -d "$LOOP" 2>/dev/null || true
+	[ -n "$CLONE" ] && losetup -d "$CLONE" 2>/dev/null || true
+	CLONE=""
 }
 trap cleanup EXIT
 
@@ -82,6 +85,7 @@ make_disk() { # <size MiB> [<block size>]: a disk with a small first partition a
 
 write_request() { # [<filesystem UUID>]
 	cat >"$WORK/request" <<EOF
+DEVICE=$PART
 SOURCE=PARTUUID=$PARTUUID
 FS_UUID=${1:-$FS_UUID}
 NAME=$NAME
@@ -228,6 +232,35 @@ interrupt() { # <signal>: starts an encryption, stops cryptsetup with the signal
 	check_encrypted
 	expect "questions asked when resuming" 2 "$(prompts)"
 }
+
+echo "== another card written from the same image, with the same identifiers, is left alone"
+make_disk 300
+cp "$WORK/disk.img" "$WORK/clone.img"
+CLONE="$(losetup -f --show -P "$WORK/clone.img")"
+[ -b "${CLONE}p2" ] || mknod "${CLONE}p2" b $(tr ':' ' ' <"/sys/class/block/${CLONE##*/}p2/dev")
+expect "the clone's partition UUID" "$PARTUUID" "$(blkid -p -o value -s PART_ENTRY_UUID "${CLONE}p2")"
+# The request names the partition that a search by PARTUUID does not
+# find first, so taking the first match would encrypt the wrong one.
+FIRST="$(readlink -f "$(blkid -l -t "PARTUUID=$PARTUUID" -o device)")"
+OTHER="${CLONE}p2"
+[ "$FIRST" = "$OTHER" ] && OTHER="${LOOP}p2"
+PART="$OTHER"
+write_request
+run_script "secret" "secret"
+check_encrypted
+expect "the type of the partition found first" ext4 "$(blkid -p -o value -s TYPE "$FIRST")"
+cryptsetup close "$NAME"
+echo "PASS"
+
+echo "== a request naming a device that holds another partition changes nothing"
+make_disk 300
+write_request
+sed -i "s|^DEVICE=.*|DEVICE=${LOOP}p1|" "$WORK/request"
+run_script "secret" "secret"
+expect "the partition's type" ext4 "$(fs_type)"
+expect "questions asked" 0 "$(prompts)"
+grep -q "${LOOP}p1 is not the partition PARTUUID=$PARTUUID" "$WORK/out" || fail "no message; output: $(cat "$WORK/out")"
+echo "PASS"
 
 echo "== an encryption stopped with SIGINT continues at the next start"
 interrupt INT

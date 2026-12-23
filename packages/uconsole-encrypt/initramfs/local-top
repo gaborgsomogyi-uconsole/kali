@@ -27,8 +27,8 @@ REQUEST="${UCONSOLE_ENCRYPT_REQUEST:-/etc/uconsole-encrypt/request}"
 # log_*_msg, wait_for_udev, resolve_device
 . "${UCONSOLE_ENCRYPT_FUNCTIONS:-/scripts/functions}"
 
-# What "uconsole-encrypt --start" wrote: SOURCE (PARTUUID=...), FS_UUID,
-# NAME, CIPHER, KEY_SIZE, SECTOR_SIZE.
+# What "uconsole-encrypt --start" wrote: DEVICE, SOURCE (PARTUUID=...),
+# FS_UUID, NAME, CIPHER, KEY_SIZE, SECTOR_SIZE.
 . "$REQUEST"
 
 # Encrypting in place, cryptsetup keeps a temporary header file in the
@@ -45,11 +45,24 @@ say() {
 	echo "uconsole-encrypt: $*" >&2
 }
 
-# Waits up to 30 seconds for the partition to appear.
+# The partition: DEVICE, where "uconsole-encrypt --start" found the
+# system, if it is the partition that SOURCE names. Every card written
+# from the same image has the same partition and filesystem UUIDs, so
+# another such card, in a USB card reader for one, must not be taken for
+# it. Waits up to 30 seconds for it to appear.
 find_partition() {
 	local tries=0 found
 	while [ "$tries" -lt 30 ]; do
-		if found="$(resolve_device "$SOURCE")" && [ -n "$found" ]; then
+		if [ -n "${DEVICE:-}" ]; then
+			if [ -b "$DEVICE" ]; then
+				if [ "$(blkid -p -o value -s PART_ENTRY_UUID "$DEVICE")" = "${SOURCE#PARTUUID=}" ]; then
+					readlink -f "$DEVICE"
+					return 0
+				fi
+				say "$DEVICE is not the partition $SOURCE."
+				return 1
+			fi
+		elif found="$(resolve_device "$SOURCE")" && [ -n "$found" ]; then
 			readlink -f "$found"
 			return 0
 		fi
@@ -202,7 +215,7 @@ open_if_needed() {
 }
 
 if ! DEV="$(find_partition)"; then
-	say "the partition $SOURCE did not appear; nothing done."
+	say "the partition $SOURCE was not found; nothing done."
 	exit 0
 fi
 # askpass sees which device it asks for, as with cryptroot: Kali's askpass

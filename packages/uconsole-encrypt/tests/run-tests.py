@@ -30,7 +30,7 @@ CMDLINE = ("console=serial0,115200 console=tty1 root=PARTUUID=31a490c7-02 rootfs
 CMDLINE_NEW = (f"console=serial0,115200 console=tty1 root=UUID={FS_UUID} rootfstype=ext4 fsck.repair=yes "
                "rootwait net.ifnames=0 ds=nocloud fbcon=rotate:1\n")
 CRYPTTAB = "# <target name>\t<source device>\t\t<key file>\t<options>\n"
-REQUEST = (f"SOURCE=PARTUUID={PARTUUID}\nFS_UUID={FS_UUID}\nNAME=root_crypt\n"
+REQUEST = (f"DEVICE=/dev/mmcblk0p2\nSOURCE=PARTUUID={PARTUUID}\nFS_UUID={FS_UUID}\nNAME=root_crypt\n"
            "CIPHER=xchacha12,aes-adiantum-plain64\nKEY_SIZE=256\nSECTOR_SIZE=4096\n")
 MODULES = "usr/lib/modules/6.12.123-uconsole-rpi-v8/kernel/"
 # The files of a uConsole's initramfs that uconsole-encrypt looks for.

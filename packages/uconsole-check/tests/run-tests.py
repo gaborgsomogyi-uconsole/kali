@@ -448,7 +448,7 @@ CMDLINE_TXT = ("console=serial0,115200 console=tty1 root=PARTUUID=31a490c7-02 ro
 # cmdline.txt as "uconsole-encrypt --start" leaves it.
 CMDLINE_ENCRYPTED = CMDLINE_TXT.replace("root=PARTUUID=31a490c7-02", f"root=UUID={FS_UUID}").replace(
     "ds=nocloud\n", "ds=nocloud fbcon=rotate:1\n")
-ENCRYPT_REQUEST = (f"SOURCE=PARTUUID=31a490c7-02\nFS_UUID={FS_UUID}\nNAME=root_crypt\n"
+ENCRYPT_REQUEST = (f"DEVICE=/dev/mmcblk0p2\nSOURCE=PARTUUID=31a490c7-02\nFS_UUID={FS_UUID}\nNAME=root_crypt\n"
                    "CIPHER=xchacha12,aes-adiantum-plain64\nKEY_SIZE=256\nSECTOR_SIZE=4096\n")
 MODULES_DIR = f"usr/lib/modules/{RELEASE}/kernel/"
 # Files of the initramfs that matter for the encryption.
