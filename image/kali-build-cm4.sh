@@ -933,15 +933,19 @@ echo "== Setting the window manager's vsync method to XPresent =="
 # loader then treats the display as another GPU than the one it renders
 # with. xfwm4 calls the function without checking, aborts, and the desktop
 # is left without a window manager. XPresent, xfwm4's other vsync method,
-# does not use GLX. The setting goes into the system default, which
-# kali-themes copies into place only when it is missing, so upgrades keep
-# it; a user's own xfwm4 settings still come first.
+# does not use GLX. The setting goes into the system default. kali-themes
+# diverts that path and copies its own file there only when it is missing,
+# so upgrades keep the edit; a user's own xfwm4 settings still come first.
+# A package that shipped the file itself, without the diversion, would
+# make dpkg ask about the edit at its upgrades.
 XFWM4_XML=/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml
-XFWM4_OWNER="$(chroot "$MNT" dpkg-query -S "$XFWM4_XML" 2>/dev/null || true)"
-if [ -n "$XFWM4_OWNER" ]; then
-	echo "A package owns $XFWM4_XML ($XFWM4_OWNER): an edit would make dpkg ask about it at upgrades" >&2
+XFWM4_SHIPPED="$(chroot "$MNT" dpkg-query -S "$XFWM4_XML" 2>/dev/null | grep -v '^diversion by ' || true)"
+XFWM4_DIVERTED="$(chroot "$MNT" dpkg-divert --listpackage "$XFWM4_XML" || true)"
+if [ -n "$XFWM4_SHIPPED" ] && [ -z "$XFWM4_DIVERTED" ]; then
+	echo "A package ships $XFWM4_XML ($XFWM4_SHIPPED): an edit would make dpkg ask about it at upgrades" >&2
 	exit 1
 fi
+echo "No package's upgrade replaces $XFWM4_XML (shipped by: ${XFWM4_SHIPPED:-none}; diverted by: ${XFWM4_DIVERTED:-none})"
 python3 - "$MNT$XFWM4_XML" "$XFWM4_XML" <<'PYEOF'
 import sys
 import xml.etree.ElementTree as ET
