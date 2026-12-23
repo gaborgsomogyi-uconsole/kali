@@ -83,12 +83,14 @@ the screen lock protects it.
 `--start` needs the charger connected, the battery at 50% or more, and
 1 GiB free. It shows what happens and asks for a "yes". At the next start,
 before the system is mounted, the uConsole asks for the new passphrase
-twice on its own screen; leaving it empty starts the uConsole without
-encrypting, and it asks again at the next start. Then it encrypts the
+twice on its own screen, after Enter: without Enter in 5 minutes, or
+with the passphrase left empty, the uConsole starts without encrypting,
+and asks again at the next start. Then it encrypts the
 system partition in place and shows the progress. That reads and writes
 the whole partition: about a minute per GB, so about an hour for a 64 GB
-card. From then on it asks for the passphrase at every start. Nobody can
-recover a forgotten passphrase.
+card; the screen stays lit meanwhile. From then on it asks for the
+passphrase at every start, again after a wrong one, for as long as it
+takes. Nobody can recover a forgotten passphrase.
 
 A power cut does not lose the system: cryptsetup's in-place encryption
 records each step in the LUKS2 header, and the next start opens the
@@ -139,9 +141,14 @@ How it works:
   adds `root_crypt` to `/etc/crypttab` and rebuilds the initramfs; from
   then on Kali's `cryptroot` asks for the passphrase. Until then, and
   whenever it could not, uconsole-encrypt's own script opens it.
-- `uconsole-check` reports the encryption (`system.encryption`), after
-  every apt run too: a kernel update whose initramfs could not unlock the
-  system shows before a restart.
+- After each initramfs build, as for a kernel update, a hook in
+  `/etc/initramfs/post-update.d` runs `uconsole-encrypt --check-initramfs`:
+  when the next start could not unlock the system with it, it says so as
+  plainly as it can, "DO NOT RESTART THE UCONSOLE", and never fails the
+  update, as a wrong warning must not keep apt from working. Modules built
+  into the kernel count as there.
+- `uconsole-check` reports the encryption (`system.encryption`) with the
+  same check, after every apt run too.
 
 Its tests: [uconsole-encrypt/tests/conversion-test.sh](uconsole-encrypt/tests/conversion-test.sh)
 runs the initramfs script with cryptsetup on loop devices, with the clock

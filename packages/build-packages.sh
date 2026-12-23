@@ -541,6 +541,10 @@ expect "uconsole-encrypt's dependencies" \
 	"$(dependencies "$ENCRYPT_DEB")"
 expect "uconsole-encrypt's files" "$(cat <<'EOF'
 drwxr-xr-x root/root ./
+drwxr-xr-x root/root ./etc/
+drwxr-xr-x root/root ./etc/initramfs/
+drwxr-xr-x root/root ./etc/initramfs/post-update.d/
+-rwxr-xr-x root/root ./etc/initramfs/post-update.d/uconsole-encrypt
 drwxr-xr-x root/root ./usr/
 drwxr-xr-x root/root ./usr/lib/
 drwxr-xr-x root/root ./usr/lib/systemd/
@@ -569,6 +573,7 @@ dpkg-deb -e "$ENCRYPT_DEB" "$X/DEBIAN"
 HOOK=usr/share/initramfs-tools/hooks/uconsole-encrypt
 LOCAL_TOP=usr/share/initramfs-tools/scripts/local-top/uconsole-encrypt
 for f in "uconsole-encrypt usr/sbin/uconsole-encrypt" "initramfs/hook $HOOK" "initramfs/local-top $LOCAL_TOP" \
+	"initramfs/post-update etc/initramfs/post-update.d/uconsole-encrypt" \
 	"50-uconsole-encrypt.preset usr/lib/systemd/system-preset/50-uconsole-encrypt.preset" \
 	"debian/uconsole-encrypt.service usr/lib/systemd/system/uconsole-encrypt.service"; do
 	set -- $f
@@ -579,7 +584,12 @@ done
 # script and what it needs (debhelper's dh_installinitramfs, which also
 # writes a comment naming its own version).
 expect "uconsole-encrypt's triggers" "activate-noawait update-initramfs" "$(grep -v '^#' "$X/DEBIAN/triggers")"
-expect "uconsole-encrypt's configuration files" "" "$(cat "$X/DEBIAN/conffiles" 2>/dev/null)"
+expect "uconsole-encrypt's configuration files" "/etc/initramfs/post-update.d/uconsole-encrypt" \
+	"$(cat "$X/DEBIAN/conffiles" 2>/dev/null)"
+# The check after update-initramfs, left behind without its program, does
+# nothing and does not fail.
+expect "The post-update check without uconsole-encrypt" "exit 0" \
+	"$(sh "$X/etc/initramfs/post-update.d/uconsole-encrypt" 6.12.123-uconsole-rpi-v8 /boot/initrd.img 2>&1; echo "exit $?")"
 sh -n "$X/$LOCAL_TOP" || fail "sh finds a syntax error in /$LOCAL_TOP"
 expect "The local-top script's prerequisites" "" "$("$X/$LOCAL_TOP" prereqs)"
 expect "The hook's prerequisites" "" "$("$X/$HOOK" prereqs)"

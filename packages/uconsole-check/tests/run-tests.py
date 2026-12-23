@@ -450,14 +450,6 @@ CMDLINE_ENCRYPTED = CMDLINE_TXT.replace("root=PARTUUID=31a490c7-02", f"root=UUID
     "ds=nocloud\n", "ds=nocloud fbcon=rotate:1\n")
 ENCRYPT_REQUEST = (f"DEVICE=/dev/mmcblk0p2\nSOURCE=PARTUUID=31a490c7-02\nFS_UUID={FS_UUID}\nNAME=root_crypt\n"
                    "CIPHER=xchacha12,aes-adiantum-plain64\nKEY_SIZE=256\nSECTOR_SIZE=4096\n")
-MODULES_DIR = f"usr/lib/modules/{RELEASE}/kernel/"
-# Files of the initramfs that matter for the encryption.
-INITRAMFS_FILES = ["init", "usr/sbin/cryptsetup", "usr/lib/cryptsetup/askpass", "usr/sbin/resize2fs",
-                   "cryptroot/crypttab", "scripts/local-top/cryptroot", "scripts/local-top/uconsole-encrypt",
-                   MODULES_DIR + "drivers/md/dm-crypt.ko.xz", MODULES_DIR + "crypto/adiantum.ko.xz",
-                   MODULES_DIR + "drivers/gpu/drm/vc4/vc4.ko.xz",
-                   MODULES_DIR + "drivers/gpu/drm/panel/panel-cwu50.ko.xz",
-                   MODULES_DIR + "drivers/video/backlight/ocp8178_bl.ko.xz"]
 CRYPT_STATUS = """/dev/mapper/root_crypt is active and is in use.
   type:    LUKS2
   cipher:  xchacha12,aes-adiantum-plain64
@@ -1338,33 +1330,38 @@ def main():
          {"system.clock": "WARNING NTPSynchronized=no"}, exit_code=0)
 
     # The encryption of the system with uconsole-encrypt: set up for the
-    # next start, then done, and what keeps the next start from unlocking it.
-    def initramfs(files, crypttab=""):
-        """lsinitramfs lists the files; unmkinitramfs unpacks cryptroot's crypttab."""
+    # next start, then done. What the next start can do with the initramfs
+    # is uconsole-encrypt's own check (its tests cover it); uconsole-check
+    # reports what it says.
+    def next_start(level, summary, rc=0):
         def change(system):
-            system.commands["lsinitramfs /boot/firmware/initramfs8"] = ok("\n".join(files) + "\n")
-            system.commands["unmkinitramfs /boot/firmware/initramfs8 *"] = {
-                "out": "", "rc": 0, "err": "",
-                "sh": f'mkdir -p "$2/main/cryptroot" && printf %s {shell_quote(crypttab)} >"$2/main/cryptroot/crypttab"'}
+            system.files["/usr/sbin/uconsole-encrypt"] = "#!/usr/bin/python3\n"
+            system.commands["uconsole-encrypt --check-initramfs"] = ok(f"{level}: {summary}\n  details\n", rc)
         return change
 
-    entry = "root_crypt\tPARTUUID=31a490c7-02\tnone\tluks\n"
     pending = all_of(set_file("/etc/uconsole-encrypt/request", ENCRYPT_REQUEST),
                      set_file("/boot/firmware/cmdline.txt", CMDLINE_ENCRYPTED),
-                     initramfs(INITRAMFS_FILES + ["etc/uconsole-encrypt/request"]))
+                     next_start("ok", "the next start encrypts the system"))
 
     def encrypted(*more):
         return all_of(set_cmd(FINDMNT, f'SOURCE="/dev/mapper/root_crypt" FSTYPE="ext4" UUID="{FS_UUID}"\n'),
                       set_cmd("cryptsetup status root_crypt", CRYPT_STATUS),
                       set_cmd("cryptsetup luksDump /dev/mmcblk0p2", LUKS_DUMP),
                       set_file("/boot/firmware/cmdline.txt", CMDLINE_ENCRYPTED),
-                      initramfs(INITRAMFS_FILES, entry), *more)
+                      next_start("ok", "the next start unlocks the system"), *more)
 
     case("uconsole-encrypt --start set up the encryption for the next start", pending,
          {"system.encryption": "WARNING the system is encrypted at the next start"},
          "WARNING     Encryption: the system is encrypted at the next start, which reads and writes the whole "
          "partition, about a minute per GB; keep the charger connected. Undo it with: sudo uconsole-encrypt --cancel",
          exit_code=0)
+    case("uconsole-encrypt finds that the next start could not encrypt the system",
+         all_of(pending, next_start("problem", "the next start cannot encrypt the system: /boot/firmware/initramfs8 "
+                                    "lacks the request of uconsole-encrypt --start", 1)),
+         {"system.encryption": "PROBLEM the next start cannot encrypt the system"},
+         "PROBLEM     Encryption: the next start cannot encrypt the system: /boot/firmware/initramfs8 lacks the request "
+         "of uconsole-encrypt --start. Do not restart before that is cleared up. Set it up again: sudo uconsole-encrypt "
+         "--cancel, then sudo uconsole-encrypt --start.", exit_code=1)
     case("a start could not encrypt the system", all_of(pending, set_file(
             "/run/initramfs/uconsole-encrypt.log", "checking the filesystem\n"
             "result: failed: resize2fs failed; nothing encrypted.\n")),
@@ -1374,50 +1371,31 @@ def main():
     case("a start left without a passphrase",
          all_of(pending, set_file("/run/initramfs/uconsole-encrypt.log", "result: skipped: no passphrase given.\n")),
          {"system.encryption": "WARNING the system is encrypted at the next start"}, exit_code=0)
-    case("the initramfs lacks the request of uconsole-encrypt --start",
-         all_of(pending, initramfs(INITRAMFS_FILES)),
-         {"system.encryption": "PROBLEM the next start cannot encrypt the system"},
-         "PROBLEM     Encryption: the next start cannot encrypt the system, as the initramfs lacks the request of "
-         "uconsole-encrypt --start. Set it up again: sudo uconsole-encrypt --cancel, then sudo uconsole-encrypt "
-         "--start", exit_code=1)
     case("the encrypted system", encrypted(),
          {"system.encryption": "OK the system is encrypted (LUKS2, xchacha12,aes-adiantum-plain64)"}, exit_code=0)
-    case("the first start on the encrypted system, before uconsole-encrypt.service",
-         encrypted(set_file("/etc/uconsole-encrypt/request", ENCRYPT_REQUEST),
-                   initramfs(INITRAMFS_FILES + ["etc/uconsole-encrypt/request"])),
+    case("the encrypted system, opened by uconsole-encrypt's own script",
+         encrypted(next_start("warning", "uconsole-encrypt's own script opens root_crypt, as cryptroot has no entry "
+                              "for it yet")),
          {"system.encryption": "WARNING the system is encrypted (LUKS2, xchacha12,aes-adiantum-plain64); its setup "
                                "is not finished"},
          "WARNING     Encryption: the system is encrypted, and uconsole-encrypt's own script in the initramfs opens "
          "it, as uconsole-encrypt.service has not finished setting it up for cryptroot; its log says why: "
          "journalctl -b -u uconsole-encrypt.service", exit_code=0)
-    case("an initramfs from before the request was removed still opens the system",
-         encrypted(initramfs(INITRAMFS_FILES + ["etc/uconsole-encrypt/request"])),
-         {"system.encryption": "WARNING the system is encrypted (LUKS2, xchacha12,aes-adiantum-plain64); its setup "
-                               "is not finished"}, exit_code=0)
-    case("the rebuilt initramfs has no cryptroot entry for the encrypted system",
-         encrypted(initramfs(INITRAMFS_FILES)),
+    case("uconsole-encrypt finds that the next start could not unlock the system",
+         encrypted(next_start("problem", "the next start cannot unlock the system: /boot/firmware/initramfs8 lacks "
+                              "the panel driver panel-cwu50", 1)),
          {"system.encryption": "PROBLEM the next start cannot unlock the system"},
-         "PROBLEM     Encryption: the next start cannot unlock the system: the initramfs lacks a cryptroot entry for "
-         "root_crypt. Do not restart before that is fixed: rebuild it: sudo update-initramfs -u -k all; then run "
-         "uconsole-check again.", exit_code=1)
-    case("the initramfs lacks the panel driver for the passphrase prompt",
-         encrypted(initramfs([f for f in INITRAMFS_FILES if "panel-cwu50" not in f], entry)),
-         {"system.encryption": "PROBLEM the next start cannot unlock the system"},
-         "PROBLEM     Encryption: the next start cannot unlock the system: the initramfs lacks the panel driver "
-         "panel-cwu50. Do not restart before that is fixed: rebuild it: sudo update-initramfs -u -k all; then run "
-         "uconsole-check again.", exit_code=1)
-    case("the initramfs lacks Adiantum, the system's cipher",
-         encrypted(initramfs([f for f in INITRAMFS_FILES if "adiantum" not in f], entry)),
-         {"system.encryption": "PROBLEM the next start cannot unlock the system"},
-         "PROBLEM     Encryption: the next start cannot unlock the system: the initramfs lacks Adiantum. Do not "
-         "restart before that is fixed: rebuild it: sudo update-initramfs -u -k all; then run uconsole-check again.",
-         exit_code=1)
-    case("cmdline.txt starts the system from the encrypted partition",
-         encrypted(set_file("/boot/firmware/cmdline.txt", CMDLINE_TXT)),
-         {"system.encryption": "PROBLEM the next start cannot unlock the system"},
-         "PROBLEM     Encryption: the next start cannot unlock the system: /boot/firmware/cmdline.txt starts the "
-         "system from root=PARTUUID=31a490c7-02. Do not restart before that is fixed: set "
-         f"root=UUID={FS_UUID} in /boot/firmware/cmdline.txt; then run uconsole-check again.", exit_code=1)
+         "PROBLEM     Encryption: the next start cannot unlock the system: /boot/firmware/initramfs8 lacks the panel "
+         "driver panel-cwu50. Do not restart before that is cleared up. Rebuild the initramfs: sudo update-initramfs "
+         "-u -k all; then run uconsole-check again.", exit_code=1)
+    case("uconsole-encrypt gives no answer about the initramfs",
+         encrypted(next_start("", "", 1)),
+         {"system.encryption": "NOT CHECKED uconsole-encrypt could not check the initramfs"}, exit_code=0)
+    case("the encrypted system without uconsole-encrypt",
+         encrypted(drop_file("/usr/sbin/uconsole-encrypt")),
+         {"system.encryption": "NOT CHECKED uconsole-encrypt is not installed"},
+         "NOT CHECKED Encryption: whether the next start can unlock the system was not checked: uconsole-encrypt, "
+         "which checks it, is not installed.", exit_code=0)
     case("the encryption is not finished",
          encrypted(set_cmd("cryptsetup luksDump /dev/mmcblk0p2", LUKS_DUMP + "Requirements:\tonline-reencrypt-v2 \n")),
          {"system.encryption": "PROBLEM the encryption is not finished"},

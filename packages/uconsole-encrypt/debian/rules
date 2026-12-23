@@ -1,6 +1,8 @@
 #!/usr/bin/make -f
 # The command goes to /usr/sbin; the initramfs hook and the local-top
 # script to /usr/share/initramfs-tools, where update-initramfs takes them;
+# the check that update-initramfs runs after each build to
+# /etc/initramfs/post-update.d, a configuration file;
 # a systemd preset that enables the service to
 # /usr/lib/systemd/system-preset. dh_installsystemd installs
 # debian/uconsole-encrypt.service, and its postinst enables the service as
@@ -15,6 +17,8 @@ override_dh_auto_install:
 		debian/uconsole-encrypt/usr/share/initramfs-tools/hooks/uconsole-encrypt
 	install -D -m 0755 initramfs/local-top \
 		debian/uconsole-encrypt/usr/share/initramfs-tools/scripts/local-top/uconsole-encrypt
+	install -D -m 0755 initramfs/post-update \
+		debian/uconsole-encrypt/etc/initramfs/post-update.d/uconsole-encrypt
 	install -D -m 0644 50-uconsole-encrypt.preset \
 		debian/uconsole-encrypt/usr/lib/systemd/system-preset/50-uconsole-encrypt.preset
 

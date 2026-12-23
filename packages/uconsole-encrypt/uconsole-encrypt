@@ -8,6 +8,9 @@ start.
   uconsole-encrypt --cancel   undoes --start before that start
   uconsole-encrypt --finish   run by uconsole-encrypt.service at the first
                               start after the encryption
+  uconsole-encrypt --check-initramfs [FILE]
+                              tells whether the next start can encrypt or
+                              unlock the system with that initramfs
 
 The encryption itself runs in the initramfs, in uconsole-encrypt's
 local-top script: it asks for the new passphrase twice, makes room for the
@@ -25,7 +28,7 @@ import subprocess
 import sys
 import tempfile
 
-VERSION = "1.2"
+VERSION = "1.3"
 
 REQUEST = "/etc/uconsole-encrypt/request"
 CMDLINE_BEFORE = "/etc/uconsole-encrypt/cmdline.txt.before"
@@ -47,17 +50,30 @@ MIN_FREE = 1 << 30
 MIN_BATTERY = 50
 BATTERY = "/sys/class/power_supply/axp20x-battery"
 CHARGER = "/sys/class/power_supply/axp22x-ac"
-# What the initramfs needs to encrypt and to ask on the uConsole's screen.
-NEEDED = {
-    "the encryption script": r"^scripts/local-top/uconsole-encrypt$",
-    "cryptsetup": r"^usr/sbin/cryptsetup$",
-    "resize2fs": r"^usr/sbin/resize2fs$",
-    "dm-crypt": r"/dm-crypt\.ko(\.[a-z]+)?$",
-    "Adiantum": r"/adiantum\.ko(\.[a-z]+)?$",
-    "the display driver vc4": r"/vc4\.ko(\.[a-z]+)?$",
-    "the panel driver panel-cwu50": r"/panel-cwu50\.ko(\.[a-z]+)?$",
-    "the backlight driver ocp8178_bl": r"/ocp8178_bl\.ko(\.[a-z]+)?$",
-}
+# What the initramfs needs to open the encrypted system with a passphrase
+# typed on the uConsole: cryptsetup, its prompt, dm-crypt, and the display
+# driver, panel and backlight that show the prompt. A module counts when
+# the initramfs holds it or the kernel has it built in (modules.builtin),
+# as a later kernel may have.
+UNLOCK_NEEDS = [
+    ("cryptsetup", "file", "usr/sbin/cryptsetup"),
+    ("the passphrase prompt (askpass)", "file", "usr/lib/cryptsetup/askpass"),
+    ("dm-crypt", "module", "kernel/drivers/md/dm-crypt"),
+    ("the display driver vc4", "module", "kernel/drivers/gpu/drm/vc4/vc4"),
+    ("the panel driver panel-cwu50", "module", "kernel/drivers/gpu/drm/panel/panel-cwu50"),
+    ("the backlight driver ocp8178_bl", "module", "kernel/drivers/video/backlight/ocp8178_bl"),
+]
+ADIANTUM = ("Adiantum", "module", "kernel/crypto/adiantum")
+# What uconsole-encrypt's own script needs besides: the script and the
+# request, which also let it open the system until cryptroot has an entry
+# for it, and the tools and cipher of the encryption.
+ENCRYPT_NEEDS = [
+    ("uconsole-encrypt's script", "file", "scripts/local-top/uconsole-encrypt"),
+    ("the request of uconsole-encrypt --start", "file", "etc/uconsole-encrypt/request"),
+    ("resize2fs", "file", "usr/sbin/resize2fs"),
+    ("dumpe2fs", "file", "usr/sbin/dumpe2fs"),
+    ADIANTUM,
+]
 
 
 class Failure(Exception):
@@ -165,8 +181,112 @@ def rebuild_initramfs(s):
     must(s, ["update-initramfs", "-u", "-k", "all"], "Rebuilding the initramfs")
 
 
-def missing_in_initramfs(s, files):
-    return [what for what, pattern in NEEDED.items() if not any(re.search(pattern, f) for f in files)]
+def lacking(files, builtin, needs):
+    """The needs that the initramfs's files do not meet."""
+    found = set(files)
+    missing = []
+    for what, kind, path in needs:
+        if kind == "file":
+            ok = path in found
+        else:
+            ok = f"{path}.ko" in builtin or any(re.search(rf"/{re.escape(path)}\.ko(\.[a-z]+)?$", f) for f in files)
+        if not ok:
+            missing.append(what)
+    return missing
+
+
+def kernel_of(s, files, kernel):
+    """The kernel release the initramfs belongs to."""
+    if kernel:
+        return kernel
+    for f in files:
+        m = re.match(r"(?:usr/)?lib/modules/([^/]+)/", f)
+        if m:
+            return m.group(1)
+    return must(s, ["uname", "-r"], "Reading the kernel release").strip()
+
+
+def cryptroot_targets(s, path):
+    """The mappings that the initramfs's cryptroot script opens."""
+    with tempfile.TemporaryDirectory() as tmp:
+        must(s, ["unmkinitramfs", path, tmp], f"Unpacking {path}")
+        for base in ("", "main"):
+            try:
+                with open(os.path.join(tmp, base, "cryptroot", "crypttab"), encoding="utf-8") as f:
+                    return [line.split()[0] for line in f if line.split()]
+            except OSError:
+                continue
+    return []
+
+
+def check_initramfs(s, path, kernel=None):
+    """(level, summary, details) of the next start with the initramfs at
+    path. level: none, when the system is neither encrypted nor to be
+    encrypted; ok; warning, when uconsole-encrypt's own script opens the
+    system because cryptroot has no entry for it yet; problem, when the
+    next start could not encrypt or unlock it."""
+    fs = root_fs(s)
+    source, fs_uuid = fs.get("SOURCE", ""), fs.get("UUID", "")
+    request = read_request(s)
+    encrypted = source.startswith("/dev/mapper/")
+    if not encrypted and request is None:
+        return "none", "the system is not encrypted", []
+    rc, out, err = s.run(["lsinitramfs", path])
+    if rc != 0:
+        return "problem", f"{path} cannot be read (lsinitramfs ended with code {rc})", [(err or out).strip()]
+    files = out.splitlines()
+    release = kernel_of(s, files, kernel)
+    builtin = set((s.read(f"/usr/lib/modules/{release}/modules.builtin") or "").split())
+    root_arg = next((w for w in (s.read(CMDLINE) or "").split() if w.startswith("root=")), "")
+    details = [f"{path}: {len(files)} files, for the kernel {release}", f"{CMDLINE}: {root_arg or 'no root='}"]
+    problems = []
+    if root_arg not in {f"root=UUID={fs_uuid}"} | ({f"root={source}"} if encrypted else set()):
+        problems.append(f"{CMDLINE} starts the system from {root_arg or 'no root='}, not from root=UUID={fs_uuid}")
+    if not encrypted:
+        lacks = lacking(files, builtin, UNLOCK_NEEDS + ENCRYPT_NEEDS)
+        if lacks:
+            problems.append(f"{path} lacks " + ", ".join(lacks))
+        if problems:
+            return "problem", "the next start cannot encrypt the system: " + "; ".join(problems), details
+        return "ok", "the next start encrypts the system", details
+    name = source[len("/dev/mapper/"):]
+    cipher = (mapping(s, name) or {}).get("cipher", "")
+    lacks = lacking(files, builtin, UNLOCK_NEEDS + ([ADIANTUM] if "adiantum" in cipher else []))
+    targets = cryptroot_targets(s, path)
+    details.append("its cryptroot opens " + (", ".join(targets) or "nothing"))
+    own = not lacking(files, builtin, ENCRYPT_NEEDS[:2])
+    if name not in targets and not own:
+        lacks.append(f"a cryptroot entry for {name}")
+    if lacks:
+        problems.append(f"{path} lacks " + ", ".join(lacks))
+    if problems:
+        return "problem", "the next start cannot unlock the system: " + "; ".join(problems), details
+    if name not in targets:
+        return "warning", f"uconsole-encrypt's own script opens {name}, as cryptroot has no entry for it yet", details
+    return "ok", "the next start unlocks the system", details
+
+
+def check_command(s, path, kernel, hook):
+    """--check-initramfs. As a hook of update-initramfs it says nothing
+    unless the next start could not encrypt or unlock the system, and then
+    says it as plainly as it can; it never fails the update, as a wrong
+    warning must not keep apt from working."""
+    try:
+        level, summary, details = check_initramfs(s, path, kernel)
+    except Failure as e:
+        level, summary, details = "problem", f"the initramfs could not be checked: {e}", []
+    if not hook:
+        print(f"{level}: {summary}")
+        for line in details:
+            print(f"  {line}")
+        return 1 if level == "problem" else 0
+    if level == "problem":
+        print(f"""
+uconsole-encrypt: WARNING: DO NOT RESTART THE UCONSOLE until this is cleared up:
+uconsole-encrypt: with {path}, {summary}.
+uconsole-encrypt: Find out why with: sudo uconsole-check
+""", file=sys.stderr)
+    return 0
 
 
 def last_start(s):
@@ -308,13 +428,9 @@ The cipher is Adiantum ({CIPHER}), {speed.group(1)} on this uConsole.
     s.write(CMDLINE, cmdline_new)
     try:
         rebuild_initramfs(s)
-        files = initramfs_files(s)
-        missing = missing_in_initramfs(s, files)
-        if "etc/uconsole-encrypt/request" not in files:
-            missing.append("the request of uconsole-encrypt --start")
-        if missing:
-            raise Failure(f"{INITRAMFS} lacks " + ", ".join(missing) + ", so the next start could not encrypt "
-                          "the system.")
+        level, summary, _ = check_initramfs(s, INITRAMFS)
+        if level != "ok":
+            raise Failure(summary + ".")
     except Failure as e:
         print(f"Setting up failed: {e}\nUndoing it.", file=sys.stderr)
         undo(s)
@@ -376,41 +492,29 @@ def finish(s):
     if not any(line.split()[:1] == [name] for line in crypttab.splitlines()):
         if crypttab and not crypttab.endswith("\n"):
             crypttab += "\n"
-        s.write(CRYPTTAB, crypttab + f"{name}\t{request['SOURCE']}\tnone\tluks\n")
+        # tries=0: cryptroot asks again after a wrong passphrase, for as long
+        # as it takes, instead of giving up after three and leaving the
+        # start in the initramfs's shell.
+        s.write(CRYPTTAB, crypttab + f"{name}\t{request['SOURCE']}\tnone\tluks,tries=0\n")
         print(f"Added {name} to {CRYPTTAB}.")
     kept = s.read(REQUEST)
     s.remove(REQUEST)
     s.remove(CMDLINE_BEFORE)
     try:
         rebuild_initramfs(s)
-        unlocks = cryptroot_has(s, name)
+        level, summary, _ = check_initramfs(s, INITRAMFS)
     except Failure:
         # The service tries again at the next start.
         s.write(REQUEST, kept, 0o600)
         raise
-    if unlocks:
+    if level == "ok":
         print(f"The initramfs unlocks {name} from now on.")
         return 0
-    # The initramfs's cryptroot would not open the system: the request goes
+    # The rebuilt initramfs would not open the system: the request goes
     # back, so that uconsole-encrypt's own script keeps opening it.
     s.write(REQUEST, kept, 0o600)
     rebuild_initramfs(s)
-    raise Failure(f"The rebuilt initramfs has no cryptroot entry for {name}; uconsole-encrypt keeps opening it.")
-
-
-def cryptroot_has(s, name):
-    """Whether the initramfs's cryptroot/crypttab names the mapping."""
-    with tempfile.TemporaryDirectory() as tmp:
-        must(s, ["unmkinitramfs", INITRAMFS, tmp], f"Unpacking {INITRAMFS}")
-        for base in ("", "main"):
-            text = None
-            try:
-                with open(os.path.join(tmp, base, "cryptroot", "crypttab"), encoding="utf-8") as f:
-                    text = f.read()
-            except OSError:
-                continue
-            return any(line.split()[:1] == [name] for line in text.splitlines())
-    return False
+    raise Failure(f"With the rebuilt initramfs {summary}; uconsole-encrypt keeps opening the system.")
 
 
 def main(argv=None):
@@ -420,6 +524,10 @@ def main(argv=None):
     group.add_argument("--start", action="store_true", help="set up the encryption for the next start")
     group.add_argument("--cancel", action="store_true", help="undo --start before the next start")
     group.add_argument("--finish", action="store_true", help=argparse.SUPPRESS)
+    group.add_argument("--check-initramfs", nargs="?", const=INITRAMFS, metavar="FILE",
+                       help=f"tell whether the next start can encrypt or unlock the system (default: {INITRAMFS})")
+    parser.add_argument("--kernel", metavar="RELEASE", help=argparse.SUPPRESS)
+    parser.add_argument("--hook", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--yes", action="store_true", help="do not ask for a confirmation")
     parser.add_argument("--version", action="version", version=f"uconsole-encrypt {VERSION}")
     parser.add_argument("--test-system", metavar="DIR", help=argparse.SUPPRESS)
@@ -438,6 +546,8 @@ def main(argv=None):
             return cancel(s)
         if args.finish:
             return finish(s)
+        if args.check_initramfs:
+            return check_command(s, args.check_initramfs, args.kernel, args.hook)
         return status(s)
     except Failure as e:
         print(f"uconsole-encrypt: {e}", file=sys.stderr)

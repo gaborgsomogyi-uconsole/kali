@@ -7,7 +7,8 @@
 # filesystem against their SHA-256 from before.
 #
 # Runs as root in a privileged container with cryptsetup, e2fsprogs,
-# util-linux, fdisk and faketime: conversion-test.sh <local-top script>
+# util-linux, fdisk, faketime and busybox, whose sh runs the script, as in
+# the initramfs: conversion-test.sh <local-top script>
 # The script runs with the clock at the start of 1970, as in the uConsole's
 # initramfs, which has no clock, on filesystems last checked before their
 # last mount, as a system that has been running is.
@@ -61,6 +62,17 @@ sed -i 1d "$WORK/answers"
 printf '%s' "\$answer"
 EOF
 chmod +x "$WORK/askpass"
+# cryptsetup, but "open" fails once while $WORK/fail-open exists.
+mkdir -p "$WORK/bin"
+cat >"$WORK/bin/cryptsetup" <<EOF
+#!/bin/sh
+if [ "\$1" = open ] && [ -e "$WORK/fail-open" ]; then
+	rm -f "$WORK/fail-open"
+	exit 2
+fi
+exec $(command -v cryptsetup) "\$@"
+EOF
+chmod +x "$WORK/bin/cryptsetup"
 
 make_disk() { # <size MiB> [<block size>] [<mkfs options>] [<MiB of files>]: a disk with a small first partition and an ext4 second one, with files
 	cleanup
@@ -101,12 +113,16 @@ EOF
 
 # The script starts in a directory it cannot write to, which it has to
 # leave: cryptsetup writes a temporary file in the working directory.
+# Its standard input stands for the console: $STDIN, Enter by default.
 start_script() {
 	rm -f "$WORK/log"
-	(cd /proc && UCONSOLE_ENCRYPT_REQUEST="$WORK/request" UCONSOLE_ENCRYPT_FUNCTIONS="$WORK/functions" \
-		UCONSOLE_ENCRYPT_ASKPASS="$WORK/askpass" UCONSOLE_ENCRYPT_CRYPTTAB="$WORK/crypttab" \
-		UCONSOLE_ENCRYPT_LOG="$WORK/log" FAKETIME_DONT_FAKE_MONOTONIC=1 \
-		timeout --foreground 600 faketime -f '@1970-01-01 00:02:00' sh "$SCRIPT" >"$WORK/out" 2>&1 </dev/null)
+	[ -n "${STDIN:-}" ] || printf '\n' >"$WORK/enter"
+	(cd /proc && PATH="$WORK/bin:$PATH" UCONSOLE_ENCRYPT_REQUEST="$WORK/request" \
+		UCONSOLE_ENCRYPT_FUNCTIONS="$WORK/functions" UCONSOLE_ENCRYPT_ASKPASS="$WORK/askpass" \
+		UCONSOLE_ENCRYPT_CRYPTTAB="$WORK/crypttab" UCONSOLE_ENCRYPT_LOG="$WORK/log" \
+		UCONSOLE_ENCRYPT_ANSWER_SECONDS="${ANSWER_SECONDS:-300}" FAKETIME_DONT_FAKE_MONOTONIC=1 \
+		timeout --foreground 600 faketime -f '@1970-01-01 00:02:00' busybox sh "$SCRIPT" \
+		>"$WORK/out" 2>&1 <"${STDIN:-$WORK/enter}")
 }
 
 result_line() { # the script's last result in its log
@@ -164,6 +180,7 @@ check_encrypted
 expect "questions asked" 2 "$(prompts)"
 expect "the result" "result: encrypted: encrypted, and opened as $NAME." "$(result_line)"
 grep -q 'shrinks by 32 MiB' "$WORK/log" || fail "the log does not tell the shrinking: $(cat "$WORK/log")"
+grep -q -F "$(printf '\033[9;0]')" "$WORK/out" || fail "the console is not kept lit while encrypting"
 no_secrets_logged
 expect "the device askpass is told about" "2" "$(grep -c "^$NAME $PART: " "$WORK/prompts")"
 echo "PASS"
@@ -185,6 +202,34 @@ run_script "first secret"
 expect "questions asked" 0 "$(prompts)"
 expect "the result" "" "$(result_line)"
 : >"$WORK/crypttab"
+echo "PASS"
+
+echo "== a failed opening after the encryption asks for the passphrase"
+make_disk 300
+write_request
+: >"$WORK/fail-open"
+run_script "fourth secret" "fourth secret" "wrong" "fourth secret"
+check_encrypted
+expect "questions asked" 4 "$(prompts)"
+expect "the result" "result: encrypted: encrypted, and opened as $NAME after asking for the passphrase." "$(result_line)"
+no_secrets_logged
+cryptsetup close "$NAME"
+echo "PASS"
+
+echo "== without an answer in time the uConsole starts without encrypting"
+make_disk 300
+write_request
+printf '%s\n' secret secret >"$WORK/answers"
+: >"$WORK/prompts"
+rm -f "$WORK/console"
+mkfifo "$WORK/console"
+(sleep 30 >"$WORK/console") &
+KEEP_OPEN=$!
+STDIN="$WORK/console" ANSWER_SECONDS=2 start_script || true
+kill "$KEEP_OPEN" 2>/dev/null || true
+expect "the partition's type" ext4 "$(fs_type)"
+expect "questions asked" 0 "$(prompts)"
+expect "the result" "result: skipped: no answer in time: the uConsole starts without encrypting, and asks again at the next start." "$(result_line)"
 echo "PASS"
 
 echo "== an empty passphrase leaves the filesystem as it is"

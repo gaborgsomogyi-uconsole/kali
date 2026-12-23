@@ -1,0 +1,11 @@
+#!/bin/sh
+#
+# Run by update-initramfs after it built an initramfs, with the kernel
+# release and the initramfs's path: uconsole-encrypt checks that the next
+# start can still encrypt or unlock the system with it, and warns plainly
+# when it could not. It never fails the update, as a wrong warning must
+# not keep apt from working. Left behind after the package is removed, it
+# does nothing.
+[ -x /usr/sbin/uconsole-encrypt ] || exit 0
+/usr/sbin/uconsole-encrypt --check-initramfs "$2" --kernel "$1" --hook
+exit 0

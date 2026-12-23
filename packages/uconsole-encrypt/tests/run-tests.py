@@ -37,7 +37,9 @@ MODULES = "usr/lib/modules/6.12.123-uconsole-rpi-v8/kernel/"
 INITRAMFS = {
     "script": "scripts/local-top/uconsole-encrypt",
     "cryptsetup": "usr/sbin/cryptsetup",
+    "askpass": "usr/lib/cryptsetup/askpass",
     "resize2fs": "usr/sbin/resize2fs",
+    "dumpe2fs": "usr/sbin/dumpe2fs",
     "dm-crypt": MODULES + "drivers/md/dm-crypt.ko.xz",
     "adiantum": MODULES + "crypto/adiantum.ko.xz",
     "vc4": MODULES + "drivers/gpu/drm/vc4/vc4.ko.xz",
@@ -135,8 +137,6 @@ with open(TEST + "/initramfs.json", "w") as f:
 """,
     "lsinitramfs": """
 log()
-if args != ["/boot/firmware/initramfs8"]:
-    sys.exit(1)
 print("\\n".join(json.load(open(TEST + "/initramfs.json"))["files"]))
 """,
     "unmkinitramfs": """
@@ -164,6 +164,8 @@ class TestSystem:
                       "benchmark": True, "encrypted": False, "in_progress": False, "update_fails": False,
                       "initramfs_lacks": []}
         self.euid = 0
+        # The initramfs before the command runs: its files and cryptroot's entries.
+        self.initramfs = {"files": list(INITRAMFS.values()), "crypttab": ""}
 
     def encrypted(self):
         """The system after the encryption, at its first start: the request is still there."""
@@ -190,7 +192,7 @@ class TestSystem:
         with open(os.path.join(where, "state.json"), "w") as f:
             json.dump(self.state, f)
         with open(os.path.join(where, "initramfs.json"), "w") as f:
-            json.dump({"files": list(INITRAMFS.values()), "crypttab": ""}, f)
+            json.dump(self.initramfs, f)
         open(os.path.join(where, "calls"), "w").close()
         os.makedirs(os.path.join(where, "bin"))
         for name, body in STUBS.items():
@@ -307,12 +309,12 @@ def main():
          set_up_files(**{start_log: "result: skipped: no passphrase given.\n"}), [])
     finished = TestSystem().encrypted()
     del finished.files["/etc/uconsole-encrypt/request"], finished.files["/etc/uconsole-encrypt/cmdline.txt.before"]
-    finished.files["/etc/crypttab"] = CRYPTTAB + f"root_crypt\tPARTUUID={PARTUUID}\tnone\tluks\n"
+    finished.files["/etc/crypttab"] = CRYPTTAB + f"root_crypt\tPARTUUID={PARTUUID}\tnone\tluks,tries=0\n"
     case("status of an encrypted system", run(finished), 0,
          "The uConsole's system is encrypted: LUKS2, xchacha12,aes-adiantum-plain64, 256-bit key, on "
          "/dev/mmcblk0p2, open as /dev/mapper/root_crypt.\n", "",
          {"/boot/firmware/cmdline.txt": CMDLINE_NEW,
-          "/etc/crypttab": CRYPTTAB + f"root_crypt\tPARTUUID={PARTUUID}\tnone\tluks\n"}, [])
+          "/etc/crypttab": CRYPTTAB + f"root_crypt\tPARTUUID={PARTUUID}\tnone\tluks,tries=0\n"}, [])
 
     # --start.
     case("--start", run(TestSystem(), "--start", answer="yes\n"), 0,
@@ -382,8 +384,8 @@ def main():
         system.state["initramfs_lacks"] = [lacks]
         case(f"--start undone when the initramfs lacks {what}", run(system, "--start", "--yes"), 1,
              PLAN + REBUILD + REBUILD,
-             f"Setting up failed: /boot/firmware/initramfs8 lacks {what}, so the next start could not encrypt the "
-             "system.\nUndoing it.\nuconsole-encrypt: Nothing changed.\n",
+             f"Setting up failed: the next start cannot encrypt the system: /boot/firmware/initramfs8 lacks {what}."
+             "\nUndoing it.\nuconsole-encrypt: Nothing changed.\n",
              plain_files(), [UPDATE, "lsinitramfs /boot/firmware/initramfs8", UPDATE,
                              "lsinitramfs /boot/firmware/initramfs8"])
     broken = TestSystem()
@@ -408,23 +410,23 @@ def main():
     case("--finish with nothing set up", run(TestSystem(), "--finish"), 0, "", "", plain_files(), [])
     case("--finish before the encryption", run(TestSystem().pending(), "--finish"), 0,
          "The system is on /dev/mmcblk0p2, not encrypted yet; the next start encrypts it.\n", "", set_up_files(), [])
-    entry = f"root_crypt\tPARTUUID={PARTUUID}\tnone\tluks\n"
+    entry = f"root_crypt\tPARTUUID={PARTUUID}\tnone\tluks,tries=0\n"
     case("--finish at the first start on the encrypted system", run(TestSystem().encrypted(), "--finish"), 0,
          "Added root_crypt to /etc/crypttab.\n" + REBUILD + "The initramfs unlocks root_crypt from now on.\n", "",
          {"/boot/firmware/cmdline.txt": CMDLINE_NEW, "/etc/crypttab": CRYPTTAB + entry},
-         [UPDATE, "unmkinitramfs /boot/firmware/initramfs8 <folder>"])
+         [UPDATE, "lsinitramfs /boot/firmware/initramfs8", "unmkinitramfs /boot/firmware/initramfs8 <folder>"])
     again = TestSystem().encrypted()
     again.files["/etc/crypttab"] = CRYPTTAB + entry
     case("--finish keeps an entry made already", run(again, "--finish"), 0,
          REBUILD + "The initramfs unlocks root_crypt from now on.\n", "",
          {"/boot/firmware/cmdline.txt": CMDLINE_NEW, "/etc/crypttab": CRYPTTAB + entry},
-         [UPDATE, "unmkinitramfs /boot/firmware/initramfs8 <folder>"])
+         [UPDATE, "lsinitramfs /boot/firmware/initramfs8", "unmkinitramfs /boot/firmware/initramfs8 <folder>"])
     no_newline = TestSystem().encrypted()
     no_newline.files["/etc/crypttab"] = CRYPTTAB.rstrip("\n")
     case("--finish after a crypttab without a last newline", run(no_newline, "--finish"), 0,
          "Added root_crypt to /etc/crypttab.\n" + REBUILD + "The initramfs unlocks root_crypt from now on.\n", "",
          {"/boot/firmware/cmdline.txt": CMDLINE_NEW, "/etc/crypttab": CRYPTTAB + entry},
-         [UPDATE, "unmkinitramfs /boot/firmware/initramfs8 <folder>"])
+         [UPDATE, "lsinitramfs /boot/firmware/initramfs8", "unmkinitramfs /boot/firmware/initramfs8 <folder>"])
     unfinished = TestSystem().encrypted()
     unfinished.state["in_progress"] = True
     case("--finish while the encryption is not finished", run(unfinished, "--finish"), 0,
@@ -434,11 +436,12 @@ def main():
     no_cryptroot.state["initramfs_lacks"] = ["cryptroot"]
     case("--finish keeps the request when cryptroot would not open the system", run(no_cryptroot, "--finish"), 1,
          "Added root_crypt to /etc/crypttab.\n" + REBUILD + REBUILD,
-         "uconsole-encrypt: The rebuilt initramfs has no cryptroot entry for root_crypt; uconsole-encrypt keeps "
-         "opening it.\n",
+         "uconsole-encrypt: With the rebuilt initramfs the next start cannot unlock the system: "
+         "/boot/firmware/initramfs8 lacks a cryptroot entry for root_crypt; uconsole-encrypt keeps opening the "
+         "system.\n",
          {"/boot/firmware/cmdline.txt": CMDLINE_NEW, "/etc/crypttab": CRYPTTAB + entry,
           "/etc/uconsole-encrypt/request": REQUEST},
-         [UPDATE, "unmkinitramfs /boot/firmware/initramfs8 <folder>", UPDATE],
+         [UPDATE, "lsinitramfs /boot/firmware/initramfs8", "unmkinitramfs /boot/firmware/initramfs8 <folder>", UPDATE],
          modes={"/etc/uconsole-encrypt/request": 0o600})
 
     broken_finish = TestSystem().encrypted()
@@ -449,6 +452,64 @@ def main():
          "E: the hook failed\n",
          {"/boot/firmware/cmdline.txt": CMDLINE_NEW, "/etc/crypttab": CRYPTTAB + entry,
           "/etc/uconsole-encrypt/request": REQUEST}, [UPDATE], modes={"/etc/uconsole-encrypt/request": 0o600})
+
+    # --check-initramfs, also run by update-initramfs after each build.
+    release = "6.12.123-uconsole-rpi-v8"
+    head = (f"  /boot/firmware/initramfs8: {{n}} files, for the kernel {release}\n"
+            f"  /boot/firmware/cmdline.txt: root=UUID={FS_UUID}\n")
+    case("--check-initramfs on an unencrypted system", run(TestSystem(), "--check-initramfs"), 0,
+         "none: the system is not encrypted\n", "", plain_files(), [])
+    waiting = TestSystem().pending()
+    waiting.initramfs["files"].append("etc/uconsole-encrypt/request")
+    case("--check-initramfs after --start", run(waiting, "--check-initramfs"), 0,
+         "ok: the next start encrypts the system\n" + head.format(n=len(INITRAMFS) + 1), "", set_up_files(),
+         ["lsinitramfs /boot/firmware/initramfs8"])
+
+    def unlocking(lacks=(), builtin="", cmdline=CMDLINE_NEW):
+        system = TestSystem().encrypted()
+        del system.files["/etc/uconsole-encrypt/request"], system.files["/etc/uconsole-encrypt/cmdline.txt.before"]
+        system.files["/etc/crypttab"] = CRYPTTAB + entry
+        system.files["/boot/firmware/cmdline.txt"] = cmdline
+        system.files[f"/usr/lib/modules/{release}/modules.builtin"] = builtin
+        system.initramfs = {"files": [f for k, f in INITRAMFS.items() if k not in lacks] + ["cryptroot/crypttab"],
+                            "crypttab": entry}
+        return system
+
+    def unlocked_files(cmdline=CMDLINE_NEW, builtin=""):
+        return {"/boot/firmware/cmdline.txt": cmdline, "/etc/crypttab": CRYPTTAB + entry,
+                f"/usr/lib/modules/{release}/modules.builtin": builtin}
+
+    checked = ["lsinitramfs /boot/firmware/initramfs8", "unmkinitramfs /boot/firmware/initramfs8 <folder>"]
+    case("--check-initramfs on the encrypted system", run(unlocking(), "--check-initramfs"), 0,
+         "ok: the next start unlocks the system\n" + head.format(n=len(INITRAMFS) + 1)
+         + "  its cryptroot opens root_crypt\n", "", unlocked_files(), checked)
+    builtin_panel = "kernel/drivers/gpu/drm/panel/panel-cwu50.ko\n"
+    case("--check-initramfs takes a module built into the kernel",
+         run(unlocking(lacks=("panel",), builtin=builtin_panel), "--check-initramfs"), 0,
+         "ok: the next start unlocks the system\n" + head.format(n=len(INITRAMFS))
+         + "  its cryptroot opens root_crypt\n", "", unlocked_files(builtin=builtin_panel), checked)
+    case("--check-initramfs without the panel driver", run(unlocking(lacks=("panel",)), "--check-initramfs"), 1,
+         "problem: the next start cannot unlock the system: /boot/firmware/initramfs8 lacks the panel driver "
+         "panel-cwu50\n" + head.format(n=len(INITRAMFS)) + "  its cryptroot opens root_crypt\n", "",
+         unlocked_files(), checked)
+    case("--check-initramfs with cmdline.txt naming the encrypted partition",
+         run(unlocking(cmdline=CMDLINE), "--check-initramfs"), 1,
+         "problem: the next start cannot unlock the system: /boot/firmware/cmdline.txt starts the system from "
+         f"root=PARTUUID={PARTUUID}, not from root=UUID={FS_UUID}\n"
+         f"  /boot/firmware/initramfs8: {len(INITRAMFS) + 1} files, for the kernel {release}\n"
+         f"  /boot/firmware/cmdline.txt: root=PARTUUID={PARTUUID}\n  its cryptroot opens root_crypt\n", "",
+         unlocked_files(cmdline=CMDLINE), checked)
+    new_initrd = f"/boot/initrd.img-{release}"
+    hook_args = ("--check-initramfs", new_initrd, "--kernel", release, "--hook")
+    case("the update-initramfs hook says nothing when the next start can unlock the system",
+         run(unlocking(), *hook_args), 0, "", "", unlocked_files(),
+         [f"lsinitramfs {new_initrd}", f"unmkinitramfs {new_initrd} <folder>"])
+    case("the update-initramfs hook warns, without failing, when the next start could not unlock the system",
+         run(unlocking(lacks=("adiantum", "panel")), *hook_args), 0, "",
+         "\nuconsole-encrypt: WARNING: DO NOT RESTART THE UCONSOLE until this is cleared up:\n"
+         f"uconsole-encrypt: with {new_initrd}, the next start cannot unlock the system: {new_initrd} lacks the "
+         "panel driver panel-cwu50, Adiantum.\nuconsole-encrypt: Find out why with: sudo uconsole-check\n\n",
+         unlocked_files(), [f"lsinitramfs {new_initrd}", f"unmkinitramfs {new_initrd} <folder>"])
 
     if FAILED:
         print(f"{len(FAILED)} tests failed: " + ", ".join(FAILED))

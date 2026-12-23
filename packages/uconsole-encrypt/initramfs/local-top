@@ -46,6 +46,10 @@ HEADER_MIB=32
 # there.
 LOG="${UCONSOLE_ENCRYPT_LOG:-/run/initramfs/uconsole-encrypt.log}"
 mkdir -p "${LOG%/*}"
+# How long the first question waits for an answer before the uConsole
+# starts without encrypting, so that a screen or keyboard that does not
+# work in the initramfs cannot keep it from starting.
+ANSWER_SECONDS="${UCONSOLE_ENCRYPT_ANSWER_SECONDS:-300}"
 
 say() {
 	echo "uconsole-encrypt: $*" >&2
@@ -109,6 +113,19 @@ use_console() {
 	fi
 }
 
+# Waits for Enter on the console, at most ANSWER_SECONDS; fails without it.
+answered() {
+	local line
+	read -r -t "$ANSWER_SECONDS" line
+}
+
+# The console goes dark after 10 minutes without typing (consoleblank);
+# while the partition is encrypted, which takes about a minute per GB,
+# it stays lit, so that it does not look switched off.
+keep_lit() {
+	printf '\033[9;0]'
+}
+
 # Prints the new passphrase, typed twice; fails when it is left empty.
 new_passphrase() {
 	local first second
@@ -152,6 +169,11 @@ progress; keep the charger connected. If it stops, by a power cut too, the
 next start continues it.
 
 EOF
+	echo "Press Enter to choose the passphrase. Without an answer in $((ANSWER_SECONDS / 60)) minutes the uConsole starts without encrypting." >&2
+	if ! answered; then
+		result skipped "no answer in time: the uConsole starts without encrypting, and asks again at the next start."
+		return 0
+	fi
 	if ! pass="$(new_passphrase)"; then
 		result skipped "no passphrase given: the uConsole starts without encrypting, and asks again at the next start."
 		return 0
@@ -214,6 +236,7 @@ EOF
 	fi
 
 	say "encrypting $DEV"
+	keep_lit
 	if ! printf '%s' "$pass" | cryptsetup reencrypt --encrypt --type luks2 --cipher "$CIPHER" \
 		--key-size "$KEY_SIZE" --sector-size "$sector_size" --pbkdf argon2id \
 		--reduce-device-size "${HEADER_MIB}m" --batch-mode --progress-frequency 10 --key-file=- "$DEV"; then
@@ -226,8 +249,8 @@ EOF
 	fi
 	if open_with "$pass"; then
 		result encrypted "encrypted, and opened as $NAME."
-	else
-		result failed "encrypted, but could not open $DEV as $NAME."
+	elif ask_and_open; then
+		result encrypted "encrypted, and opened as $NAME after asking for the passphrase."
 	fi
 }
 
@@ -235,10 +258,12 @@ EOF
 # in the middle of a step, as a power cut does (cryptsetup-reencrypt(8));
 # the encryption then continues on the opened device.
 resume() {
-	local tries=0 pass
+	local pass
 	use_console
 	say "the encryption of $DEV was interrupted, and continues now."
-	while [ "$tries" -lt 3 ]; do
+	keep_lit
+	# Asks until the passphrase opens it: without it the system cannot start.
+	while :; do
 		pass="$("$ASKPASS" "Passphrase of the uConsole's disk: ")"
 		if open_with "$pass"; then
 			if printf '%s' "$pass" | cryptsetup reencrypt --resume-only --batch-mode --progress-frequency 10 \
@@ -249,29 +274,31 @@ resume() {
 			result failed "the encryption stopped again; the next start continues it."
 			return 1
 		fi
-		tries=$((tries + 1))
+		say "that passphrase does not open $DEV."
 	done
-	result failed "could not open $DEV; the next start tries again."
-	return 1
+}
+
+# Asks for the passphrase until it opens the device: without it the
+# system cannot start.
+ask_and_open() {
+	local pass
+	while :; do
+		pass="$("$ASKPASS" "Please unlock the uConsole's disk ($NAME): ")"
+		if open_with "$pass"; then
+			return 0
+		fi
+		say "that passphrase does not open $DEV."
+	done
 }
 
 # Opens the encrypted root while cryptroot has no entry for it.
 open_if_needed() {
-	local tries=0 pass
 	[ -b "/dev/mapper/$NAME" ] && return 0
 	if [ -r "$CRYPTTAB" ] && grep -q "^$NAME[[:space:]]" "$CRYPTTAB"; then
 		return 0
 	fi
-	while [ "$tries" -lt 3 ]; do
-		pass="$("$ASKPASS" "Please unlock the uConsole's disk ($NAME): ")"
-		if open_with "$pass"; then
-			result opened "$DEV is open as $NAME."
-			return 0
-		fi
-		tries=$((tries + 1))
-	done
-	result failed "could not open $DEV as $NAME."
-	return 1
+	ask_and_open
+	result opened "$DEV is open as $NAME."
 }
 
 if ! DEV="$(find_partition)"; then

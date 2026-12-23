@@ -1,3 +1,24 @@
+uconsole-encrypt (1.3) kali; urgency=medium
+
+  * The first question at the encrypting start waits 5 minutes for Enter,
+    then the uConsole starts without encrypting, so that a screen or
+    keyboard that does not work in the initramfs cannot keep it from
+    starting.
+  * The console stays lit while the partition is encrypted; it went dark
+    after 10 minutes, and an hour's encryption looked switched off.
+  * When the encrypted device does not open with the passphrase just set,
+    the script asks for it, as for an interrupted encryption and for
+    opening, until it opens: without it the system cannot start.
+  * The crypttab entry has tries=0: cryptroot asks again after a wrong
+    passphrase instead of giving up after three.
+  * --check-initramfs tells whether the next start can encrypt or unlock
+    the system with an initramfs; modules built into the kernel count. A
+    hook in /etc/initramfs/post-update.d runs it after each initramfs
+    build, warns plainly when the next start could not unlock the system,
+    and never fails the update. --start and --finish check with it too.
+
+ -- Gabor Somogyi <18561820+gaborgsomogyi@users.noreply.github.com>  Wed, 23 Dec 2026 21:40:00 +0000
+
 uconsole-encrypt (1.2) kali; urgency=medium
 
   * The initramfs has no clock (the CM4 has no RTC), and e2fsck, finding
