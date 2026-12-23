@@ -24,7 +24,7 @@ import time
 import wave
 import xml.etree.ElementTree as ET
 
-VERSION = "1.4"
+VERSION = "1.5"
 
 REPO_URL = "https://gaborgsomogyi-uconsole.github.io/apt"
 SOURCES_FILE = "/etc/apt/sources.list.d/gaborgsomogyi-uconsole.sources"
@@ -204,6 +204,11 @@ LOCK_LIGHTS = (("numlock", "Num Lock"), ("capslock", "Caps Lock"), ("scrolllock"
 TRACKPAD_SCROLL_LIGHTS = {2, 3, 4, 7}
 
 
+# Colour, cursor and line-erasing codes (ECMA-48 CSI sequences), and the
+# carriage returns of progress lines.
+TERMINAL_CODES = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\r")
+
+
 class Command:
     """The result of running a command."""
 
@@ -220,7 +225,8 @@ class Command:
         return self.returncode == 0 and not self.missing and not self.timed_out
 
     def describe(self, limit=60):
-        """The command and its output, for a report."""
+        """The command and its output, for a report: plain text, without the
+        colour and line-erasing codes some commands print."""
         head = "$ " + " ".join(self.argv)
         if self.missing:
             return [head, "  (command not found)"]
@@ -230,6 +236,7 @@ class Command:
             head += f"  (exit code {self.returncode})"
         lines = [head]
         out = (self.stdout + ("\n" + self.stderr if self.stderr.strip() else "")).rstrip("\n")
+        out = TERMINAL_CODES.sub("", out)
         body = out.split("\n") if out else ["  (no output)"]
         if limit is not None and len(body) > limit:
             body = body[:limit] + [f"  ... {len(body) - limit} more lines"]
@@ -1984,6 +1991,13 @@ def save_report(text, path):
 
 # --------------------------------------------------------- interactive mode
 
+# What each guided step tests, for the summary when it is skipped.
+STEP_SUBJECTS = {"ask.screen": "the picture", "ask.backlight": "the brightness", "ask.keyboard": "the keys",
+                 "ask.trackball": "the trackball or trackpad", "ask.speaker": "the speaker",
+                 "ask.headphones": "the headphones", "ask.charger": "the charger", "ask.bluetooth": "Bluetooth",
+                 "ask.monitor": "monitor mode", "ask.4g": "the 4G modem"}
+
+
 class Guide:
     """Asks the person at the uConsole and records the answers."""
 
@@ -2017,7 +2031,10 @@ class Guide:
         return r
 
     def skipped(self, cid, area, why="you skipped it"):
-        return self.record(cid, area, NOT_CHECKED, why, f"{area}: not checked, {why}.")
+        what = (f"monitor mode and packet injection on {cid.split('.', 2)[2]}" if cid.startswith("ask.monitor.")
+                else STEP_SUBJECTS.get(cid, cid))
+        return self.record(cid, area, NOT_CHECKED, why, f"{area}: the test of {what} "
+                           + ("was skipped." if why == "you skipped it" else f"was not run: {why}."))
 
 
 def wait_for(probe, want, timeout):
@@ -2118,7 +2135,7 @@ def wlan0_link(s):
 def parse_aireplay(text):
     """From aireplay-ng --test's output: whether it saw injection work, and
     how many of its directed probe requests the access point answered."""
-    progress = re.findall(r"(\d+)/(\d+):\s+\d+%", text)
+    progress = re.findall(r"(\d+)/\s*(\d+):\s+\d+%", text)
     answered, sent = (int(progress[-1][0]), int(progress[-1][1])) if progress else (0, 0)
     return "Injection is working!" in text, answered, sent
 
@@ -2186,7 +2203,11 @@ def monitor_on_adapter(s, name, phy, link):
         packets = rx_packets(s, "uccmon1")
         if link and packets is not None:
             inject = s.run(["aireplay-ng", "--test", "-a", link[0], "uccmon1"], timeout=90)
-            details += inject.describe()
+            # Its whole output is under "Commands run"; here without the
+            # progress lines but the last, and without empty lines.
+            lines = [line for line in inject.describe(None) if line.strip()]
+            progress = [i for i, line in enumerate(lines) if re.search(r"\d+/\s*\d+:\s+\d+%\s*$", line)]
+            details += [line for i, line in enumerate(lines) if i not in progress[:-1]]
     finally:
         if s.exists("/sys/class/net/uccmon1"):
             details += s.run(["ip", "link", "set", "uccmon1", "down"]).describe()
@@ -2210,10 +2231,11 @@ def monitor_on_adapter(s, name, phy, link):
 
 
 def modem_state(text):
-    """The modem's state, and the reason when it failed, from mmcli -m."""
-    state = re.search(r"\|\s+state: (\S+)", text)
-    reason = re.search(r"\|\s+failed reason: (\S+)", text)
-    return (state.group(1) if state else None), (reason.group(1) if reason else None)
+    """The modem's state, and the reason when it failed, from mmcli -m -K:
+    its key-value output, which has no colour codes; "--" stands for none."""
+    fields = dict(re.findall(r"^(modem\.generic\.state(?:-failed-reason)?)\s+: (.*)$", text, re.M))
+    state, reason = fields.get("modem.generic.state"), fields.get("modem.generic.state-failed-reason")
+    return (state if state not in (None, "--") else None), (reason if reason not in (None, "--") else None)
 
 
 def fourg_result(appeared, gone, mmcli):
@@ -2522,8 +2544,10 @@ def interactive(s):
         listing = s.run(["mmcli", "-L"])
         details += listing.describe()
         modem = re.search(r"/Modem/(\d+)", listing.stdout)
-        sim = s.run(["mmcli", "-m", modem.group(1)]).stdout if modem else ""
-        details += [line.strip() for line in sim.splitlines() if re.search(r"model|state|sim|signal|reason", line, re.I)]
+        sim = s.run(["mmcli", "-m", modem.group(1), "-K"]).stdout if modem else ""
+        details += [line.strip() for line in sim.splitlines() if re.match(
+            r"modem\.(generic\.(manufacturer|model|revision|state|state-failed-reason|power-state|signal-quality)|"
+            r"3gpp\.registration-state)", line)]
         details += s.run([tool, "disable"], timeout=60).describe()
         gone = wait_for(lambda: FOURG_USB_ID not in s.run(["lsusb"]).stdout, True, 60)
         g.record("ask.4g", "4G extension", *fourg_result(t, gone, sim), details)

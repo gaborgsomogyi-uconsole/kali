@@ -1,3 +1,14 @@
+uconsole-check (1.5) kali; urgency=medium
+
+  * The guided 4G step reads mmcli's key-value output: mmcli colours a
+    failed state in its human output, so 1.4 took a modem without a SIM
+    card for one that works.
+  * The report leaves out terminal colour and line-erasing codes, a
+    skipped step's summary names what was not tested, and the injection
+    test's details keep its result instead of its progress lines.
+
+ -- Gabor Somogyi <18561820+gaborgsomogyi@users.noreply.github.com>  Wed, 23 Dec 2026 15:00:00 +0000
+
 uconsole-check (1.4) kali; urgency=medium
 
   * The guided Wi-Fi step disconnects wlan0 for monitor mode, as Kali's

@@ -336,7 +336,8 @@ IW_LINK = f"""Connected to {AP_MAC} (on wlan0)
 	beacon int: 100
 """
 # aireplay-ng --test against wlan0's access point, and against a weak
-# access point that does not answer.
+# access point that does not answer; its progress lines have the form
+# " 1/ 2:  50%", the last one a time too.
 AIREPLAY_WORKING = f"""14:50:08  Waiting for beacon frame (BSSID: {AP_MAC}) on channel 48
 14:50:08  Trying broadcast probe requests...
 14:50:08  Injection is working!
@@ -344,6 +345,15 @@ AIREPLAY_WORKING = f"""14:50:08  Waiting for beacon frame (BSSID: {AP_MAC}) on c
 
 14:50:09  Trying directed probe requests...
 14:50:09  {AP_MAC} - channel: 0 - '{SSID}'
+
+ 0/ 1:   0%
+
+ 1/ 1: 100%
+
+ 1/ 2:  50%
+
+ 2/ 2: 100%
+
 14:50:10  Ping (min/avg/max): 0.355ms/6.718ms/54.806ms Power: -51.00
 14:50:10  29/30:  96%
 
@@ -1446,12 +1456,16 @@ def main():
               "again, or release it: sudo nmcli device set wlan1 managed no"))):
         s, where = module_system(*changes)
         try:
-            got = module.monitor_on_adapter(s, "wlan1", "phy2", link_given)[:3]
+            result = module.monitor_on_adapter(s, "wlan1", "phy2", link_given)
+            got = result[:3]
             ran = [" ".join(c.argv) for c in s.commands]
         finally:
             shutil.rmtree(where)
         expect(f"guided Wi-Fi step on a USB adapter: {name}", got == want, repr(got))
         if name == "monitor mode and injection":
+            shown = [line for line in result[3] if "%" in line]
+            expect("guided Wi-Fi step on a USB adapter: the details keep the last progress line only",
+                   shown == ["  14:50:10  29/30:  96%"], repr(shown))
             # The adapter's own interface goes down, the monitor interface is
             # tuned to wlan0's access point, and is gone at the end.
             expect("guided Wi-Fi step on a USB adapter: the commands, in order", ran == [
@@ -1466,20 +1480,19 @@ def main():
     finally:
         shutil.rmtree(where)
     expect("wlan0's access point", got == (AP_MAC, "5240"), repr(got))
-    # The guided 4G step: mmcli -m of the uConsole's SIM7600G-H without a SIM
-    # card, and of one that is registered.
-    mmcli_failed = """  --------------------------------
-  Hardware |      manufacturer: SIMCOM INCORPORATED
-           |             model: SIMCOM_SIM7600G-H
-           | firmware revision: LE20B04SIM7600G22
-           |            plugin: simtech
-  --------------------------------
-  Status   |             state: failed
-           |     failed reason: sim-missing
-           |       power state: on
+    # The guided 4G step: mmcli -m -K of the uConsole's SIM7600G-H without a
+    # SIM card, and of one that is registered.
+    mmcli_failed = """modem.generic.manufacturer                      : SIMCOM INCORPORATED
+modem.generic.model                             : SIMCOM_SIM7600G-H
+modem.generic.revision                          : LE20B04SIM7600G22
+modem.generic.state                             : failed
+modem.generic.state-failed-reason               : sim-missing
+modem.generic.power-state                       : on
+modem.generic.signal-quality.value              : 0
+modem.generic.signal-quality.recent             : yes
+modem.3gpp.registration-state                   : --
 """
-    mmcli_registered = mmcli_failed.replace("state: failed\n           |     failed reason: sim-missing\n",
-                                            "state: registered\n")
+    mmcli_registered = mmcli_failed.replace(": failed\n", ": registered\n").replace(": sim-missing\n", ": --\n")
     for name, args, want in (
             ("no SIM card", (5.2, 3.0, mmcli_failed),
              ("WARNING", "the modem appeared after 5 s and switched off again; ModemManager: failed, sim-missing",
@@ -1487,7 +1500,7 @@ def main():
               "in it.")),
             ("registered", (5.2, 3.0, mmcli_registered),
              ("OK", "the modem appeared after 5 s and switched off again; ModemManager: registered", None)),
-            ("failed without a reason", (5.2, 3.0, mmcli_failed.replace("           |     failed reason: sim-missing\n", "")),
+            ("failed without a reason", (5.2, 3.0, mmcli_failed.replace(": sim-missing\n", ": --\n")),
              ("WARNING", "the modem appeared after 5 s and switched off again; ModemManager: failed, no reason given",
               "4G extension: the modem switches on and off, but ModemManager reports it failed: it gives no reason.")),
             ("no modem", (None, None, ""),
@@ -1498,6 +1511,27 @@ def main():
               "4G extension: the modem works but did not switch off when asked."))):
         got = module.fourg_result(*args)
         expect(f"guided 4G step: {name}", got == want, repr(got))
+    # The report is plain text: nmcli's line-erasing code and mmcli's colours
+    # are left out of command output.
+    for raw in ("\r\x1b[2KDevice 'wlan0' successfully activated.\n", "\x1b[2K\rDevice 'wlan0' successfully activated.\n"):
+        got = module.Command(["nmcli", "device", "connect", "wlan0"], 0, raw, "").describe()
+        expect(f"terminal codes out of the report: {raw[:6]!r}",
+               got == ["$ nmcli device connect wlan0", "  Device 'wlan0' successfully activated."], repr(got))
+    got = module.Command(["mmcli", "-m", "0"], 0, "  Status   |             state: \x1b[31mfailed\x1b[0m\n", "").describe()
+    expect("colour codes out of the report", got == ["$ mmcli -m 0", "  Status   |             state: failed"], repr(got))
+
+    # A skipped step's summary names what was not tested.
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        got = [r.summary for r in (guide.skipped("ask.keyboard", "Keyboard and trackball"),
+                                   guide.skipped("ask.monitor.wlan1", "Wi-Fi"),
+                                   guide.skipped("ask.4g", "4G extension", "it needs root"))]
+    expect("skipped steps' summaries", got == [
+        "Keyboard and trackball: the test of the keys was skipped.",
+        "Wi-Fi: the test of monitor mode and packet injection on wlan1 was skipped.",
+        "4G extension: the test of the 4G modem was not run: it needs root."], repr(got))
+    expect("aireplay-ng stopped early",
+           module.parse_aireplay("14:50:08  Injection is working!\n\n 6/ 7:  85%\n\n 7/ 8:  87%\n") == (True, 7, 8), "")
     expect("aireplay-ng's answers", (module.parse_aireplay(AIREPLAY_WORKING), module.parse_aireplay(AIREPLAY_SILENT))
            == ((True, 29, 30), (False, 0, 30)), "")
 
