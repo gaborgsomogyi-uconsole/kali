@@ -213,6 +213,10 @@ Run `release.cmd --help` or `release.sh --help` for every option.
   command above, then the build again.
 - **Run from Git Bash on Windows**: use `build.cmd` or `build.ps1`. Git
   Bash rewrites the Docker volume paths that `build.sh` passes.
+- **"Downloading failed 5 times"**: a Kali mirror kept refusing a package.
+  Kali's redirector sends each download to one of its mirrors, and when
+  one turns the build away, the build tries again a minute later, five
+  times in all. Run the build again later.
 - **Interrupted build**: just run it again. The download is saved under a
   `.part` name until it's complete, so a partial one is never used, and
   the working image always starts fresh from the download.

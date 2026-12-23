@@ -637,10 +637,40 @@ fi
 
 # Package scripts never stop to ask questions, whether or not the build
 # runs in a terminal: debconf takes each question's default. apt-get, not
-# apt, since apt's command line is meant for interactive use; installs pass
-# APT::Keep-Downloaded-Packages=false so the downloaded .deb files are
-# deleted afterwards, as apt does, instead of staying in the image.
+# apt, since apt's command line is meant for interactive use.
 export DEBIAN_FRONTEND=noninteractive
+
+# Kali's redirector, http.kali.org, sends each download to one of Kali's
+# mirrors, and a mirror can turn a client away for a while: mirror1.sox.rs
+# answers a burst of requests with "403 Forbidden" and serves the same
+# files again shortly after. apt retries only the answers it takes as
+# passing (408, 429 and 5xx, in apt's methods/basehttp.cc), never a 403,
+# so one refused file stops the whole command. Downloads are repeated, a
+# pause apart, until they succeed or have failed APT_DOWNLOAD_TRIES times;
+# each new try downloads only what is still missing.
+APT_DOWNLOAD_TRIES=5
+APT_DOWNLOAD_PAUSE=60
+download_with_retries() { # <command that downloads>...
+	local try=1
+	until "$@"; do
+		if [ "$try" -ge "$APT_DOWNLOAD_TRIES" ]; then
+			echo "Downloading failed $try times: $*" >&2
+			return 1
+		fi
+		try=$((try + 1))
+		echo "Some downloads failed; trying again in $APT_DOWNLOAD_PAUSE s (try $try of $APT_DOWNLOAD_TRIES)"
+		sleep "$APT_DOWNLOAD_PAUSE"
+	done
+}
+
+# apt-get in the image, for a command that installs or upgrades packages:
+# it downloads them first, with retries, then installs them from apt's
+# cache and empties the cache, so no .deb file stays in the image.
+apt_get_install() { # <apt-get arguments>...
+	download_with_retries chroot "$MNT" apt-get --download-only "$@" || return
+	chroot "$MNT" apt-get "$@" || return
+	chroot "$MNT" apt-get clean
+}
 
 echo "== Removing Kali's Raspberry Pi kernels =="
 # Every Kali kernel goes, the rpi-2712 (Pi 5) flavour too: for each
@@ -680,7 +710,7 @@ Pin-Priority: -1
 EOL
 
 echo "== Updating the package lists =="
-chroot "$MNT" apt-get update
+download_with_retries chroot "$MNT" apt-get update
 
 echo "== Upgrading every package to Kali rolling's current version =="
 # Kali's release image is as old as its release. The upgrade brings every
@@ -705,8 +735,7 @@ if [ -n "$REMOVED_PKGS" ]; then
 	echo "The upgrade replaces these packages, which were installed only as dependencies:"
 	sed 's/^/  /' <<<"$REMOVED_PKGS"
 fi
-chroot "$MNT" apt-get full-upgrade -y -o APT::Keep-Downloaded-Packages=false \
-	-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold
+apt_get_install full-upgrade -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold
 UPGRADABLE="$(chroot "$MNT" apt-get -s full-upgrade | awk '/^Inst / {print $2}')"
 if [ -n "$UPGRADABLE" ]; then
 	echo "These packages are still not at their current version:" >&2
@@ -718,9 +747,9 @@ if [ -n "$KERNEL_REPO" ]; then
 	echo "== Installing the uConsole kernel from $KERNEL_REPO_URL =="
 	# The keyring package adds the repository's key and apt source entry.
 	cp "$KEYRING_DEB" "$MNT/tmp/"
-	chroot "$MNT" apt-get install -y "/tmp/$KEYRING_PACKAGE.deb"
+	apt_get_install install -y "/tmp/$KEYRING_PACKAGE.deb"
 	rm -f "$MNT/tmp/$KEYRING_PACKAGE.deb"
-	chroot "$MNT" apt-get update
+	download_with_retries chroot "$MNT" apt-get update
 	read -r -a KERNEL_INSTALL <<<"$KERNEL_META_PKGS"
 else
 	echo "== Installing the uConsole kernel $KREL =="
@@ -762,7 +791,7 @@ fi
 # builds its modules for the new kernel, initramfs-tools writes its
 # initramfs, and raspi-firmware copies kernel, initramfs, device trees and
 # overlays into /boot/firmware.
-chroot "$MNT" apt-get install -y -o APT::Keep-Downloaded-Packages=false "${KERNEL_INSTALL[@]}"
+apt_get_install install -y "${KERNEL_INSTALL[@]}"
 rm -rf "$MNT/tmp/uconsole-kernel"
 if [ -n "$KERNEL_REPO" ]; then
 	# The kernel release and package version are those the installed meta
@@ -805,7 +834,7 @@ if [ -n "$REMOVED_PKGS" ]; then
 	echo "$REMOVED_PKGS" >&2
 	exit 1
 fi
-chroot "$MNT" apt-get install -y -o APT::Keep-Downloaded-Packages=false "${SUPPORT_INSTALL[@]}"
+apt_get_install install -y "${SUPPORT_INSTALL[@]}"
 rm -rf "$MNT/tmp/uconsole-support"
 
 echo "== Adding uConsole hardware overlays to config.txt =="
@@ -1007,7 +1036,7 @@ if [ "$WITH_4G" = 1 ]; then
 	fi
 	echo "$FOURG_DEB_SHA256  $FOURG_DEB_PATH" | sha256sum -c -
 	cp "$FOURG_DEB_PATH" "$MNT/tmp/$FOURG_DEB_NAME"
-	chroot "$MNT" apt-get install -y -o APT::Keep-Downloaded-Packages=false pppoe "/tmp/$FOURG_DEB_NAME"
+	apt_get_install install -y pppoe "/tmp/$FOURG_DEB_NAME"
 	rm -f "$MNT/tmp/$FOURG_DEB_NAME"
 	cat >"$MNT/etc/modprobe.d/blacklist-qmi.conf" <<'EOL'
 blacklist qmi_wwan
@@ -1121,7 +1150,7 @@ for hook in /etc/kernel/postinst.d/z50-raspi-firmware /etc/kernel/postrm.d/z50-r
 		exit 1
 	fi
 done
-chroot "$MNT" apt-get install --reinstall -y -o APT::Keep-Downloaded-Packages=false raspi-firmware
+apt_get_install install --reinstall -y raspi-firmware
 check_boot_firmware
 
 # Every DKMS module, such as Kali's nexmon Wi-Fi driver, is built and
@@ -1146,6 +1175,14 @@ for module in $(sed -n -E 's#^([^/,:]+/[^,:]+)[,:].*#\1#p' <<<"$DKMS_STATUS" | s
 		fi
 	done
 done
+
+echo "== Checking that no downloaded package stays in the image =="
+LEFT_DEBS="$(find "$MNT/var/cache/apt/archives" -name '*.deb' -printf '%P\n' | sort)"
+if [ -n "$LEFT_DEBS" ]; then
+	echo "These downloaded packages would stay in the image, in /var/cache/apt/archives:" >&2
+	echo "$LEFT_DEBS" >&2
+	exit 1
+fi
 
 echo "== Checking the image with uconsole-check --static =="
 # uconsole-check, as installed, checks the installed files and packages:
