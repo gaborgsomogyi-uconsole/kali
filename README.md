@@ -74,6 +74,12 @@ in [packages/](packages/), and both are published with [apt/](apt/).
   80 MHz wide), and the driver restarts it. The fix belongs in Kali's
   `firmware-nexmon`. `uconsole-check`'s guided test disconnects wlan0
   first, and its check says which crashes monitor mode caused.
+- Kali's nexmon driver (`brcmfmac-nexmon-dkms`) allows monitor mode on the
+  uConsole's own Wi-Fi once per firmware load: its `brcmf_net_mon_attach`
+  registers the monitor interface without the destructor that
+  `brcmf_net_attach` sets, so a deleted monitor interface stays on the
+  driver's list, and it refuses the next one until a restart. The fix
+  belongs in Kali; `uconsole-check` warns when monitor mode was used up.
 - Kali's Time and Date window (`time-admin`, from `gnome-system-tools`,
   which `kali-desktop-xfce` recommends) knows only `ntpd`: it shows the
   clock as set by hand although `systemd-timesyncd` keeps it synchronised,

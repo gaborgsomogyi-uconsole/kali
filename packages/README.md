@@ -87,7 +87,7 @@ shared to get help.
 |---|---|
 | Every check | `sudo uconsole-check`; without root, the checks that need it say so |
 | After every apt run that installs or removes packages | by itself: `/etc/apt/apt.conf.d/90uconsole-check`. It never makes apt fail, and it does not run in a chroot. apt reads its configuration before it unpacks a package, so the apt run that first installs uconsole-check ends with a note on how to check at once instead |
-| With a person at the uConsole | `sudo uconsole-check -i` (`--interactive`): after the checks it guides through the tests that need eyes, ears and hands (picture, brightness, keys, trackball or trackpad, speaker, headphones and the jack, charger, Bluetooth search, Wi-Fi monitor mode, with wlan0 disconnected as Kali's nexmon firmware needs, and monitor mode and packet injection on every other Wi-Fi adapter, the 4G modem), measures what it can, asks about the rest, and puts the answers into the report |
+| With a person at the uConsole | `sudo uconsole-check -i` (`--interactive`): after the checks it guides through the tests that need eyes, ears and hands (picture, brightness, keys, trackball or trackpad, speaker, headphones and the jack, charger, Bluetooth search, Wi-Fi monitor mode, with wlan0 disconnected as Kali's nexmon firmware needs, and monitor mode and packet injection on every other Wi-Fi adapter, the 4G modem). Kali's nexmon driver allows monitor mode on the uConsole's own Wi-Fi once per start, so that step asks first and, once it is used, says that a restart is needed, measures what it can, asks about the rest, and puts the answers into the report |
 | On an image, not running | `uconsole-check --static`: only the installed files and packages, as the image build does |
 
 What it checks: the kernel (the uConsole's, its package, whether a newer
@@ -104,8 +104,8 @@ the BlackBerry 9900 trackpad, and whether a lock key makes it scroll), the
 sound service, the jack and amplifier lines and the sound card, the GPIO
 lines of SPI4, backlight and sound, which pinctrl services run, Wi-Fi
 (driver, nexmon firmware, crashes and those that monitor mode caused,
-connection, monitor mode, other Wi-Fi adapters, the DKMS driver for every
-kernel), Bluetooth, the 4G modem, the start time, failed
+connection, monitor mode and whether it was used up since the driver
+loaded, other Wi-Fi adapters, the DKMS driver for every kernel), Bluetooth, the 4G modem, the start time, failed
 services, the kernel log (known harmless messages are named as such),
 under-voltage and throttling, the previous shutdown, the window manager
 (XPresent vsync, running, and whether Mesa offers the GLX extension that

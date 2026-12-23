@@ -490,6 +490,7 @@ def healthy_commands():
             ok("Name=kali\nDisplay=\nType=unspecified\nClass=manager\nState=active\n"),
         "pgrep -u 1000 -x xfwm4": ok("1409\n"),
         "pgrep -u 1000 -x xfconfd": ok("1500\n"),
+        "pgrep -u 1000 -x xfce4-session": ok("1183\n"),
         "glxinfo": ok(GLXINFO),
         "gpg --homedir * --show-keys --with-colons *": ok(GPG_KEY),
         "timedatectl show -p Timezone -p NTP -p NTPSynchronized": ok("Timezone=Europe/Budapest\nNTP=yes\n"
@@ -606,6 +607,8 @@ def healthy_files():
         # The settings service of kali's desktop, started with the session
         # script's folders.
         "/proc/1500/environ": "HOME=/home/kali\0XDG_CONFIG_DIRS=/etc/uconsole/xdg:/etc/xdg\0XDG_SESSION_TYPE=x11\0",
+        # The session, which passed its environment to D-Bus for xfconfd.
+        "/proc/1183/environ": "HOME=/home/kali\0XDG_CONFIG_DIRS=/etc/uconsole/xdg:/etc/xdg\0XDG_SESSION_TYPE=x11\0",
         "/etc/network/interfaces": "source-directory /etc/network/interfaces.d\n\nauto lo\n  iface lo inet loopback\n",
         "/usr/bin/pinctrl": "#!/bin/sh\n",
     }
@@ -1057,9 +1060,12 @@ def main():
     # counts as such.
     added = '[  600.000000] kali-raspberrypi kernel: brcmfmac: brcmf_mon_add_vif: Adding vif "wlan0mon"\n'
     halted = "kali-raspberrypi kernel: ieee80211 phy1: brcmf_fw_crashed: Firmware has halted or crashed\n"
+    # After a crash the driver loads the firmware again, as at the start.
+    loaded = ("kali-raspberrypi kernel: brcmfmac: brcmf_c_preinit_dcmds: Firmware: BCM4345/6 wl0: Jan 12 2025 "
+              "20:03:13 version 7.45.206 (nexmon.org: 2.2.2-552-gb8c6-2) FWID 01-88ee44ea\n")
     case("the Wi-Fi firmware crashed once, when monitor mode came up",
          set_cmd("journalctl -k -b --no-pager -o short-monotonic",
-                 KERNEL_LOG + added + f"[  604.075517] {halted}"),
+                 KERNEL_LOG + added + f"[  604.075517] {halted}" + f"[  605.000000] {loaded}"),
          {"wifi.device": "WARNING 1 firmware crash since the start, 1 right after a monitor interface was added"},
          "WARNING     Wi-Fi: the Wi-Fi chip's firmware crashed once since the last start; Wi-Fi dropped out until "
          "the driver restarted it. It came right after a monitor interface was added: Kali's nexmon firmware halts "
@@ -1067,13 +1073,38 @@ def main():
          exit_code=0)
     case("Wi-Fi firmware crashes, some when monitor mode came up",
          set_cmd("journalctl -k -b --no-pager -o short-monotonic",
-                 KERNEL_LOG + f"[   18.388397] {halted}" + added + f"[  604.075517] {halted}"
-                 + f"[  645.500000] {halted}" + added.replace("600.000000", "700.000000") + f"[  701.000000] {halted}"),
+                 KERNEL_LOG + f"[   18.388397] {halted}" + f"[   19.000000] {loaded}" + added
+                 + f"[  604.075517] {halted}" + f"[  605.000000] {loaded}" + f"[  645.500000] {halted}"
+                 + f"[  646.500000] {loaded}" + added.replace("600.000000", "700.000000") + f"[  701.000000] {halted}"
+                 + f"[  702.000000] {loaded}"),
          {"wifi.device": "WARNING 4 firmware crashes since the start, 2 right after a monitor interface was added"},
          "WARNING     Wi-Fi: the Wi-Fi chip's firmware crashed 4 times since the last start; Wi-Fi dropped out each "
          "time until the driver restarted it. 2 of them came right after a monitor interface was added: Kali's nexmon "
          "firmware halts when monitor mode comes up while wlan0 is connected. Disconnect it first: nmcli device "
          "disconnect wlan0", exit_code=0)
+    # Kali's nexmon driver keeps a deleted monitor interface until it loads
+    # the firmware again, and refuses another one.
+    case("monitor mode was used since the driver loaded",
+         set_cmd("journalctl -k -b --no-pager -o short-monotonic", KERNEL_LOG + added),
+         {"wifi.monitor": "WARNING monitor mode was used since the Wi-Fi driver loaded"},
+         "WARNING     Wi-Fi: monitor mode on the uConsole's own Wi-Fi works again only after a restart: Kali's nexmon "
+         "driver keeps a deleted monitor interface and refuses a new one. Restart the uConsole to use it.",
+         exit_code=0)
+    case("monitor mode used, then the firmware loaded again",
+         set_cmd("journalctl -k -b --no-pager -o short-monotonic", KERNEL_LOG + added + f"[  700.000000] {loaded}"),
+         {}, exit_code=0)
+
+    def monitor_running(system):
+        system.links["/sys/class/net/wlan0mon/phy80211"] = "../../ieee80211/phy0"
+        system.files["/sys/class/net/wlan0mon/type"] = "803\n"
+
+    case("monitor mode is on now",
+         all_of(set_cmd("journalctl -k -b --no-pager -o short-monotonic", KERNEL_LOG + added), monitor_running),
+         {}, exit_code=0)
+    case("monitor mode is on now on the USB adapter",
+         all_of(usb_adapter(), lambda system: system.links.update({"/sys/class/net/uccmon1/phy80211": "../../ieee80211/phy2"}),
+                set_file("/sys/class/net/uccmon1/type", "803\n")),
+         {"wifi.adapters": "OK wlan1 (USB 0e8d:7612, mt76x2u), monitor mode, left to you"}, exit_code=0)
     case("a USB Wi-Fi adapter that NetworkManager leaves alone", usb_adapter(),
          {"wifi.adapters": "OK wlan1 (USB 0e8d:7612, mt76x2u), monitor mode, left to you"}, exit_code=0)
     case("a USB Wi-Fi adapter that NetworkManager holds", usb_adapter("disconnected"),
@@ -1211,8 +1242,16 @@ def main():
     case("the desktop's settings service has no XDG_CONFIG_DIRS",
          set_file("/proc/1500/environ", "HOME=/home/kali\0"),
          {"desktop.defaults": "WARNING the desktop of kali started without the uConsole's defaults"}, exit_code=0)
-    case("the desktop's settings service is not running", set_cmd("pgrep -u 1000 -x xfconfd", "", 1),
-         {"desktop.defaults": "NOT CHECKED xfconfd is not running"}, exit_code=0)
+    # xfconfd quits after five minutes without use; the session's own
+    # environment says what D-Bus starts it with.
+    case("xfconfd quit after five minutes without use", set_cmd("pgrep -u 1000 -x xfconfd", "", 1), {}, exit_code=0)
+    case("xfconfd quit, and the session started before uconsole-defaults was installed",
+         all_of(set_cmd("pgrep -u 1000 -x xfconfd", "", 1),
+                set_file("/proc/1183/environ", "HOME=/home/kali\0XDG_CONFIG_DIRS=/etc/xdg\0")),
+         {"desktop.defaults": "WARNING the desktop of kali started without the uConsole's defaults"}, exit_code=0)
+    case("neither xfconfd nor the session runs",
+         all_of(set_cmd("pgrep -u 1000 -x xfconfd", "", 1), set_cmd("pgrep -u 1000 -x xfce4-session", "", 1)),
+         {"desktop.defaults": "NOT CHECKED neither xfconfd nor xfce4-session runs"}, exit_code=0)
     case("the window manager is not running", set_cmd("pgrep -u 1000 -x xfwm4", "", 1),
          {"desktop.running": "PROBLEM xfwm4 is not running for kali"},
          "PROBLEM     Window manager: it is not running in the desktop of kali, so windows have no title bars. "
@@ -1409,6 +1448,13 @@ def main():
                 "journalctl -k --since * --no-pager": f"Dec 23 13:12:49 {halted}"})),
              ("PROBLEM", "the Wi-Fi firmware crashed in monitor mode",
               "Wi-Fi: the Wi-Fi chip's firmware crashed in monitor mode, although wlan0 was disconnected.")),
+            ("the driver refuses a second monitor interface", (wlan0_step, commands(**{
+                "journalctl -k --since * --no-pager":
+                    "Dec 23 16:38:35 kali-raspberrypi kernel: brcmfmac: brcmf_vif_add_validate: ... there is already "
+                    "a monitor interface, returning EOPNOTSUPP\n"})),
+             ("PROBLEM", "the driver refuses monitor mode until a restart",
+              "Wi-Fi: Kali's nexmon driver allows monitor mode once per start, and it was used since this start. "
+              "Restart the uConsole to test it.")),
             ("no monitor interface", (wlan0_step,),
              ("PROBLEM", "no monitor interface",
               "Wi-Fi: no monitor interface could be set up on the uConsole's Wi-Fi; the details show why.")),

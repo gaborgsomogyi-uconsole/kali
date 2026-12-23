@@ -1,3 +1,18 @@
+uconsole-check (1.6) kali; urgency=medium
+
+  * Kali's nexmon driver allows monitor mode once per firmware load: it
+    keeps a deleted monitor interface and refuses another. wifi.monitor
+    warns when monitor mode was used since the driver loaded, and the
+    guided step says so, both with a restart as the way out; the guided
+    step asks first, as it uses that one time.
+  * desktop.defaults reads xfce4-session's environment while xfconfd is
+    not running: xfconfd quits after five minutes without use, and D-Bus
+    starts it again with the session's environment.
+  * wifi.adapters leaves out monitor interfaces and those on wlan0's own
+    radio, which it listed as adapters.
+
+ -- Gabor Somogyi <18561820+gaborgsomogyi@users.noreply.github.com>  Wed, 23 Dec 2026 15:45:00 +0000
+
 uconsole-check (1.5) kali; urgency=medium
 
   * The guided 4G step reads mmcli's key-value output: mmcli colours a

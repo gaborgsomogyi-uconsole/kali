@@ -24,7 +24,7 @@ import time
 import wave
 import xml.etree.ElementTree as ET
 
-VERSION = "1.5"
+VERSION = "1.6"
 
 REPO_URL = "https://gaborgsomogyi-uconsole.github.io/apt"
 SOURCES_FILE = "/etc/apt/sources.list.d/gaborgsomogyi-uconsole.sources"
@@ -1243,6 +1243,25 @@ def firmware_crashes(log):
     return crashes, after
 
 
+def monitor_used(log):
+    """True when a monitor interface was added since the Wi-Fi firmware was
+    last loaded, in a kernel log: Kali's nexmon driver keeps a deleted
+    monitor interface on its list (brcmf_net_mon_attach sets no destructor
+    that would free it), and refuses another one until it loads the
+    firmware again, at a start, a driver reload or after a firmware crash."""
+    loads = [m.start() for m in re.finditer(r"brcmf_c_preinit_dcmds: Firmware:", log)]
+    added = [m.start() for m in re.finditer(r"brcmf_mon_add_vif: Adding vif", log)]
+    return bool(added) and (not loads or added[-1] > loads[-1])
+
+
+def monitor_interfaces(s, phy):
+    """The monitor interfaces on a Wi-Fi radio now: their type is 803, a
+    radiotap header ahead of each frame."""
+    return [name for name in s.listdir("/sys/class/net")
+            if os.path.basename(s.readlink(f"/sys/class/net/{name}/phy80211") or "") == phy
+            and (s.read(f"/sys/class/net/{name}/type") or "").strip() == "803"]
+
+
 def nm_device_states(s):
     """{interface: its state in NetworkManager}."""
     c = s.run(["nmcli", "-t", "-f", "DEVICE,STATE", "device"])
@@ -1257,11 +1276,15 @@ def phy_modes(s, phy):
 
 
 def wifi_adapters(s):
-    """The Wi-Fi adapters besides wlan0: [(interface, driver, phy, bus, USB ids)]."""
+    """The Wi-Fi adapters besides wlan0's: [(interface, driver, phy, bus,
+    USB ids)], by their own interfaces; monitor interfaces, of type 803, and
+    the interfaces on wlan0's radio are left out."""
+    own = os.path.basename(s.readlink("/sys/class/net/wlan0/phy80211") or "")
     found = []
     for name in s.listdir("/sys/class/net"):
         base = f"/sys/class/net/{name}"
-        if name == "wlan0" or not s.exists(f"{base}/phy80211"):
+        phy = os.path.basename(s.readlink(f"{base}/phy80211") or "")
+        if not phy or phy == own or (s.read(f"{base}/type") or "").strip() == "803":
             continue
         bus = os.path.basename(s.readlink(f"{base}/device/subsystem") or "") or "?"
         ids = ""
@@ -1270,8 +1293,7 @@ def wifi_adapters(s):
             vendor = (s.read(f"{base}/device/../idVendor") or "").strip()
             product = (s.read(f"{base}/device/../idProduct") or "").strip()
             ids = f"{vendor}:{product}" if vendor and product else ""
-        found.append((name, os.path.basename(s.readlink(f"{base}/device/driver") or "") or "?",
-                      os.path.basename(s.readlink(f"{base}/phy80211") or ""), bus, ids))
+        found.append((name, os.path.basename(s.readlink(f"{base}/device/driver") or "") or "?", phy, bus, ids))
     return found
 
 
@@ -1333,9 +1355,18 @@ def check_monitor(s):
         return Result("wifi.monitor", "Wi-Fi", PROBLEM, "no monitor mode",
                       "Wi-Fi: monitor mode is not available, so capturing Wi-Fi traffic does not work "
                       "(Kali's nexmon driver or firmware is missing).", c.describe())
+    in_use = monitor_interfaces(s, phy)
+    details = [f"{phy} modes: " + ", ".join(modes),
+               "monitor interfaces now: " + (", ".join(in_use) or "none"),
+               "Kali's nexmon firmware halts when monitor mode comes up while wlan0 is connected"]
+    log = kernel_log(s)
+    if log.ok and monitor_used(log.stdout) and not in_use:
+        return Result("wifi.monitor", "Wi-Fi", WARNING, "monitor mode was used since the Wi-Fi driver loaded",
+                      "Wi-Fi: monitor mode on the uConsole's own Wi-Fi works again only after a restart: Kali's "
+                      "nexmon driver keeps a deleted monitor interface and refuses a new one. Restart the uConsole "
+                      "to use it.", details)
     return Result("wifi.monitor", "Wi-Fi", OK, "the Wi-Fi driver offers monitor mode; use it with wlan0 disconnected",
-                  details=[f"{phy} modes: " + ", ".join(modes),
-                           "Kali's nexmon firmware halts when monitor mode comes up while wlan0 is connected"])
+                  details=details)
 
 
 @check("wifi.adapters", "Wi-Fi")
@@ -1696,20 +1727,27 @@ def check_desktop_defaults(s):
         if s.euid != 0 and str(s.euid) != uid:
             return needs_root("desktop.defaults", "Desktop", "read the desktop's settings service")
         c = s.run(["pgrep", "-u", uid, "-x", "xfconfd"])
-        pids = c.stdout.split()
+        pids, process = c.stdout.split(), "xfconfd"
         details += [f"session {sid}: {user}"] + c.describe()
+        if not pids:
+            # xfconfd quits after five minutes without use (xfconf's
+            # lifecycle manager), and D-Bus starts it again with the
+            # environment the session gave D-Bus, which xfce4-session has.
+            c = s.run(["pgrep", "-u", uid, "-x", "xfce4-session"])
+            pids, process = c.stdout.split(), "xfce4-session"
+            details += c.describe()
         if not pids:
             continue
         env = (s.read(f"/proc/{pids[0]}/environ") or "").split("\0")
         dirs = next((v.split("=", 1)[1] for v in env if v.startswith("XDG_CONFIG_DIRS=")), None)
-        details.append(f"xfconfd {pids[0]} of {user}: XDG_CONFIG_DIRS={dirs if dirs is not None else '(not set)'}")
+        details.append(f"{process} {pids[0]} of {user}: XDG_CONFIG_DIRS={dirs if dirs is not None else '(not set)'}")
         checked += 1
         if DEFAULTS_DIR not in (dirs or "").split(":"):
             stale.append(user)
     if not checked:
-        return Result("desktop.defaults", "Desktop", NOT_CHECKED, "xfconfd is not running",
-                      "Desktop: whether the desktop reads the uConsole's defaults was not checked, its settings "
-                      "service (xfconfd) is not running.", details)
+        return Result("desktop.defaults", "Desktop", NOT_CHECKED, "neither xfconfd nor xfce4-session runs",
+                      "Desktop: whether the desktop reads the uConsole's defaults was not checked, neither its "
+                      "settings service (xfconfd) nor its session (xfce4-session) runs.", details)
     if stale:
         return Result("desktop.defaults", "Desktop", WARNING,
                       "the desktop of " + ", ".join(stale) + " started without the uConsole's defaults",
@@ -2169,6 +2207,10 @@ def monitor_on_wlan0(s, phy):
     if "Firmware has halted or crashed" in log.stdout:
         return (PROBLEM, "the Wi-Fi firmware crashed in monitor mode",
                 "Wi-Fi: the Wi-Fi chip's firmware crashed in monitor mode, although wlan0 was disconnected.", details)
+    if "there is already a monitor interface" in log.stdout:
+        return (PROBLEM, "the driver refuses monitor mode until a restart",
+                "Wi-Fi: Kali's nexmon driver allows monitor mode once per start, and it was used since this start. "
+                "Restart the uConsole to test it.", details)
     if packets is None:
         return (PROBLEM, "no monitor interface",
                 "Wi-Fi: no monitor interface could be set up on the uConsole's Wi-Fi; the details show why.", details)
@@ -2513,10 +2555,15 @@ def interactive(s):
     say("")
     say("[10/11] Wi-Fi monitor mode and packet injection")
     phy = os.path.basename(s.readlink("/sys/class/net/wlan0/phy80211") or "")
+    log = kernel_log(s)
     if s.euid != 0 or not phy:
         g.skipped("ask.monitor", "Wi-Fi", "it needs root and a Wi-Fi chip")
-    elif not g.start("Kali's Wi-Fi firmware takes monitor mode only with the Wi-Fi disconnected: this disconnects it "
-                     "for about 30 seconds, then connects it again. Run it?"):
+    elif log.ok and monitor_used(log.stdout) and not monitor_interfaces(s, phy):
+        g.skipped("ask.monitor", "Wi-Fi", "monitor mode was used since the start, and Kali's driver allows it once; "
+                                          "restart the uConsole to test it")
+    elif not g.start("Kali's Wi-Fi firmware takes monitor mode only with the Wi-Fi disconnected, and its driver once "
+                     "per start: this disconnects the Wi-Fi for about 30 seconds and connects it again, and after "
+                     "it monitor mode on it works only after a restart. Run it?"):
         g.skipped("ask.monitor", "Wi-Fi")
     else:
         g.record("ask.monitor", "Wi-Fi", *monitor_on_wlan0(s, phy))
