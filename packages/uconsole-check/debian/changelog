@@ -1,3 +1,17 @@
+uconsole-check (1.2) kali; urgency=medium
+
+  * Knows the BlackBerry 9900 trackpad keyboard: calls its pointer a
+    trackpad, and warns when Caps Lock or Scroll Lock makes the trackpad
+    scroll instead of moving the pointer, with the key that switches it off.
+  * The guided keyboard step asks to switch a lock key off again when the
+    step switched it on, and the trackpad step does so before it starts.
+  * The guided trackball or trackpad step counts scroll events and says
+    when they came instead of pointer movement.
+  * Questions that start a step show that Enter answers y; questions about
+    what you saw or heard have no default and ask again on Enter alone.
+
+ -- Gabor Somogyi <18561820+gaborgsomogyi@users.noreply.github.com>  Wed, 23 Dec 2026 10:00:00 +0000
+
 uconsole-check (1.1) kali; urgency=medium
 
   * Accepts clockworkpi-uconsole-cm4, the kernel's other uConsole overlay

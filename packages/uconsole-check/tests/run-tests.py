@@ -23,6 +23,10 @@ import tempfile
 import wave
 
 PROGRAM = os.path.abspath(sys.argv[1])
+# The package's version, from its changelog.
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "debian", "changelog"),
+          encoding="utf-8") as _f:
+    VERSION = re.match(r"uconsole-check \(([^)]+)\) ", _f.readline()).group(1)
 NOW = 1798020000  # 2026-12-23T10:00:00Z
 RELEASE = "6.12.123-uconsole-rpi-v8"
 PKGVER = "6.12.123-3"
@@ -127,6 +131,11 @@ B: PROP=20
 B: EV=100017
 
 """
+
+# The lights of the keyboard's HID light report (ZMK's report descriptor
+# lists Num Lock to Kana), as the kernel's input-leds.c names them in
+# /sys/class/leds for input1, the keyboard above.
+LOCK_LEDS = ("numlock", "capslock", "scrolllock", "compose", "kana")
 
 BATTERY_UEVENT = """DEVTYPE=power_supply
 OF_NAME=battery-power-supply
@@ -444,6 +453,8 @@ def healthy_files():
     }
     for path, data in healthy_devicetree().items():
         files["/proc/device-tree/" + path] = data
+    for led in LOCK_LEDS:
+        files[f"/sys/class/leds/input1::{led}/brightness"] = "0\n"
     return files
 
 
@@ -550,7 +561,7 @@ HEALTHY = {
     "screen.rotation": "OK lightdm rotates the screen to landscape at login",
     "screen.backlight": "OK backlight backlight@0 at 5 of 9",
     "power.battery": "OK battery 100%, charging, 4.21 V, health Good; charger connected",
-    "input.keyboard": "OK keyboard: ZMK Project bb9900 Keyboard; trackball: ZMK Project bb9900 Mouse",
+    "input.keyboard": "OK keyboard: ZMK Project bb9900 Keyboard; trackpad: ZMK Project bb9900 Mouse",
     "audio.service": "OK uconsole-audio.service is enabled and running",
     "audio.lines": "OK no headphones, speaker amplifier on (GPIO 10 lo, GPIO 11 hi)",
     "audio.card": "OK sound card bcm2835 Headphones is present",
@@ -646,7 +657,7 @@ def main():
     expect("healthy system: summary", summary_lines(out) == ["0 problems, 0 warnings, 0 not checked.",
                                                              "Everything that was checked works."],
            repr(summary_lines(out)))
-    expect("healthy system: header", out.splitlines()[0] == f"uConsole check 1.1, 2026-12-23 10:00:00 UTC, kernel {RELEASE}"
+    expect("healthy system: header", out.splitlines()[0] == f"uConsole check {VERSION}, 2026-12-23 10:00:00 UTC, kernel {RELEASE}"
            and out.splitlines()[1] == "Installed from: Kali Linux 2026.3 for the ClockworkPi uConsole CM4, built "
                                       "2026-12-23T08:00:00Z (commit 0123456789ab)", "\n".join(out.splitlines()[:2]))
     expect("report saved under the start time", reports == ["2026-12-23T10-00-00Z.txt", "latest.txt"], repr(reports))
@@ -816,6 +827,39 @@ def main():
     case("the keyboard is not detected",
          set_file("/proc/bus/input/devices", INPUT_DEVICES.replace("sysrq kbd leds event0", "sysrq leds event0")),
          {"input.keyboard": "PROBLEM no USB keyboard"}, exit_code=1)
+
+    # The trackpad keyboard's firmware (github.com/ZitaoTech/zmk, branch
+    # bbkeyboard_tp, app/src/main.c) scrolls instead of moving the pointer
+    # when the light report reads 2, 3, 4 or 7 (bit 0 Num Lock, 1 Caps Lock,
+    # 2 Scroll Lock, 3 Compose, 4 Kana); its keymap (github.com/Bill-lulu/uc9900)
+    # puts Caps Lock on Select and on Fn+Tab.
+    def lit(*leds):
+        return all_of(*(set_file(f"/sys/class/leds/input1::{led}/brightness", "1\n") for led in leds))
+
+    caps_advice = "press Select (or Fn+Tab), which is Caps Lock on this keyboard"
+    case("Caps Lock makes the trackpad scroll", lit("capslock"),
+         {"input.keyboard": "WARNING Caps Lock on: the trackpad scrolls instead of moving the pointer"},
+         "WARNING     Keyboard and trackball: the trackpad scrolls instead of moving the pointer, because Caps Lock "
+         f"is on and this keyboard's firmware scrolls then. To move the pointer again, {caps_advice}.", exit_code=0)
+    case("Num Lock with Caps Lock: Caps Lock makes the trackpad scroll", lit("numlock", "capslock"),
+         {"input.keyboard": "WARNING Caps Lock on: the trackpad scrolls instead of moving the pointer"}, exit_code=0)
+    case("Scroll Lock makes the trackpad scroll", lit("scrolllock"),
+         {"input.keyboard": "WARNING Scroll Lock on: the trackpad scrolls instead of moving the pointer"},
+         "WARNING     Keyboard and trackball: the trackpad scrolls instead of moving the pointer, because Scroll "
+         "Lock is on and this keyboard's firmware scrolls then. To move the pointer again, switch Scroll Lock off.",
+         exit_code=0)
+    case("all three lock lights make the trackpad scroll", lit("numlock", "capslock", "scrolllock"),
+         {"input.keyboard": "WARNING Caps Lock and Scroll Lock on: the trackpad scrolls instead of moving the "
+                            "pointer"},
+         "WARNING     Keyboard and trackball: the trackpad scrolls instead of moving the pointer, because Caps Lock "
+         f"and Scroll Lock are on and this keyboard's firmware scrolls then. To move the pointer again, "
+         f"{caps_advice}, and switch Scroll Lock off.", exit_code=0)
+    case("Caps Lock with Scroll Lock: the trackpad moves the pointer", lit("capslock", "scrolllock"), {}, exit_code=0)
+    case("Num Lock alone: the trackpad moves the pointer", lit("numlock"), {}, exit_code=0)
+    case("Caps Lock with Compose: the trackpad moves the pointer", lit("capslock", "compose"), {}, exit_code=0)
+    case("Caps Lock on another keyboard: no warning, and its pointer is a trackball",
+         all_of(set_file("/proc/bus/input/devices", INPUT_DEVICES.replace("bb9900", "Test")), lit("capslock")),
+         {"input.keyboard": "OK keyboard: ZMK Project Test Keyboard; trackball: ZMK Project Test Mouse"}, exit_code=0)
     case("the sound service is not running",
          set_cmd("systemctl show uconsole-audio.service -p ActiveState -p SubState -p NRestarts -p LoadState",
                  "ActiveState=inactive\nSubState=dead\nNRestarts=0\nLoadState=loaded\n"),
@@ -986,6 +1030,103 @@ def main():
         shutil.rmtree(where)
     expect("start times parse", (module.seconds("12.880s"), module.seconds("1min 2.5s"), module.seconds("880ms"))
            == (12.88, 62.5, 0.88), "")
+
+    # The report names the lock lights that are lit: in the details of every
+    # check, and for a warning also under the list of what is wrong.
+    for name, change, want, times in (
+            ("none lit", lambda system: None, "none lit", 1),
+            ("Caps Lock lit", lit("capslock"), "Caps Lock lit", 2),
+            ("Num Lock and Caps Lock lit", lit("capslock", "numlock"), "Num Lock, Caps Lock lit", 2),
+            ("Num Lock lit", lit("numlock"), "Num Lock lit", 1),
+            ("no lights in /sys/class/leds",
+             lambda system: [system.files.pop(f"/sys/class/leds/input1::{led}/brightness") for led in LOCK_LEDS],
+             "not shown in /sys/class/leds", 1)):
+        system = TestSystem()
+        change(system)
+        _, _, _, _, report = run(system)
+        got = [line for line in report.splitlines() if line.startswith("    lock lights: ")]
+        expect(f"the report's lock lights: {name}", got == [f"    lock lights: {want}"] * times, repr(got))
+
+    # The guided test's questions: a question that starts a step shows that
+    # Enter answers y; a question about what you saw or heard has no default
+    # and asks again.
+    import contextlib
+    import io
+
+    class NoMoreAnswers(Exception):
+        pass
+
+    def asking(question, *answers):
+        """Asks with these answers typed; returns the answer, the prompts
+        shown and what else was printed."""
+        prompts, left, out = [], list(answers), io.StringIO()
+
+        def fake_input(prompt):
+            prompts.append(prompt)
+            if not left:
+                raise NoMoreAnswers()
+            return left.pop(0)
+        module.input = fake_input
+        try:
+            with contextlib.redirect_stdout(out):
+                got = question()
+        except NoMoreAnswers:
+            got = "(asked again after the last answer)"
+        except Exception as e:
+            got = f"(failed: {type(e).__name__}: {e})"
+        finally:
+            del module.input
+        return got, prompts, out.getvalue()
+
+    guide = module.Guide(None)
+    for answer, want in (("", True), ("y", True), ("s", False), ("skip", False)):
+        got = asking(lambda: guide.start("Start?"), answer)
+        expect(f"a start question answered {answer!r}", got == (want, ["  Start? [y/s, Enter = y] "], ""), repr(got))
+    got = asking(lambda: guide.ask("Did you hear the tone?"), "", "x", "n")
+    expect("Enter does not answer what you heard",
+           got == ("n", ["  Did you hear the tone? [y/n/s] "] * 3, "  Type y, n or s.\n" * 2), repr(got))
+
+    # The lock keys the keyboard step asks to switch off again.
+    got = (module.locks_lit((26, ["Caps Lock", "Compose", "Kana"])), module.locks_lit((7, ["Num Lock", "Caps Lock",
+           "Scroll Lock"])), module.locks_lit((0, [])), module.locks_lit(None))
+    expect("lock keys among the lit lights", got == (["Caps Lock"], ["Num Lock", "Caps Lock", "Scroll Lock"], [], []),
+           repr(got))
+
+    # The events of the trackball or trackpad step, as Linux sends them
+    # (linux/input-event-codes.h: EV_KEY 1, EV_REL 2, REL_X 0, REL_Y 1,
+    # REL_HWHEEL 6, REL_WHEEL 8, REL_WHEEL_HI_RES 11, REL_HWHEEL_HI_RES 12,
+    # BTN_LEFT 0x110, BTN_RIGHT 0x111); a wheel step comes as a high
+    # resolution event and a plain one.
+    need = dict.fromkeys(("left", "right", "up", "down", "left button", "right button"), False)
+    events = ((2, 11, -120), (2, 8, -1), (2, 12, 120), (2, 6, 1), (1, 0x110, 1), (1, 0x110, 0), (2, 0, -3),
+              (2, 1, 2), (1, 0x111, 0))
+    scrolls = sum(module.pointer_event(need, *e) for e in events)
+    expect("trackball or trackpad events", (scrolls, [k for k, v in need.items() if v])
+           == (2, ["left", "down", "left button"]), repr((scrolls, need)))
+
+    # The trackball or trackpad step's outcome.
+    keys = ("left", "right", "up", "down", "left button", "right button")
+    none, every = dict.fromkeys(keys, False), dict.fromkeys(keys, True)
+    moved = dict(every, **{"left button": False, "right button": False})
+    for name, args, want in (
+            ("everything came", (every, 0, "trackpad", []),
+             ("OK", "all four directions and both buttons work", None)),
+            ("Caps Lock made the trackpad scroll", (none, 12, "trackpad", ["Caps Lock"]),
+             ("PROBLEM", "not seen: left, right, up, down, left button, right button; 12 scroll events came instead",
+              "Keyboard and trackball: the trackpad scrolled instead of moving the pointer, because Caps Lock was "
+              f"on. To move the pointer, {caps_advice}, then run the test again.")),
+            ("the trackball scrolled", (none, 3, "trackball", []),
+             ("PROBLEM", "not seen: left, right, up, down, left button, right button; 3 scroll events came instead",
+              "Keyboard and trackball: the trackball scrolled instead of moving the pointer.")),
+            ("no buttons, with scrolling", (moved, 5, "trackpad", ["Caps Lock"]),
+             ("PROBLEM", "not seen: left button, right button",
+              "Keyboard and trackball: the trackpad or its buttons did not report: left button, right button.")),
+            ("nothing came", (none, 0, "trackball", []),
+             ("PROBLEM", "not seen: left, right, up, down, left button, right button",
+              "Keyboard and trackball: the trackball or its buttons did not report: left, right, up, down, left "
+              "button, right button."))):
+        got = module.pointer_result(*args)
+        expect(f"trackball or trackpad step: {name}", got == want, repr(got))
 
     print()
     if FAILURES:

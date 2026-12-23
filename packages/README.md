@@ -48,7 +48,7 @@ shared to get help.
 |---|---|
 | Every check | `sudo uconsole-check`; without root, the checks that need it say so |
 | After every apt run that installs or removes packages | by itself: `/etc/apt/apt.conf.d/90uconsole-check`. It never makes apt fail, and it does not run in a chroot. apt reads its configuration before it unpacks a package, so the apt run that first installs uconsole-check ends with a note on how to check at once instead |
-| With a person at the uConsole | `sudo uconsole-check -i` (`--interactive`): after the checks it guides through the tests that need eyes, ears and hands (picture, brightness, keys, trackball, speaker, headphones and the jack, charger, Bluetooth search, Wi-Fi monitor mode, the 4G modem), measures what it can, asks about the rest, and puts the answers into the report |
+| With a person at the uConsole | `sudo uconsole-check -i` (`--interactive`): after the checks it guides through the tests that need eyes, ears and hands (picture, brightness, keys, trackball or trackpad, speaker, headphones and the jack, charger, Bluetooth search, Wi-Fi monitor mode, the 4G modem), measures what it can, asks about the rest, and puts the answers into the report |
 | On an image, not running | `uconsole-check --static`: only the installed files and packages, as the image build does |
 
 What it checks: the kernel (the uConsole's, its package, whether a newer
@@ -59,7 +59,8 @@ hooks are there), the hardware setup (config.txt's uConsole lines, no
 SPI0, the overlays it loads exist; in the running device tree the
 uConsole overlay is applied, SPI0 is off and every pinctrl reference
 resolves; the firmware's log shows the overlays loaded), the screen,
-rotation and backlight, battery and charger, keyboard and trackball, the
+rotation and backlight, battery and charger, keyboard and trackball (or
+the BlackBerry 9900 trackpad, and whether a lock key makes it scroll), the
 sound service, the jack and amplifier lines and the sound card, the GPIO
 lines of SPI4, backlight and sound, which pinctrl services run, Wi-Fi
 (driver, nexmon firmware, crashes, connection, monitor mode, the DKMS

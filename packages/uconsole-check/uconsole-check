@@ -23,7 +23,7 @@ import tempfile
 import time
 import wave
 
-VERSION = "1.1"
+VERSION = "1.2"
 
 REPO_URL = "https://gaborgsomogyi-uconsole.github.io/apt"
 SOURCES_FILE = "/etc/apt/sources.list.d/gaborgsomogyi-uconsole.sources"
@@ -139,7 +139,8 @@ KEY_NAMES = {
     40: "'", 41: "`", 42: "Left Shift", 43: "\\", 44: "Z", 45: "X", 46: "C", 47: "V", 48: "B",
     49: "N", 50: "M", 51: ",", 52: ".", 53: "/", 54: "Right Shift", 56: "Left Alt", 57: "Space",
     58: "Caps Lock", 59: "F1", 60: "F2", 61: "F3", 62: "F4", 63: "F5", 64: "F6", 65: "F7",
-    66: "F8", 67: "F9", 68: "F10", 87: "F11", 88: "F12", 97: "Right Ctrl", 100: "Right Alt",
+    66: "F8", 67: "F9", 68: "F10", 69: "Num Lock", 70: "Scroll Lock", 87: "F11", 88: "F12",
+    97: "Right Ctrl", 100: "Right Alt",
     102: "Home", 103: "Up", 104: "Page Up", 105: "Left", 106: "Right", 107: "End", 108: "Down",
     109: "Page Down", 110: "Insert", 111: "Delete", 113: "Mute", 114: "Volume Down",
     115: "Volume Up", 116: "Power", 119: "Pause", 125: "Left Super", 126: "Right Super",
@@ -150,9 +151,20 @@ KEY_NAMES = {
     0x222: "D-pad Left", 0x223: "D-pad Right",
 }
 EV_KEY, EV_REL = 1, 2
-REL_X, REL_Y = 0, 1
+REL_X, REL_Y, REL_HWHEEL, REL_WHEEL = 0, 1, 6, 8
 BTN_LEFT, BTN_RIGHT, BTN_MIDDLE = 0x110, 0x111, 0x112
 INPUT_EVENT = struct.Struct("@llHHi")
+
+# A keyboard's lock lights in the order of their bits in a HID keyboard's
+# light report, with the names input_leds gives them in /sys/class/leds.
+LOCK_LIGHTS = (("numlock", "Num Lock"), ("capslock", "Caps Lock"), ("scrolllock", "Scroll Lock"),
+               ("compose", "Compose"), ("kana", "Kana"))
+# The BlackBerry 9900 trackpad keyboard for the uConsole runs ZitaoTech's ZMK
+# (github.com/ZitaoTech/zmk, branch bbkeyboard_tp, app/src/main.c). Its
+# trackpad scrolls instead of moving the pointer while the light report the
+# computer sends it has one of these values. Its keymap
+# (github.com/Bill-lulu/uc9900) puts Caps Lock on the Select button and on Fn+Tab.
+TRACKPAD_SCROLL_LIGHTS = {2, 3, 4, 7}
 
 
 class Command:
@@ -877,14 +889,106 @@ def input_devices(s):
     return blocks
 
 
+def is_trackpad_keyboard(devs):
+    """True when the BlackBerry 9900 trackpad keyboard is attached: its
+    firmware keeps ZMK's USB ids and names itself bb9900."""
+    return any(re.match(r"Bus=0003 Vendor=1d50 Product=615e\b", d.get("I", "")) and "bb9900" in d.get("N", "")
+               for d in devs)
+
+
+def light_keyboards(devs):
+    """The USB keyboards that have lock lights."""
+    return [d for d in devs if "Bus=0003" in d.get("I", "") and re.search(r"\bleds\b", d.get("H", ""))]
+
+
+def lock_lights(s, keyboards):
+    """The lock lights as the kernel last set them on these keyboards: the
+    light report value (see LOCK_LIGHTS) and the names of the lit lights, or
+    None when no keyboard shows its lights in /sys/class/leds."""
+    value, lit, found = 0, [], False
+    for d in keyboards:
+        m = re.search(r"/(input\d+)$", d.get("S", ""))
+        if not m:
+            continue
+        for bit, (led, name) in enumerate(LOCK_LIGHTS):
+            state = s.read(f"/sys/class/leds/{m.group(1)}::{led}/brightness")
+            if state is None:
+                continue
+            found = True
+            if state.strip() not in ("", "0") and name not in lit:
+                value |= 1 << bit
+                lit.append(name)
+    return (value, lit) if found else None
+
+
+def locks_lit(lights):
+    """The lock keys whose lights are lit, from lock_lights()."""
+    return [n for n in (lights[1] if lights else []) if n in ("Caps Lock", "Num Lock", "Scroll Lock")]
+
+
+def scroll_cause(lights):
+    """The lit lights that make the trackpad keyboard scroll, or [] when its
+    trackpad moves the pointer."""
+    if not lights or lights[0] not in TRACKPAD_SCROLL_LIGHTS:
+        return []
+    return [n for n in lights[1] if n in ("Caps Lock", "Scroll Lock")]
+
+
+def switch_off_advice(cause):
+    """What to do to switch off the lights that make the trackpad keyboard scroll."""
+    keys = {"Caps Lock": "press Select (or Fn+Tab), which is Caps Lock on this keyboard",
+            "Scroll Lock": "switch Scroll Lock off"}
+    return ", and ".join(keys[n] for n in cause)
+
+
+def pointer_event(need, etype, code, value):
+    """Marks in need the direction or button that an event of the trackball
+    or trackpad step shows; returns 1 for a scroll event, otherwise 0."""
+    if etype == EV_REL and code == REL_X:
+        need["left" if value < 0 else "right"] = True
+    elif etype == EV_REL and code == REL_Y:
+        need["up" if value < 0 else "down"] = True
+    elif etype == EV_REL and code in (REL_WHEEL, REL_HWHEEL):
+        return 1
+    elif etype == EV_KEY and value == 1 and code in (BTN_LEFT, BTN_RIGHT):
+        need["left button" if code == BTN_LEFT else "right button"] = True
+    return 0
+
+
+def pointer_result(need, scrolls, pointer, cause):
+    """Status, line and summary of the trackball or trackpad step: need tells
+    which directions and buttons came, scrolls counts the scroll events, and
+    cause names the lit lights that make the trackpad keyboard scroll."""
+    missing = [k for k, v in need.items() if not v]
+    if not missing:
+        return OK, "all four directions and both buttons work", None
+    line = "not seen: " + ", ".join(missing)
+    if scrolls and not any(need[k] for k in ("left", "right", "up", "down")):
+        line += f"; {scrolls} scroll events came instead"
+        if cause:
+            on = " and ".join(cause)
+            return PROBLEM, line, (f"Keyboard and trackball: the trackpad scrolled instead of moving the pointer, "
+                                   f"because {on} {'was' if len(cause) == 1 else 'were'} on. To move the pointer, "
+                                   f"{switch_off_advice(cause)}, then run the test again.")
+        return PROBLEM, line, f"Keyboard and trackball: the {pointer} scrolled instead of moving the pointer."
+    return PROBLEM, line, f"Keyboard and trackball: the {pointer} or its buttons did not report: {', '.join(missing)}."
+
+
 @check("input.keyboard", "Keyboard and trackball")
 def check_keyboard(s):
     devs = input_devices(s)
     usb = [d for d in devs if "Bus=0003" in d.get("I", "")]
     keyboards = [d for d in usb if re.search(r"\bkbd\b", d.get("H", ""))]
     pointers = [d for d in usb if re.search(r"\bmouse\d+\b", d.get("H", ""))]
+    trackpad = is_trackpad_keyboard(usb)
+    pointer = "trackpad" if trackpad else "trackball"
     names = lambda ds: ", ".join(d.get("N", "?").replace("Name=", "").strip('"') for d in ds)
     details = [f"{d.get('N', '?')}  {d.get('H', '')}" for d in devs]
+    lights = lock_lights(s, light_keyboards(usb))
+    if lights is None:
+        details.append("lock lights: not shown in /sys/class/leds")
+    else:
+        details.append("lock lights: " + (", ".join(lights[1]) + " lit" if lights[1] else "none lit"))
     if not keyboards and not pointers:
         return Result("input.keyboard", "Keyboard and trackball", PROBLEM, "no USB keyboard or pointer",
                       "Keyboard and trackball: neither the keyboard nor the trackball is detected.", details)
@@ -893,9 +997,17 @@ def check_keyboard(s):
                       "Keyboard and trackball: the keyboard is not detected.", details)
     if not pointers:
         return Result("input.keyboard", "Keyboard and trackball", PROBLEM, "no USB pointer",
-                      "Keyboard and trackball: the trackball is not detected.", details)
+                      f"Keyboard and trackball: the {pointer} is not detected.", details)
+    cause = scroll_cause(lights) if trackpad else []
+    if cause:
+        on = " and ".join(cause)
+        return Result("input.keyboard", "Keyboard and trackball", WARNING,
+                      f"{on} on: the trackpad scrolls instead of moving the pointer",
+                      f"Keyboard and trackball: the trackpad scrolls instead of moving the pointer, because {on} "
+                      f"{'is' if len(cause) == 1 else 'are'} on and this keyboard's firmware scrolls then. "
+                      f"To move the pointer again, {switch_off_advice(cause)}.", details)
     return Result("input.keyboard", "Keyboard and trackball", OK,
-                  f"keyboard: {names(keyboards)}; trackball: {names(pointers)}", details=details)
+                  f"keyboard: {names(keyboards)}; {pointer}: {names(pointers)}", details=details)
 
 
 # ------------------------------------------------------------------ sound
@@ -1619,11 +1731,21 @@ class Guide:
     def say(self, text=""):
         print(text, flush=True)
 
-    def ask(self, question, choices="yns"):
+    def ask(self, question, choices="yns", default=None):
+        """Asks until the answer starts with one of choices. Enter alone
+        answers default where there is one, and the question shows it."""
+        shown = "/".join(choices) + (f", Enter = {default}" if default else "")
         while True:
-            answer = input(f"  {question} [{'/'.join(choices)}] ").strip().lower()
-            if answer[:1] in choices:
-                return answer[:1]
+            answer = input(f"  {question} [{shown}] ").strip().lower()
+            if not answer and default:
+                return default
+            if answer and answer[0] in choices:
+                return answer[0]
+            self.say(f"  Type {', '.join(choices[:-1])} or {choices[-1]}.")
+
+    def start(self, question):
+        """Asks whether to run a step: y or Enter runs it, s skips it."""
+        return self.ask(question, "ys", default="y") == "y"
 
     def record(self, cid, area, status, line, summary=None, details=()):
         r = Result(cid, area, status, line, summary, details)
@@ -1727,6 +1849,7 @@ def interactive(s):
     say = g.say
     say("")
     say("Guided test: about 5 minutes. Answer y (yes), n (no) or s (skip); a skipped step is reported as skipped.")
+    say("Enter alone means y only where the question shows \"Enter = y\"; elsewhere type the letter.")
     devs = input_devices(s)
     usb = [d for d in devs if "Bus=0003" in d.get("I", "")]
 
@@ -1754,7 +1877,7 @@ def interactive(s):
                  "Screen: the brightness cannot be changed, there is no backlight device.")
     elif s.euid != 0:
         g.skipped("ask.backlight", "Screen", "changing the brightness needs root")
-    elif g.ask("The screen will go dark for 2 seconds, then full brightness for 2 seconds. Start?", "ys") == "s":
+    elif not g.start("The screen will go dark for 2 seconds, then full brightness for 2 seconds. Start?"):
         g.skipped("ask.backlight", "Screen")
     else:
         base = f"/sys/class/backlight/{bl[0]}"
@@ -1782,13 +1905,15 @@ def interactive(s):
     say("[3/11] Keyboard")
     keyboards = [event_device(s, d) for d in usb if re.search(r"\bkbd\b", d.get("H", ""))]
     keyboards = [k for k in keyboards if k]
+    lights = lambda: lock_lights(s, light_keyboards(usb))
     if not keyboards:
         g.record("ask.keyboard", "Keyboard and trackball", PROBLEM, "no keyboard to read",
                  "Keyboard and trackball: the keyboard is not detected.")
-    elif g.ask("Press every key once, the gamepad buttons too. The step ends 8 seconds after the last key. Start?",
-               "ys") == "s":
+    elif not g.start("Press every key once, the gamepad buttons too. The step ends 8 seconds after the last key. "
+                     "Start?"):
         g.skipped("ask.keyboard", "Keyboard and trackball")
     else:
+        before = locks_lit(lights())
         restore = quiet_terminal()
         pressed = []
         try:
@@ -1802,46 +1927,60 @@ def interactive(s):
             restore()
             print()
         say("  Seen: " + (", ".join(pressed) or "nothing"))
+        notes = []
+        for name in [n for n in locks_lit(lights()) if n not in before]:
+            say(f"  {name} is on now: a key in this step switched it on. Press the key that showed up as {name} "
+                f"once more to switch it off (waiting up to 30 seconds)...")
+            t = wait_for(lambda: name in locks_lit(lights()), False, 30)
+            if t is None:
+                say(f"  {name} is still on.")
+                notes.append(f"{name} was switched on in this step and stayed on")
+            else:
+                notes.append(f"{name} was switched on in this step and off again {t:.1f} s after the step")
         a = g.ask("Did every key you pressed appear, with the right name?")
         if a == "y":
-            g.record("ask.keyboard", "Keyboard and trackball", OK, f"{len(pressed)} keys work", details=pressed)
+            g.record("ask.keyboard", "Keyboard and trackball", OK, f"{len(pressed)} keys work",
+                     details=pressed + notes)
         elif a == "n":
             g.record("ask.keyboard", "Keyboard and trackball", PROBLEM, "some keys did not show up right",
-                     "Keyboard and trackball: you reported keys that do not work or give the wrong key.", pressed)
+                     "Keyboard and trackball: you reported keys that do not work or give the wrong key.",
+                     pressed + notes)
         else:
             g.skipped("ask.keyboard", "Keyboard and trackball")
 
-    # Trackball
+    # Trackball or trackpad
+    trackpad = is_trackpad_keyboard(usb)
+    pointer = "trackpad" if trackpad else "trackball"
     say("")
-    say("[4/11] Trackball and mouse buttons")
+    say(f"[4/11] {pointer.capitalize()} and mouse buttons")
     pointers = [event_device(s, d) for d in usb if re.search(r"\bmouse\d+\b", d.get("H", ""))]
     pointers = [p for p in pointers if p]
     if not pointers:
-        g.record("ask.trackball", "Keyboard and trackball", PROBLEM, "no trackball to read",
-                 "Keyboard and trackball: the trackball is not detected.")
-    elif g.ask("Roll the trackball left, right, up and down, then press the left and the right button. Start?",
-               "ys") == "s":
+        g.record("ask.trackball", "Keyboard and trackball", PROBLEM, f"no {pointer} to read",
+                 f"Keyboard and trackball: the {pointer} is not detected.")
+    elif not g.start(("Slide a finger on the trackpad" if trackpad else "Roll the trackball")
+                     + " left, right, up and down, then press the left and the right button. Start?"):
         g.skipped("ask.trackball", "Keyboard and trackball")
     else:
+        cause = scroll_cause(lights()) if trackpad else []
+        if cause:
+            on = " and ".join(cause)
+            say(f"  {on} {'is' if len(cause) == 1 else 'are'} on, so the trackpad scrolls instead of moving the "
+                f"pointer: {switch_off_advice(cause)} (waiting up to 30 seconds)...")
+            if wait_for(lambda: bool(scroll_cause(lights())), False, 30) is None:
+                say(f"  {on} {'is' if len(cause) == 1 else 'are'} still on; the step runs anyway.")
         need = {"left": False, "right": False, "up": False, "down": False, "left button": False,
                 "right button": False}
+        scrolls = 0
         for _, etype, code, value in read_events(pointers, 15, 60):
-            if etype == EV_REL and code == REL_X:
-                need["left" if value < 0 else "right"] = True
-            elif etype == EV_REL and code == REL_Y:
-                need["up" if value < 0 else "down"] = True
-            elif etype == EV_KEY and value == 1 and code in (BTN_LEFT, BTN_RIGHT):
-                need["left button" if code == BTN_LEFT else "right button"] = True
-            print("\r  seen: " + ", ".join(k for k, v in need.items() if v) + " " * 10, end="", flush=True)
+            scrolls += pointer_event(need, etype, code, value)
+            print("\r  seen: " + ", ".join(k for k, v in need.items() if v)
+                  + (f" ({scrolls} scroll events)" if scrolls else "") + " " * 10, end="", flush=True)
             if all(need.values()):
                 break
         print()
-        missing = [k for k, v in need.items() if not v]
-        if missing:
-            g.record("ask.trackball", "Keyboard and trackball", PROBLEM, "not seen: " + ", ".join(missing),
-                     "Keyboard and trackball: the trackball or its buttons did not report: " + ", ".join(missing) + ".")
-        else:
-            g.record("ask.trackball", "Keyboard and trackball", OK, "all four directions and both buttons work")
+        g.record("ask.trackball", "Keyboard and trackball",
+                 *pointer_result(need, scrolls, pointer, scroll_cause(lights()) if trackpad else []))
 
     # Sound
     jack = lambda: pinctrl_get(s, "10,11")[0]
@@ -1856,7 +1995,7 @@ def interactive(s):
         if level(10) == "hi":
             say("  Unplug the headphones first.")
             wait_for(lambda: level(10), "lo", 30)
-        if g.ask("A 2-second tone plays on the speaker. Start?", "ys") == "s":
+        if not g.start("A 2-second tone plays on the speaker. Start?"):
             g.skipped("ask.speaker", "Speaker and headphones")
         else:
             amp = level(11)
@@ -1893,7 +2032,7 @@ def interactive(s):
 
         say("")
         say("[7/11] Headphones")
-        if level(10) != "hi" or g.ask("A 2-second tone plays on the headphones. Start?", "ys") == "s":
+        if level(10) != "hi" or not g.start("A 2-second tone plays on the headphones. Start?"):
             g.skipped("ask.headphones", "Speaker and headphones",
                       "you skipped it" if level(10) == "hi" else "no headphones were plugged in")
         else:
@@ -1927,7 +2066,7 @@ def interactive(s):
     if not s.exists("/sys/class/power_supply/axp22x-ac"):
         g.record("ask.charger", "Battery and charger", PROBLEM, "no charger input (axp22x-ac)",
                  "Battery and charger: the charger input is not detected.")
-    elif g.ask("Unplug and replug the charger when asked. Start?", "ys") == "s":
+    elif not g.start("Unplug and replug the charger when asked. Start?"):
         g.skipped("ask.charger", "Battery and charger")
     else:
         if online() == "1":
@@ -1946,7 +2085,7 @@ def interactive(s):
     # Bluetooth
     say("")
     say("[9/11] Bluetooth")
-    if g.ask("Search for Bluetooth devices nearby for 12 seconds (make a phone discoverable)?", "ys") == "s":
+    if not g.start("Search for Bluetooth devices nearby for 12 seconds (make a phone discoverable)?"):
         g.skipped("ask.bluetooth", "Bluetooth")
     else:
         c = s.run(["bluetoothctl", "--timeout", "12", "scan", "on"], timeout=30)
@@ -1964,7 +2103,7 @@ def interactive(s):
     phy = os.path.basename(s.readlink("/sys/class/net/wlan0/phy80211") or "")
     if s.euid != 0 or not phy:
         g.skipped("ask.monitor", "Wi-Fi", "it needs root and a Wi-Fi chip")
-    elif g.ask("This drops the Wi-Fi connection for about 10 seconds. Run it?", "ys") == "s":
+    elif not g.start("This drops the Wi-Fi connection for about 10 seconds. Run it?"):
         g.skipped("ask.monitor", "Wi-Fi")
     else:
         details = []
@@ -1997,7 +2136,7 @@ def interactive(s):
         g.skipped("ask.4g", "4G extension", "its software is not installed")
     elif s.euid != 0:
         g.skipped("ask.4g", "4G extension", "it needs root")
-    elif g.ask("Switch the 4G modem on, check it, and switch it off again (about 1 to 2 minutes)?", "ys") == "s":
+    elif not g.start("Switch the 4G modem on, check it, and switch it off again (about 1 to 2 minutes)?"):
         g.skipped("ask.4g", "4G extension")
     else:
         tool = "/usr/bin/uconsole-4g" if s.exists("/usr/bin/uconsole-4g") else "/usr/local/bin/uconsole-4g-cm4"
