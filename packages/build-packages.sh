@@ -576,8 +576,9 @@ for f in "uconsole-encrypt usr/sbin/uconsole-encrypt" "initramfs/hook $HOOK" "in
 	echo "/$2 in the package is $1"
 done
 # Installing the package rebuilds the initramfs, which then holds the
-# script and what it needs (debhelper's dh_installinitramfs).
-expect "uconsole-encrypt's triggers" "activate-noawait update-initramfs" "$(cat "$X/DEBIAN/triggers")"
+# script and what it needs (debhelper's dh_installinitramfs, which also
+# writes a comment naming its own version).
+expect "uconsole-encrypt's triggers" "activate-noawait update-initramfs" "$(grep -v '^#' "$X/DEBIAN/triggers")"
 expect "uconsole-encrypt's configuration files" "" "$(cat "$X/DEBIAN/conffiles" 2>/dev/null)"
 sh -n "$X/$LOCAL_TOP" || fail "sh finds a syntax error in /$LOCAL_TOP"
 expect "The local-top script's prerequisites" "" "$("$X/$LOCAL_TOP" prereqs)"
