@@ -40,9 +40,34 @@ CRYPTTAB="${UCONSOLE_ENCRYPT_CRYPTTAB:-/cryptroot/crypttab}"
 # LUKS2 puts its header at the start of the partition and moves the
 # filesystem back by this much, so the filesystem first shrinks by it.
 HEADER_MIB=32
+# What this script says goes to the log as well, which the system keeps
+# in /run after the start; "uconsole-encrypt", its service and
+# uconsole-check report its last "result:" line. Passphrases never go
+# there.
+LOG="${UCONSOLE_ENCRYPT_LOG:-/run/initramfs/uconsole-encrypt.log}"
+mkdir -p "${LOG%/*}"
 
 say() {
 	echo "uconsole-encrypt: $*" >&2
+	echo "$*" >>"$LOG"
+}
+
+result() { # <encrypted|resumed|opened|skipped|untouched|failed> <what happened>
+	echo "result: $1: $2" >>"$LOG"
+	echo "uconsole-encrypt: $2" >&2
+}
+
+# Runs a command with its output on the console and in the log; returns
+# its exit code.
+logged() {
+	local out rc
+	out="$("$@" 2>&1)"
+	rc=$?
+	if [ -n "$out" ]; then
+		printf '%s\n' "$out" >&2
+		printf '%s\n' "$out" >>"$LOG"
+	fi
+	return "$rc"
 }
 
 # The partition: DEVICE, where "uconsole-encrypt --start" found the
@@ -110,10 +135,10 @@ open_with() { # <passphrase>
 }
 
 convert() {
-	local uuid pass rc sectors block_size block_count limit sector_size
+	local uuid pass rc sectors header state features block_size block_count limit minimum sector_size
 	uuid="$(blkid -p -o value -s UUID "$DEV")"
 	if [ "$uuid" != "$FS_UUID" ]; then
-		say "$DEV holds the filesystem $uuid, not $FS_UUID, which was to be encrypted; nothing changed."
+		result untouched "$DEV holds the filesystem $uuid, not $FS_UUID, which was to be encrypted; nothing changed."
 		return 0
 	fi
 	use_console
@@ -128,23 +153,26 @@ next start continues it.
 
 EOF
 	if ! pass="$(new_passphrase)"; then
-		say "no passphrase given: the uConsole starts without encrypting, and asks again at the next start."
+		result skipped "no passphrase given: the uConsole starts without encrypting, and asks again at the next start."
 		return 0
 	fi
 
 	say "checking the filesystem"
-	e2fsck -f -p "$DEV"
+	logged e2fsck -f -p "$DEV"
 	rc=$?
 	if [ "$rc" -gt 1 ]; then
-		say "the filesystem check ended with code $rc; nothing encrypted."
+		result failed "the filesystem check ended with code $rc; nothing encrypted."
 		return 0
 	fi
 
 	sectors="$(cat "/sys/class/block/${DEV##*/}/size")"
-	block_size="$(dumpe2fs -h "$DEV" 2>/dev/null | sed -n 's/^Block size: *//p')"
-	block_count="$(dumpe2fs -h "$DEV" 2>/dev/null | sed -n 's/^Block count: *//p')"
+	header="$(dumpe2fs -h "$DEV" 2>/dev/null)"
+	state="$(printf '%s\n' "$header" | sed -n 's/^Filesystem state: *//p')"
+	features="$(printf '%s\n' "$header" | sed -n 's/^Filesystem features: *//p')"
+	block_size="$(printf '%s\n' "$header" | sed -n 's/^Block size: *//p')"
+	block_count="$(printf '%s\n' "$header" | sed -n 's/^Block count: *//p')"
 	if [ -z "$sectors" ] || [ -z "$block_size" ] || [ -z "$block_count" ]; then
-		say "could not read the sizes of $DEV and its filesystem; nothing encrypted."
+		result failed "could not read the sizes of $DEV and its filesystem; nothing encrypted."
 		return 0
 	fi
 	limit=$(((sectors / 2048 - HEADER_MIB) * (1048576 / block_size)))
@@ -152,9 +180,35 @@ EOF
 	sector_size="$SECTOR_SIZE"
 	[ "$block_size" -lt "$sector_size" ] && sector_size="$block_size"
 	if [ "$block_count" -gt "$limit" ]; then
+		# resize2fs shrinks only a filesystem checked since its last mount,
+		# which it reads from the check's time; the initramfs has no clock
+		# (the CM4 has no RTC), so e2fsck, finding the time before the last
+		# mount, does not record it. resize2fs -f skips that test, and with
+		# it the others of resize/main.c, which are made here instead: the
+		# filesystem is clean, has no journal to recover, no orphan inodes
+		# and no bigalloc, and its new size is not below the minimum.
+		if [ "$state" != clean ]; then
+			result failed "the filesystem is \"$state\", not clean, after its check; nothing encrypted."
+			return 0
+		fi
+		case " $features " in
+		*" needs_recovery "* | *" bigalloc "*)
+			result failed "the filesystem has $features; nothing encrypted."
+			return 0
+			;;
+		esac
+		if printf '%s\n' "$header" | grep -q '^First orphan inode:'; then
+			result failed "the filesystem has orphan inodes after its check; nothing encrypted."
+			return 0
+		fi
+		minimum="$(resize2fs -P "$DEV" 2>/dev/null | sed -n 's/^Estimated minimum size of the filesystem: *//p')"
+		if [ -z "$minimum" ] || [ "$limit" -lt "$minimum" ]; then
+			result failed "the filesystem cannot shrink to $limit blocks (its minimum: ${minimum:-unknown}); nothing encrypted."
+			return 0
+		fi
 		say "making room for the encryption header: the filesystem shrinks by $HEADER_MIB MiB"
-		if ! resize2fs "$DEV" "$limit"; then
-			say "resize2fs failed; nothing encrypted."
+		if ! logged resize2fs -f "$DEV" "$limit"; then
+			result failed "resize2fs failed; nothing encrypted."
 			return 0
 		fi
 	fi
@@ -164,14 +218,17 @@ EOF
 		--key-size "$KEY_SIZE" --sector-size "$sector_size" --pbkdf argon2id \
 		--reduce-device-size "${HEADER_MIB}m" --batch-mode --progress-frequency 10 --key-file=- "$DEV"; then
 		if [ "$(blkid -p -o value -s TYPE "$DEV")" = crypto_LUKS ]; then
-			say "the encryption stopped; the next start continues it."
+			result failed "the encryption stopped; the next start continues it."
 		else
-			say "the encryption did not start; nothing encrypted."
+			result failed "the encryption did not start; nothing encrypted."
 		fi
 		return 1
 	fi
-	say "encrypted; opening it as $NAME"
-	open_with "$pass" || say "could not open $DEV as $NAME"
+	if open_with "$pass"; then
+		result encrypted "encrypted, and opened as $NAME."
+	else
+		result failed "encrypted, but could not open $DEV as $NAME."
+	fi
 }
 
 # Opening the device first also recovers it when the encryption stopped
@@ -186,15 +243,15 @@ resume() {
 		if open_with "$pass"; then
 			if printf '%s' "$pass" | cryptsetup reencrypt --resume-only --batch-mode --progress-frequency 10 \
 				--key-file=- "$DEV"; then
-				say "encrypted"
+				result resumed "the encryption finished; $DEV is open as $NAME."
 				return 0
 			fi
-			say "the encryption stopped again; the next start continues it."
+			result failed "the encryption stopped again; the next start continues it."
 			return 1
 		fi
 		tries=$((tries + 1))
 	done
-	say "could not open $DEV; the next start tries again."
+	result failed "could not open $DEV; the next start tries again."
 	return 1
 }
 
@@ -207,15 +264,18 @@ open_if_needed() {
 	fi
 	while [ "$tries" -lt 3 ]; do
 		pass="$("$ASKPASS" "Please unlock the uConsole's disk ($NAME): ")"
-		open_with "$pass" && return 0
+		if open_with "$pass"; then
+			result opened "$DEV is open as $NAME."
+			return 0
+		fi
 		tries=$((tries + 1))
 	done
-	say "could not open $DEV as $NAME."
+	result failed "could not open $DEV as $NAME."
 	return 1
 }
 
 if ! DEV="$(find_partition)"; then
-	say "the partition $SOURCE was not found; nothing done."
+	result failed "the partition $SOURCE was not found; nothing done."
 	exit 0
 fi
 # askpass sees which device it asks for, as with cryptroot: Kali's askpass
@@ -234,7 +294,7 @@ crypto_LUKS)
 	fi
 	;;
 *)
-	say "$DEV holds neither ext4 nor LUKS; nothing done."
+	result untouched "$DEV holds neither ext4 nor LUKS; nothing done."
 	;;
 esac
 exit 0

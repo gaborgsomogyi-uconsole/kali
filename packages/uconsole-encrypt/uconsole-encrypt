@@ -25,13 +25,15 @@ import subprocess
 import sys
 import tempfile
 
-VERSION = "1.1"
+VERSION = "1.2"
 
 REQUEST = "/etc/uconsole-encrypt/request"
 CMDLINE_BEFORE = "/etc/uconsole-encrypt/cmdline.txt.before"
 CMDLINE = "/boot/firmware/cmdline.txt"
 INITRAMFS = "/boot/firmware/initramfs8"
 CRYPTTAB = "/etc/crypttab"
+# The initramfs script's messages of this start, with a "result:" line.
+START_LOG = "/run/initramfs/uconsole-encrypt.log"
 NAME = "root_crypt"
 # Adiantum: the CM4 has no AES instructions, and on it Adiantum encrypts
 # 219 MiB/s against AES-XTS's 90 MiB/s (cryptsetup benchmark).
@@ -167,6 +169,25 @@ def missing_in_initramfs(s, files):
     return [what for what, pattern in NEEDED.items() if not any(re.search(pattern, f) for f in files)]
 
 
+def last_start(s):
+    """(kind, text) of the initramfs script's result at this start, or None."""
+    lines = [l[len("result: "):] for l in (s.read(START_LOG) or "").splitlines() if l.startswith("result: ")]
+    if not lines:
+        return None
+    kind, _, text = lines[-1].partition(": ")
+    return kind, text
+
+
+def not_done_line(s):
+    """What the start did instead of encrypting, for a system still to be encrypted."""
+    last = last_start(s)
+    if last and last[0] == "failed":
+        return f"This start could not encrypt it: {last[1]} The messages are in {START_LOG}."
+    if last and last[0] == "skipped":
+        return "At this start the passphrase was left empty."
+    return None
+
+
 def status(s):
     fs = root_fs(s)
     source = fs.get("SOURCE", "")
@@ -187,6 +208,9 @@ def status(s):
     if read_request(s):
         print("The uConsole's system is not encrypted yet: it is encrypted at the next start. "
               "Undo that with: sudo uconsole-encrypt --cancel")
+        line = not_done_line(s)
+        if line:
+            print(line)
         return 0
     print(f"The uConsole's system is not encrypted ({source}, {fs.get('FSTYPE', '?')}). "
           "Encrypt it with: sudo uconsole-encrypt --start")
@@ -339,6 +363,9 @@ def finish(s):
     source = root_fs(s).get("SOURCE", "")
     if source != f"/dev/mapper/{name}":
         print(f"The system is on {source}, not encrypted yet; the next start encrypts it.")
+        line = not_done_line(s)
+        if line:
+            print(line)
         return 0
     m = mapping(s, name) or {}
     device = m.get("device", "")

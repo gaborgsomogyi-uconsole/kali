@@ -1,3 +1,18 @@
+uconsole-encrypt (1.2) kali; urgency=medium
+
+  * The initramfs has no clock (the CM4 has no RTC), and e2fsck, finding
+    the time before the filesystem's last mount, does not record its
+    check, so resize2fs refused to shrink the filesystem and nothing was
+    encrypted. After e2fsck the script now checks what resize2fs would:
+    the filesystem is clean, has no journal to recover, no orphan inodes
+    and no bigalloc, and the new size is not below its minimum; then it
+    shrinks it with resize2fs -f.
+  * The script's messages and its result go to
+    /run/initramfs/uconsole-encrypt.log; "uconsole-encrypt" and its
+    service tell when a start could not encrypt the system, and why.
+
+ -- Gabor Somogyi <18561820+gaborgsomogyi@users.noreply.github.com>  Wed, 23 Dec 2026 20:55:00 +0000
+
 uconsole-encrypt (1.1) kali; urgency=medium
 
   * The request names the device the system was on, and the initramfs

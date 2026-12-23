@@ -1,7 +1,8 @@
 # The container that runs conversion-test.sh: Kali rolling on the host's
 # own platform, as the encryption happens in the kernel, with device-mapper
 # on loop devices, and cryptsetup, e2fsprogs and the other tools are
-# Kali's, as on the uConsole. The wrappers run it with --privileged, for
+# Kali's, as on the uConsole; faketime sets the clock to 1970 for the
+# script, as the uConsole's initramfs has it. The wrappers run it with --privileged, for
 # the loop devices and device-mapper, with the packages folder at /src and
 # the output folder at /out, where the test's log goes.
 FROM kalilinux/kali-rolling@sha256:cfd1eff8ffa42665ba7f0d3aa34669f9d9e76cecddc8b01ab0c1117c8f6c6a30
@@ -12,6 +13,7 @@ RUN apt-get update \
 	&& apt-get install -y --no-install-recommends \
 		cryptsetup-bin \
 		e2fsprogs \
+		faketime \
 		fdisk \
 		procps \
 		util-linux \

@@ -7,7 +7,10 @@
 # filesystem against their SHA-256 from before.
 #
 # Runs as root in a privileged container with cryptsetup, e2fsprogs,
-# util-linux and fdisk: conversion-test.sh <local-top script>
+# util-linux, fdisk and faketime: conversion-test.sh <local-top script>
+# The script runs with the clock at the start of 1970, as in the uConsole's
+# initramfs, which has no clock, on filesystems last checked before their
+# last mount, as a system that has been running is.
 # CIPHER and KEY_SIZE choose the cipher, as the container's kernel may lack
 # Adiantum; the steps do not depend on the cipher.
 set -euo pipefail
@@ -59,7 +62,7 @@ printf '%s' "\$answer"
 EOF
 chmod +x "$WORK/askpass"
 
-make_disk() { # <size MiB> [<block size>]: a disk with a small first partition and an ext4 second one, with files
+make_disk() { # <size MiB> [<block size>] [<mkfs options>] [<MiB of files>]: a disk with a small first partition and an ext4 second one, with files
 	cleanup
 	rm -f "$WORK/disk.img"
 	truncate -s "${1}M" "$WORK/disk.img"
@@ -71,10 +74,11 @@ make_disk() { # <size MiB> [<block size>]: a disk with a small first partition a
 		[ -b "$dev" ] || mknod "$dev" b $(tr ':' ' ' <"/sys/class/block/${LOOP##*/}p$p/dev")
 	done
 	PART="${LOOP}p2"
-	mkfs.ext4 -q -F -b "${2:-4096}" "$PART"
+	mkfs.ext4 -q -F -b "${2:-4096}" ${3:-} "$PART"
+	tune2fs -T 20000101 "$PART" >/dev/null
 	mkdir -p "$WORK/mnt"
 	mount "$PART" "$WORK/mnt"
-	for p in $(seq 1 40); do
+	for p in $(seq 1 "${4:-40}"); do
 		head -c $((1024 * 1024)) /dev/urandom >"$WORK/mnt/file$p"
 	done
 	(cd "$WORK/mnt" && sha256sum file*) >"$WORK/sums"
@@ -98,9 +102,21 @@ EOF
 # The script starts in a directory it cannot write to, which it has to
 # leave: cryptsetup writes a temporary file in the working directory.
 start_script() {
+	rm -f "$WORK/log"
 	(cd /proc && UCONSOLE_ENCRYPT_REQUEST="$WORK/request" UCONSOLE_ENCRYPT_FUNCTIONS="$WORK/functions" \
 		UCONSOLE_ENCRYPT_ASKPASS="$WORK/askpass" UCONSOLE_ENCRYPT_CRYPTTAB="$WORK/crypttab" \
-		timeout --foreground 600 sh "$SCRIPT" >"$WORK/out" 2>&1 </dev/null)
+		UCONSOLE_ENCRYPT_LOG="$WORK/log" FAKETIME_DONT_FAKE_MONOTONIC=1 \
+		timeout --foreground 600 faketime -f '@1970-01-01 00:02:00' sh "$SCRIPT" >"$WORK/out" 2>&1 </dev/null)
+}
+
+result_line() { # the script's last result in its log
+	grep '^result: ' "$WORK/log" 2>/dev/null | tail -n 1
+}
+
+no_secrets_logged() {
+	if grep -q -F -e secret -e wrong "$WORK/log" 2>/dev/null; then
+		fail "a passphrase is in the log: $(cat "$WORK/log")"
+	fi
 }
 
 run_script() { # <answers>...: runs the script; its output goes to $WORK/out
@@ -118,7 +134,7 @@ fs_type() {
 }
 
 check_files() { # <device>: the files on it are those of make_disk
-	mount -o ro "$1" "$WORK/mnt"
+	mount -o ro "$1" "$WORK/mnt" || fail "$1 does not mount; output: $(cat "$WORK/out")"
 	(cd "$WORK/mnt" && sha256sum --quiet -c "$WORK/sums") || fail "files differ on $1"
 	expect "the filesystem's UUID" "$FS_UUID" "$(blkid -p -o value -s UUID "$1")"
 	umount "$WORK/mnt"
@@ -146,6 +162,9 @@ write_request
 run_script "first secret" "first secret"
 check_encrypted
 expect "questions asked" 2 "$(prompts)"
+expect "the result" "result: encrypted: encrypted, and opened as $NAME." "$(result_line)"
+grep -q 'shrinks by 32 MiB' "$WORK/log" || fail "the log does not tell the shrinking: $(cat "$WORK/log")"
+no_secrets_logged
 expect "the device askpass is told about" "2" "$(grep -c "^$NAME $PART: " "$WORK/prompts")"
 echo "PASS"
 
@@ -154,6 +173,8 @@ cryptsetup close "$NAME"
 run_script "wrong" "first secret"
 [ -b "/dev/mapper/$NAME" ] || fail "not opened; output: $(cat "$WORK/out")"
 expect "questions asked" 2 "$(prompts)"
+expect "the result" "result: opened: $PART is open as $NAME." "$(result_line)"
+no_secrets_logged
 echo "PASS"
 
 echo "== nothing to do when cryptroot has an entry for it"
@@ -162,6 +183,7 @@ printf '%s\tPARTUUID=%s\tnone\tluks\n' "$NAME" "$PARTUUID" >"$WORK/crypttab"
 run_script "first secret"
 [ -b "/dev/mapper/$NAME" ] && fail "opened although cryptroot has an entry for it"
 expect "questions asked" 0 "$(prompts)"
+expect "the result" "" "$(result_line)"
 : >"$WORK/crypttab"
 echo "PASS"
 
@@ -171,6 +193,7 @@ write_request
 run_script ""
 expect "the partition's type" ext4 "$(fs_type)"
 expect "questions asked" 1 "$(prompts)"
+expect "the result" "result: skipped: no passphrase given: the uConsole starts without encrypting, and asks again at the next start." "$(result_line)"
 check_files "$PART"
 echo "PASS"
 
@@ -195,7 +218,7 @@ write_request
 sed -i 's/^CIPHER=.*/CIPHER=no-such-cipher-plain64/' "$WORK/request"
 run_script "secret" "secret"
 expect "the partition's type" ext4 "$(fs_type)"
-grep -q 'the encryption did not start; nothing encrypted' "$WORK/out" || fail "no message; output: $(cat "$WORK/out")"
+expect "the result" "result: failed: the encryption did not start; nothing encrypted." "$(result_line)"
 check_files "$PART"
 echo "PASS"
 
@@ -205,6 +228,7 @@ write_request 00000000-0000-0000-0000-000000000000
 run_script "secret" "secret"
 expect "the partition's type" ext4 "$(fs_type)"
 expect "questions asked" 0 "$(prompts)"
+expect "the result" "result: untouched: $PART holds the filesystem $FS_UUID, not 00000000-0000-0000-0000-000000000000, which was to be encrypted; nothing changed." "$(result_line)"
 check_files "$PART"
 echo "PASS"
 
@@ -231,7 +255,33 @@ interrupt() { # <signal>: starts an encryption, stops cryptsetup with the signal
 	grep -q 'was interrupted' "$WORK/out" || fail "no resume; output: $(cat "$WORK/out")"
 	check_encrypted
 	expect "questions asked when resuming" 2 "$(prompts)"
+	expect "the result" "result: resumed: the encryption finished; $PART is open as $NAME." "$(result_line)"
+	no_secrets_logged
 }
+
+echo "== a bigalloc filesystem is not shrunk"
+make_disk 300 4096 "-O bigalloc -C 16384"
+write_request
+run_script "secret" "secret"
+expect "the partition's type" ext4 "$(fs_type)"
+case "$(result_line)" in
+"result: failed: the filesystem has "*bigalloc*"; nothing encrypted.") ;;
+*) fail "the result: $(result_line)" ;;
+esac
+check_files "$PART"
+echo "PASS"
+
+echo "== a filesystem too full to shrink by 32 MiB is left as it is"
+make_disk 300 4096 "" 240
+write_request
+run_script "secret" "secret"
+expect "the partition's type" ext4 "$(fs_type)"
+case "$(result_line)" in
+"result: failed: the filesystem cannot shrink to "*" blocks (its minimum: "*"); nothing encrypted.") ;;
+*) fail "the result: $(result_line)" ;;
+esac
+check_files "$PART"
+echo "PASS"
 
 echo "== another card written from the same image, with the same identifiers, is left alone"
 make_disk 300

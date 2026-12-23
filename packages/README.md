@@ -126,7 +126,15 @@ How it works:
   reader for one, could be found first by those. It shrinks the filesystem
   by 32 MiB, the room LUKS2 needs for its header, and encrypts the
   partition with `cryptsetup reencrypt --encrypt`, then opens it as
-  `root_crypt`.
+  `root_crypt`. The initramfs has no clock (the CM4 has no RTC), so e2fsck
+  does not record its check, and resize2fs would refuse to shrink; the
+  script makes resize2fs's own checks itself (clean, no journal to
+  recover, no orphan inodes, no bigalloc, not below the minimum size) and
+  then shrinks with `resize2fs -f`.
+- The script's messages and the result of each start go to
+  `/run/initramfs/uconsole-encrypt.log`, never a passphrase;
+  `uconsole-encrypt`, its service and `uconsole-check` tell when a start
+  could not encrypt the system, and why.
 - At the first start on the encrypted system, `uconsole-encrypt.service`
   adds `root_crypt` to `/etc/crypttab` and rebuilds the initramfs; from
   then on Kali's `cryptroot` asks for the passphrase. Until then, and
@@ -136,12 +144,15 @@ How it works:
   system shows before a restart.
 
 Its tests: [uconsole-encrypt/tests/conversion-test.sh](uconsole-encrypt/tests/conversion-test.sh)
-runs the initramfs script with cryptsetup on loop devices: it encrypts a
-filesystem in place, resumes after an encryption stopped with SIGINT and
+runs the initramfs script with cryptsetup on loop devices, with the clock
+at 1970 as in the uConsole's initramfs and on filesystems last checked
+before their last mount: it encrypts a filesystem in place, resumes after an encryption stopped with SIGINT and
 after one killed as by a power cut, opens the encrypted device, leaves an
-empty passphrase, another filesystem, a cipher the kernel lacks and a
-second card with the same identifiers alone, and checks every file
-against its SHA-256 from before.
+empty passphrase, another filesystem, a cipher the kernel lacks, a
+bigalloc filesystem, one too full to shrink and a second card with the
+same identifiers alone, checks every file against its SHA-256 from
+before, and checks the result in its log, which never holds a
+passphrase.
 [uconsole-encrypt/tests/run-tests.py](uconsole-encrypt/tests/run-tests.py)
 runs the command against test systems with stand-in commands.
 

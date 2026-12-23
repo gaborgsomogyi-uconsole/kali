@@ -291,6 +291,20 @@ def main():
     case("status after --start", run(TestSystem().pending()), 0,
          "The uConsole's system is not encrypted yet: it is encrypted at the next start. Undo that with: "
          "sudo uconsole-encrypt --cancel\n", "", set_up_files(), [])
+    start_log = "/run/initramfs/uconsole-encrypt.log"
+    failed_start = TestSystem().pending()
+    failed_start.files[start_log] = "checking the filesystem\n/dev/mmcblk0p2: clean, 52/3881184 files\nresult: failed: resize2fs failed; nothing encrypted.\n"
+    case("status after a start that could not encrypt", run(failed_start), 0,
+         "The uConsole's system is not encrypted yet: it is encrypted at the next start. Undo that with: "
+         "sudo uconsole-encrypt --cancel\nThis start could not encrypt it: resize2fs failed; nothing encrypted. "
+         "The messages are in /run/initramfs/uconsole-encrypt.log.\n", "",
+         set_up_files(**{start_log: "checking the filesystem\n/dev/mmcblk0p2: clean, 52/3881184 files\nresult: failed: resize2fs failed; nothing encrypted.\n"}), [])
+    skipped_start = TestSystem().pending()
+    skipped_start.files[start_log] = "result: skipped: no passphrase given.\n"
+    case("--finish after a start without a passphrase", run(skipped_start, "--finish"), 0,
+         "The system is on /dev/mmcblk0p2, not encrypted yet; the next start encrypts it.\n"
+         "At this start the passphrase was left empty.\n", "",
+         set_up_files(**{start_log: "result: skipped: no passphrase given.\n"}), [])
     finished = TestSystem().encrypted()
     del finished.files["/etc/uconsole-encrypt/request"], finished.files["/etc/uconsole-encrypt/cmdline.txt.before"]
     finished.files["/etc/crypttab"] = CRYPTTAB + f"root_crypt\tPARTUUID={PARTUUID}\tnone\tluks\n"

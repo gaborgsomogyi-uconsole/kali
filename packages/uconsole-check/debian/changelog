@@ -1,3 +1,10 @@
+uconsole-check (1.8) kali; urgency=medium
+
+  * system.encryption reports a start that could not encrypt the system,
+    with the reason from uconsole-encrypt's log of that start.
+
+ -- Gabor Somogyi <18561820+gaborgsomogyi@users.noreply.github.com>  Wed, 23 Dec 2026 20:55:00 +0000
+
 uconsole-check (1.7) kali; urgency=medium
 
   * system.encryption tells whether the system is encrypted, and whether

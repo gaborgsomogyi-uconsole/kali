@@ -26,7 +26,7 @@ import time
 import wave
 import xml.etree.ElementTree as ET
 
-VERSION = "1.7"
+VERSION = "1.8"
 
 REPO_URL = "https://gaborgsomogyi-uconsole.github.io/apt"
 SOURCES_FILE = "/etc/apt/sources.list.d/gaborgsomogyi-uconsole.sources"
@@ -1873,6 +1873,9 @@ def check_disk(s):
 
 
 ENCRYPT_REQUEST = "/etc/uconsole-encrypt/request"
+# uconsole-encrypt's initramfs script's messages of this start, ending
+# with its "result:" line.
+ENCRYPT_START_LOG = "/run/initramfs/uconsole-encrypt.log"
 BOOT_INITRAMFS = "/boot/firmware/initramfs8"
 BOOT_CMDLINE = "/boot/firmware/cmdline.txt"
 # What the initramfs needs to open an encrypted system with a passphrase
@@ -1943,6 +1946,14 @@ def check_encryption(s):
                           "Encryption: the next start cannot encrypt the system, as the initramfs lacks "
                           + ", ".join(lacks) + ". Set it up again: sudo uconsole-encrypt --cancel, then "
                           "sudo uconsole-encrypt --start", details)
+        results = [l[len("result: "):] for l in (s.read(ENCRYPT_START_LOG) or "").splitlines()
+                   if l.startswith("result: ")]
+        if results:
+            details.append(f"{ENCRYPT_START_LOG}: result: {results[-1]}")
+        if results and results[-1].startswith("failed: "):
+            return Result("system.encryption", "Encryption", PROBLEM, "this start could not encrypt the system",
+                          "Encryption: this start could not encrypt the system: " + results[-1][len("failed: "):]
+                          + f" The next start tries again; the messages are in {ENCRYPT_START_LOG}.", details)
         return Result("system.encryption", "Encryption", WARNING, "the system is encrypted at the next start",
                       "Encryption: the system is encrypted at the next start, which reads and writes the whole "
                       "partition, about a minute per GB; keep the charger connected. Undo it with: "

@@ -1365,6 +1365,15 @@ def main():
          "WARNING     Encryption: the system is encrypted at the next start, which reads and writes the whole "
          "partition, about a minute per GB; keep the charger connected. Undo it with: sudo uconsole-encrypt --cancel",
          exit_code=0)
+    case("a start could not encrypt the system", all_of(pending, set_file(
+            "/run/initramfs/uconsole-encrypt.log", "checking the filesystem\n"
+            "result: failed: resize2fs failed; nothing encrypted.\n")),
+         {"system.encryption": "PROBLEM this start could not encrypt the system"},
+         "PROBLEM     Encryption: this start could not encrypt the system: resize2fs failed; nothing encrypted. The next "
+         "start tries again; the messages are in /run/initramfs/uconsole-encrypt.log.", exit_code=1)
+    case("a start left without a passphrase",
+         all_of(pending, set_file("/run/initramfs/uconsole-encrypt.log", "result: skipped: no passphrase given.\n")),
+         {"system.encryption": "WARNING the system is encrypted at the next start"}, exit_code=0)
     case("the initramfs lacks the request of uconsole-encrypt --start",
          all_of(pending, initramfs(INITRAMFS_FILES)),
          {"system.encryption": "PROBLEM the next start cannot encrypt the system"},
