@@ -784,7 +784,11 @@ rm -f "$DKMS_JOBS_CONF"
 echo "== Installing the support packages: $SUPPORT_PKGS =="
 # pinctrl switches the uConsole's GPIO lines, for uconsole-audio and the 4G
 # extension's helper; uconsole-audio's postinst enables its service, which
-# starts at boot.
+# starts at boot. uconsole-defaults puts the desktop's defaults for the
+# uConsole (XPresent vsync, no screen saver, a screen that stays on) in
+# /etc/uconsole/xdg, which its X session script puts ahead of Kali's
+# /etc/xdg; Kali's files stay as kali-themes installs them. uconsole-check
+# --static, at the end, checks the settings a desktop session gets.
 if [ -n "$KERNEL_REPO" ]; then
 	read -r -a SUPPORT_INSTALL <<<"$SUPPORT_PKGS"
 else
@@ -924,49 +928,6 @@ if [ "$SSHD_ROOT_LOGIN" != no ]; then
 	exit 1
 fi
 echo "sshd_config matches ucf's record; sshd reads PermitRootLogin no"
-
-echo "== Setting the window manager's vsync method to XPresent =="
-# xfwm4's default vsync method, "auto", takes GLX when the GL driver has
-# it, and GLX compositing binds every window to a texture with
-# GLX_EXT_texture_from_pixmap. Mesa 26.3 does not offer that extension on
-# the uConsole: the CM4's display device has no render node, and Mesa's
-# loader then treats the display as another GPU than the one it renders
-# with. xfwm4 calls the function without checking, aborts, and the desktop
-# is left without a window manager. XPresent, xfwm4's other vsync method,
-# does not use GLX. The setting goes into the system default. kali-themes
-# diverts that path and copies its own file there only when it is missing,
-# so upgrades keep the edit; a user's own xfwm4 settings still come first.
-# A package that shipped the file itself, without the diversion, would
-# make dpkg ask about the edit at its upgrades.
-XFWM4_XML=/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml
-XFWM4_SHIPPED="$(chroot "$MNT" dpkg-query -S "$XFWM4_XML" 2>/dev/null | grep -v '^diversion by ' || true)"
-XFWM4_DIVERTED="$(chroot "$MNT" dpkg-divert --listpackage "$XFWM4_XML" || true)"
-if [ -n "$XFWM4_SHIPPED" ] && [ -z "$XFWM4_DIVERTED" ]; then
-	echo "A package ships $XFWM4_XML ($XFWM4_SHIPPED): an edit would make dpkg ask about it at upgrades" >&2
-	exit 1
-fi
-echo "No package's upgrade replaces $XFWM4_XML (shipped by: ${XFWM4_SHIPPED:-none}; diverted by: ${XFWM4_DIVERTED:-none})"
-python3 - "$MNT$XFWM4_XML" "$XFWM4_XML" <<'PYEOF'
-import sys
-import xml.etree.ElementTree as ET
-
-path, shown = sys.argv[1], sys.argv[2]
-text = open(path, encoding="utf-8").read()
-anchor = '  <property name="general" type="empty">\n'
-if text.count(anchor) != 1:
-    sys.exit(f"{shown}: expected one line {anchor.strip()!r}, found {text.count(anchor)}")
-if "vblank_mode" in text:
-    sys.exit(f"{shown} sets vblank_mode already; review that setting before changing it")
-text = text.replace(anchor, anchor + '    <property name="vblank_mode" type="string" value="xpresent"/>\n', 1)
-with open(path, "w", encoding="utf-8") as f:
-    f.write(text)
-root = ET.parse(path).getroot()
-found = [(p.get("type"), p.get("value"))
-         for p in root.findall("./property[@name='general']/property[@name='vblank_mode']")]
-if root.get("name") != "xfwm4" or found != [("string", "xpresent")]:
-    sys.exit(f"{shown}: channel {root.get('name')!r}, general/vblank_mode {found}")
-print(f"{shown}: general/vblank_mode is the string xpresent")
-PYEOF
 
 echo "== Leaving eth0 to NetworkManager =="
 # Kali's image sets up eth0 for ifupdown with "auto eth0": networking.service

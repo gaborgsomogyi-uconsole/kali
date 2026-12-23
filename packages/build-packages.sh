@@ -1,8 +1,8 @@
 #!/bin/bash
 #
 # Builds the uConsole's support packages: pinctrl from Raspberry Pi's
-# utils at the commit that pinctrl/source.env pins, and uconsole-audio and
-# uconsole-check from their folders here. Runs in the
+# utils at the commit that pinctrl/source.env pins, and uconsole-audio,
+# uconsole-check and uconsole-defaults from their folders here. Runs in the
 # uconsole-packages-builder container,
 # an arm64 Kali, started by build.ps1 or build.sh, with:
 #   /src   this directory (packages/), read-only
@@ -11,14 +11,15 @@
 # Each package is built twice, in two folders, and both builds have to
 # give the same package byte for byte. Then the packages are checked:
 # their control fields and files, pinctrl run on the CPU it is built for,
-# uconsole-audio's switching script against a stand-in pinctrl, and
-# uconsole-check against the test systems of its tests.
+# uconsole-audio's switching script against a stand-in pinctrl,
+# uconsole-check against the test systems of its tests, and
+# uconsole-defaults with xfconf's own settings service.
 set -euo pipefail
 
 SRC=/src
 OUT=/out
 WORK=/build
-PACKAGES=(pinctrl uconsole-audio uconsole-check)
+PACKAGES=(pinctrl uconsole-audio uconsole-check uconsole-defaults)
 # Packages that apt users see carry this address, not a private one.
 MAINTAINER="Gabor Somogyi <18561820+gaborgsomogyi@users.noreply.github.com>"
 
@@ -66,7 +67,7 @@ trap finish EXIT
 
 # The packaging goes into the packages as it is, so line endings matter:
 # .gitattributes keeps these files LF in every checkout.
-if grep -r -l -I $'\r' "$SRC/pinctrl" "$SRC/uconsole-audio" "$SRC/uconsole-check"; then
+if grep -r -l -I $'\r' "$SRC/pinctrl" "$SRC/uconsole-audio" "$SRC/uconsole-check" "$SRC/uconsole-defaults"; then
 	fail "the files above have CRLF line endings; check them out again with the repository's .gitattributes"
 fi
 
@@ -79,6 +80,7 @@ version_of() { dpkg-parsechangelog -l "$SRC/$1/debian/changelog" -S Version; }
 PINCTRL_VERSION="$(version_of pinctrl)"
 AUDIO_VERSION="$(version_of uconsole-audio)"
 CHECK_VERSION="$(version_of uconsole-check)"
+DEFAULTS_VERSION="$(version_of uconsole-defaults)"
 # dpkg-buildpackage takes SOURCE_DATE_EPOCH from the changelog's date, and
 # dpkg-deb sets every file dated later to it. Files dated earlier keep their
 # date, so a changelog dated after the build leaves the build's own times
@@ -115,7 +117,7 @@ source_tree() { # <package> <folder>: the package's source with its packaging
 		mkdir "$2/debian"
 		copy_from_src "$SRC/pinctrl/debian" "$2/debian"
 		;;
-	uconsole-audio | uconsole-check)
+	uconsole-audio | uconsole-check | uconsole-defaults)
 		copy_from_src "$SRC/$1" "$2"
 		;;
 	esac
@@ -142,7 +144,7 @@ build_round "$WORK/b"
 
 log "Comparing the two builds"
 EXPECTED_DEBS="$(printf '%s\n' "pinctrl_${PINCTRL_VERSION}_arm64.deb" "uconsole-audio_${AUDIO_VERSION}_all.deb" \
-	"uconsole-check_${CHECK_VERSION}_all.deb")"
+	"uconsole-check_${CHECK_VERSION}_all.deb" "uconsole-defaults_${DEFAULTS_VERSION}_all.deb")"
 expect "Packages of the first build" "$EXPECTED_DEBS" "$(cd "$WORK/a" && ls -- *.deb)"
 expect "Packages of the second build" "$EXPECTED_DEBS" "$(cd "$WORK/b" && ls -- *.deb)"
 for deb in $EXPECTED_DEBS; do
@@ -160,6 +162,7 @@ echo "Both builds gave the same packages, byte for byte"
 PINCTRL_DEB="$WORK/a/pinctrl_${PINCTRL_VERSION}_arm64.deb"
 AUDIO_DEB="$WORK/a/uconsole-audio_${AUDIO_VERSION}_all.deb"
 CHECK_DEB="$WORK/a/uconsole-check_${CHECK_VERSION}_all.deb"
+DEFAULTS_DEB="$WORK/a/uconsole-defaults_${DEFAULTS_VERSION}_all.deb"
 contents() { # <package>: "<mode> <owner> <path>" of each file, by path
 	dpkg-deb -c "$1" | awk '{print $1, $2, $6}' | LC_ALL=C sort -k3
 }
@@ -360,6 +363,149 @@ log "Running uconsole-check's tests on the packaged program"
 python3 "$SRC/uconsole-check/tests/run-tests.py" "$X/usr/bin/uconsole-check" ||
 	fail "uconsole-check's tests failed, listed above"
 rm -rf "$X"
+
+log "Checking uconsole-defaults"
+XFCONF_FILES=xfce4/xfconf/xfce-perchannel-xml
+expect "uconsole-defaults' control fields" \
+	"$(printf '%s\n' "Package: uconsole-defaults" "Version: $DEFAULTS_VERSION" "Architecture: all" "Maintainer: $MAINTAINER")" \
+	"$(dpkg-deb -f "$DEFAULTS_DEB" Package Version Architecture Maintainer)"
+expect "uconsole-defaults' dependencies" "" "$(dependencies "$DEFAULTS_DEB")"
+expect "uconsole-defaults' files" "$(cat <<'EOF'
+drwxr-xr-x root/root ./
+drwxr-xr-x root/root ./etc/
+drwxr-xr-x root/root ./etc/X11/
+drwxr-xr-x root/root ./etc/X11/Xsession.d/
+-rw-r--r-- root/root ./etc/X11/Xsession.d/45uconsole-defaults
+drwxr-xr-x root/root ./etc/uconsole/
+drwxr-xr-x root/root ./etc/uconsole/xdg/
+drwxr-xr-x root/root ./etc/uconsole/xdg/xfce4/
+drwxr-xr-x root/root ./etc/uconsole/xdg/xfce4/xfconf/
+drwxr-xr-x root/root ./etc/uconsole/xdg/xfce4/xfconf/xfce-perchannel-xml/
+-rw-r--r-- root/root ./etc/uconsole/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-power-manager.xml
+-rw-r--r-- root/root ./etc/uconsole/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-screensaver.xml
+-rw-r--r-- root/root ./etc/uconsole/xdg/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml
+drwxr-xr-x root/root ./usr/
+drwxr-xr-x root/root ./usr/share/
+drwxr-xr-x root/root ./usr/share/doc/
+drwxr-xr-x root/root ./usr/share/doc/uconsole-defaults/
+-rw-r--r-- root/root ./usr/share/doc/uconsole-defaults/changelog.gz
+-rw-r--r-- root/root ./usr/share/doc/uconsole-defaults/copyright
+EOF
+)" "$(contents "$DEFAULTS_DEB")"
+X="$(mktemp -d)"
+dpkg-deb -x "$DEFAULTS_DEB" "$X"
+dpkg-deb -e "$DEFAULTS_DEB" "$X/DEBIAN"
+expect "uconsole-defaults' configuration files" "$(printf '%s\n' /etc/X11/Xsession.d/45uconsole-defaults \
+	"/etc/uconsole/xdg/$XFCONF_FILES/xfce4-power-manager.xml" "/etc/uconsole/xdg/$XFCONF_FILES/xfce4-screensaver.xml" \
+	"/etc/uconsole/xdg/$XFCONF_FILES/xfwm4.xml")" "$(LC_ALL=C sort "$X/DEBIAN/conffiles")"
+expect "The X session script in the package" "$(cat "$SRC/uconsole-defaults/45uconsole-defaults")" \
+	"$(cat "$X/etc/X11/Xsession.d/45uconsole-defaults")"
+for f in xfce4-power-manager.xml xfce4-screensaver.xml xfwm4.xml; do
+	expect "$f in the package" "$(cat "$SRC/uconsole-defaults/xdg/$XFCONF_FILES/$f")" \
+		"$(cat "$X/etc/uconsole/xdg/$XFCONF_FILES/$f")"
+done
+# Xsession sources the script with sh, and the session's programs inherit
+# what it exports: /etc/uconsole/xdg goes first, and /etc/xdg, the
+# default when XDG_CONFIG_DIRS is unset or empty, stays.
+cat >"$X/print-dirs" <<'EOF'
+. "$1"
+exec sh -c 'printf "%s" "${XDG_CONFIG_DIRS-(unset)}"'
+EOF
+session_dirs() { # <env arguments>: XDG_CONFIG_DIRS that a program of the session sees
+	env "$@" sh "$X/print-dirs" "$X/etc/X11/Xsession.d/45uconsole-defaults"
+}
+expect "XDG_CONFIG_DIRS after the session script, when unset" "/etc/uconsole/xdg:/etc/xdg" \
+	"$(session_dirs -u XDG_CONFIG_DIRS)"
+expect "XDG_CONFIG_DIRS after the session script, when empty" "/etc/uconsole/xdg:/etc/xdg" \
+	"$(session_dirs XDG_CONFIG_DIRS=)"
+expect "XDG_CONFIG_DIRS after the session script, from /etc/xdg/xdg-kali:/etc/xdg" \
+	"/etc/uconsole/xdg:/etc/xdg/xdg-kali:/etc/xdg" "$(session_dirs XDG_CONFIG_DIRS=/etc/xdg/xdg-kali:/etc/xdg)"
+expect "XDG_CONFIG_DIRS after the session script, when it is there already" "/a:/etc/uconsole/xdg:/etc/xdg" \
+	"$(session_dirs XDG_CONFIG_DIRS=/a:/etc/uconsole/xdg:/etc/xdg)"
+rm -rf "$X"
+
+# xfconfd, the desktop's settings service, with the package installed:
+# with the session script's folders it gives the package's values, also
+# over values that the distribution's files in /etc/xdg set; a value that
+# only the distribution's file sets stays; the user's own file comes first;
+# and without the script, the distribution's values come back.
+dpkg -i "$DEFAULTS_DEB" >/dev/null
+DISTRO="/etc/xdg/$XFCONF_FILES"
+mkdir -p "$DISTRO"
+cat >"$DISTRO/xfce4-screensaver.xml" <<'EOF'
+<?xml version="1.1" encoding="UTF-8"?>
+
+<channel name="xfce4-screensaver" version="1.0">
+  <property name="saver" type="empty">
+    <property name="idle-activation" type="empty">
+      <property name="enabled" type="bool" value="true"/>
+    </property>
+  </property>
+  <property name="lock" type="empty">
+    <property name="embedded-keyboard" type="empty">
+      <property name="command" type="string" value="onboard -e"/>
+    </property>
+  </property>
+</channel>
+EOF
+USER_HOME="$(mktemp -d)"
+mkdir -p "$USER_HOME/.config/$XFCONF_FILES"
+cat >"$USER_HOME/.config/$XFCONF_FILES/xfce4-power-manager.xml" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+
+<channel name="xfce4-power-manager" version="1.0">
+  <property name="xfce4-power-manager" type="empty">
+    <property name="brightness-on-battery" type="uint" value="120"/>
+  </property>
+</channel>
+EOF
+cat >"$USER_HOME/queries" <<'EOF'
+for q in "xfwm4 /general/vblank_mode" "xfce4-screensaver /saver/idle-activation/enabled" \
+	"xfce4-screensaver /lock/embedded-keyboard/command" "xfce4-power-manager /xfce4-power-manager/dpms-enabled" \
+	"xfce4-power-manager /xfce4-power-manager/brightness-on-battery"; do
+	set -- $q
+	printf '%s %s: %s\n' "$1" "$2" "$(xfconf-query -c "$1" -p "$2" 2>/dev/null || echo "(not set)")"
+done
+EOF
+cat >"$USER_HOME/session" <<'EOF'
+[ "$1" = with-script ] && . /etc/X11/Xsession.d/45uconsole-defaults
+exec dbus-run-session -- sh "$HOME/queries"
+EOF
+# The session's own messages, dbus-daemon's about starting xfconfd and
+# xfconfd's when the bus ends, are shown only when a value is not the
+# expected one.
+xfconf_values() { # <with-script or without> <expected>: what xfconfd gives in a session started so
+	local got
+	got="$(env -u XDG_CONFIG_DIRS HOME="$USER_HOME" XDG_CONFIG_HOME="$USER_HOME/.config" \
+		sh "$USER_HOME/session" "$1" 2>"$USER_HOME/messages")"
+	[ "$got" = "$2" ] || cat "$USER_HOME/messages"
+	printf '%s\n' "$got"
+}
+WANT="$(cat <<'EOF'
+xfwm4 /general/vblank_mode: xpresent
+xfce4-screensaver /saver/idle-activation/enabled: false
+xfce4-screensaver /lock/embedded-keyboard/command: onboard -e
+xfce4-power-manager /xfce4-power-manager/dpms-enabled: false
+xfce4-power-manager /xfce4-power-manager/brightness-on-battery: 120
+EOF
+)"
+expect "The settings xfconfd gives in a session with the script" "$WANT" "$(xfconf_values with-script "$WANT")"
+WANT="$(cat <<'EOF'
+xfwm4 /general/vblank_mode: (not set)
+xfce4-screensaver /saver/idle-activation/enabled: true
+xfce4-screensaver /lock/embedded-keyboard/command: onboard -e
+xfce4-power-manager /xfce4-power-manager/dpms-enabled: (not set)
+xfce4-power-manager /xfce4-power-manager/brightness-on-battery: 120
+EOF
+)"
+expect "The settings xfconfd gives without the script" "$WANT" "$(xfconf_values without "$WANT")"
+# Purging the package takes its files along.
+dpkg --purge uconsole-defaults >/dev/null
+for f in /etc/X11/Xsession.d/45uconsole-defaults /etc/uconsole; do
+	[ ! -e "$f" ] || fail "$f is still there after dpkg --purge uconsole-defaults"
+done
+echo "dpkg --purge uconsole-defaults removes its files"
+rm -rf "$USER_HOME" "$DISTRO/xfce4-screensaver.xml"
 
 log "Writing the packages to the output folder"
 rm -f "$OUT"/*.deb "$OUT"/*.buildinfo "$OUT/SHA256SUMS" "$OUT/BUILDINFO"

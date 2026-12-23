@@ -1,0 +1,8 @@
+uconsole-defaults (1.0) kali; urgency=medium
+
+  * Default settings of the uConsole's Xfce desktop in /etc/uconsole/xdg,
+    put ahead of /etc/xdg by an X session script: the window manager's
+    vsync method is XPresent, the screen saver does not start by itself,
+    and the screen does not sleep, switch off or dim on battery.
+
+ -- Gabor Somogyi <18561820+gaborgsomogyi@users.noreply.github.com>  Wed, 23 Dec 2026 10:30:00 +0000

@@ -14,13 +14,14 @@ DKMS can't build modules such as Kali's nexmon Wi-Fi driver.
 Here the uConsole kernel, Raspberry Pi's kernel with the community's
 uConsole drivers on top, is built as standard `linux-image` and
 `linux-headers` packages, which raspi-firmware's hooks install like Kali's
-own kernels. Three programs the uConsole needs and Kali lacks are packaged
+own kernels. Four packages the uConsole needs and Kali lacks are built
 alongside: `pinctrl`, Raspberry Pi's tool that switches the GPIO lines,
 through which the uConsole switches its speaker amplifier and the power of
 its 4G extension; `uconsole-audio`, which switches the sound between the
-speaker and the headphone jack; and `uconsole-check`, which checks that
-the uConsole works and says in plain words what does not, by itself after
-every apt run. All of them are published in a signed apt repository, from
+speaker and the headphone jack; `uconsole-check`, which checks that the
+uConsole works and says in plain words what does not, by itself after
+every apt run; and `uconsole-defaults`, the desktop's default settings
+for the uConsole. All of them are published in a signed apt repository, from
 which the image gets them and the uConsole later gets new versions.
 
 ## What is where
@@ -28,7 +29,7 @@ which the image gets them and the uConsole later gets new versions.
 | Folder | What it does |
 |---|---|
 | [kernel/](kernel/) | Builds the kernel packages from a pinned source, patches and configuration, and checks them |
-| [packages/](packages/) | Builds the support packages, `pinctrl`, `uconsole-audio` and `uconsole-check`, and checks them |
+| [packages/](packages/) | Builds the support packages, `pinctrl`, `uconsole-audio`, `uconsole-check` and `uconsole-defaults`, and checks them |
 | [image/](image/) | Turns the official Kali image into the uConsole image with those packages, checks the result, and publishes releases |
 | [apt/](apt/) | Makes the signed apt repository from which a uConsole installs and upgrades the kernel and support packages, and tests it |
 
@@ -59,8 +60,8 @@ in [packages/](packages/), and both are published with [apt/](apt/).
   particular, speaker and headphone switching was tried there only with
   Kali's unpackaged `pinctrl` in `/usr/local/bin`, which the image build
   removes, not with the `pinctrl` package.
-- The window manager runs with XPresent vsync, because Mesa 26.3 does not
-  offer `GLX_EXT_texture_from_pixmap` on the CM4, whose display device has
+- The window manager runs with XPresent vsync (set by `uconsole-defaults`),
+  because Mesa 26.3 does not offer `GLX_EXT_texture_from_pixmap` on the CM4, whose display device has
   no render node (Mesa commit `bfd87ea6`, "loader: Split
   `loader_get_user_preferred_{device,fd}`"). The fix belongs in Mesa; xfwm4
   should also check for the extension before it uses it.

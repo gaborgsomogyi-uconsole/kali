@@ -2,8 +2,8 @@
 
 This folder makes the signed apt repository from which a uConsole installs
 and upgrades the uConsole kernel, built in [`../kernel`](../kernel), and
-the support packages `pinctrl`, `uconsole-audio` and `uconsole-check`,
-built in [`../packages`](../packages). A uConsole is set up for the repository with
+the support packages `pinctrl`, `uconsole-audio`, `uconsole-check` and
+`uconsole-defaults`, built in [`../packages`](../packages). A uConsole is set up for the repository with
 one package; from then on `apt upgrade` brings each new kernel version.
 
 The repository is published at `https://gaborgsomogyi-uconsole.github.io/apt`,
@@ -16,7 +16,7 @@ the GitHub Pages of
 curl -fLO https://gaborgsomogyi-uconsole.github.io/apt/gaborgsomogyi-uconsole-archive-keyring.deb
 sudo apt install ./gaborgsomogyi-uconsole-archive-keyring.deb
 sudo apt update
-sudo apt install linux-image-uconsole-rpi-v8 linux-headers-uconsole-rpi-v8 pinctrl uconsole-audio uconsole-check
+sudo apt install linux-image-uconsole-rpi-v8 linux-headers-uconsole-rpi-v8 pinctrl uconsole-audio uconsole-check uconsole-defaults
 ```
 
 Images built with [`../image`](../image) have this done already. The
@@ -28,8 +28,9 @@ packages then bring the newest kernel and its headers. Later, `apt upgrade`
 and `apt full-upgrade` install each new kernel version; `apt-get upgrade`
 keeps it back, as it installs no new packages. `pinctrl` switches the
 uConsole's GPIO lines, `uconsole-audio` switches the sound between the
-speaker and the headphones, and `uconsole-check` checks that the uConsole
-works, by itself after every apt run; see [`../packages`](../packages).
+speaker and the headphones, `uconsole-check` checks that the uConsole
+works, by itself after every apt run, and `uconsole-defaults` sets the
+desktop's defaults for the uConsole; see [`../packages`](../packages).
 
 ## What the repository holds
 
@@ -37,7 +38,7 @@ works, by itself after every apt run; see [`../packages`](../packages).
 |---|---|
 | `linux-image-<release>`, `linux-headers-<release>` | The newest two kernel versions (`REPO_KEEP_KERNELS`), so the one before stays installable |
 | `linux-image-uconsole-rpi-v8`, `linux-headers-uconsole-rpi-v8` | The newest |
-| `pinctrl`, `uconsole-audio`, `uconsole-check` | The newest |
+| `pinctrl`, `uconsole-audio`, `uconsole-check`, `uconsole-defaults` | The newest |
 | `gaborgsomogyi-uconsole-archive-keyring` | The newest |
 
 `linux-libc-dev`, which the kernel build makes too, stays out: Kali has

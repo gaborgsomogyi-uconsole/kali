@@ -8,14 +8,16 @@ packages that were installed only as dependencies, but the build stops
 before it removes one installed for its own sake. It replaces Kali's kernels
 with the uConsole kernel from its signed apt repository
 ([`../../apt`](../../apt)), installs the support packages `pinctrl`,
-`uconsole-audio` and `uconsole-check` from there, adds the hardware
-overlays, sets the screen rotation and, with `--with-4g`, adds support for
-the 4G extension. It also changes what Kali's image does not get right on
-a uConsole:
+`uconsole-audio`, `uconsole-check` and `uconsole-defaults` from there,
+adds the hardware overlays, sets the screen rotation and, with
+`--with-4g`, adds support for the 4G extension. `uconsole-defaults` sets
+the desktop's defaults for the uConsole without changing Kali's own
+files: the window manager's vsync method is XPresent, because with Mesa
+26.3 its default GLX method aborts on the CM4 and leaves the desktop
+without a window manager, the screen saver does not start by itself, and
+the screen does not go dark or dim. The build also changes what Kali's
+image does not get right on a uConsole:
 
-- the window manager's vsync method is XPresent, because with Mesa 26.3
-  its default GLX method aborts on the CM4 and leaves the desktop without
-  a window manager;
 - eth0 is left to NetworkManager, instead of ifupdown, which waited about
   30 seconds for a cable at every start;
 - config.txt leaves SPI0 off, whose pins the uConsole uses for its screen,

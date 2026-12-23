@@ -4,7 +4,9 @@
 # image with --platform linux/arm64. The scripts are not baked in: the
 # wrappers mount this directory at /src. The entrypoint strips CRs first,
 # because a Windows checkout may hand the script over with CRLF line
-# endings, which bash rejects.
+# endings, which bash rejects. dbus-daemon and xfconf are there to try
+# uconsole-defaults with xfconf's own settings service; xfconf-query needs
+# libxfconf-0-3, which xfconf only recommends.
 FROM kalilinux/kali-rolling@sha256:cfd1eff8ffa42665ba7f0d3aa34669f9d9e76cecddc8b01ab0c1117c8f6c6a30
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -14,9 +16,12 @@ RUN apt-get update \
 		build-essential \
 		ca-certificates \
 		cmake \
+		dbus-daemon \
 		debhelper \
 		git \
+		libxfconf-0-3 \
 		python3 \
+		xfconf \
 	&& rm -rf /var/lib/apt/lists/*
 
 WORKDIR /build

@@ -10,6 +10,7 @@ repository ([`../apt`](../apt)) publishes them, and the image build
 | `pinctrl` | Shows and switches the GPIO lines of a Raspberry Pi. The uConsole switches its speaker amplifier and the power of its 4G extension through GPIO lines, and ClockworkPi's helper for the 4G extension (`uconsole-4g-cm4`) calls `pinctrl`. | Raspberry Pi's [utils](https://github.com/raspberrypi/utils) at the commit in [pinctrl/source.env](pinctrl/source.env), packaged by [pinctrl/debian](pinctrl/debian) |
 | `uconsole-audio` | A service that switches the sound between the speaker and the headphone jack: GPIO 10 reads the jack (high with headphones plugged in), GPIO 11 switches the speaker amplifier. It checks the jack every second; when it stops, as at shutdown, it switches the amplifier off, which keeps the speaker from popping. | [uconsole-audio/uconsole-audio](uconsole-audio/uconsole-audio), with the GPIO lines of ClockworkPi's `clockworkpi-audio` |
 | `uconsole-check` | Checks that the uConsole works and says in plain words what does not, and how to fix it; see [uconsole-check](#uconsole-check). | [uconsole-check/uconsole-check](uconsole-check/uconsole-check) |
+| `uconsole-defaults` | The desktop's default settings for the uConsole: the window manager's vsync method is XPresent, the screen saver does not start by itself, and the screen does not go dark or dim; see [uconsole-defaults](#uconsole-defaults). | [uconsole-defaults](uconsole-defaults) |
 
 Kali starts a newly installed service only if a systemd preset enables
 it: its `base-files` package disables every other one
@@ -27,6 +28,35 @@ not depend on `pinctrl`, puts its scripts into `/usr/local`, which belongs
 to the local administrator, and recognizes the jack by the exact text that
 `pinctrl` prints for GPIO 10, the line's name included. `uconsole-audio`
 depends on `pinctrl` and reads only the level (`pinctrl lev 10`).
+
+## uconsole-defaults
+
+Xfce keeps its settings in xfconf. Its settings service, `xfconfd`,
+reads each channel's file from every folder of `XDG_CONFIG_DIRS` and
+takes each property from the first folder whose file sets it; a user's
+own settings, from the Settings windows or `xfconf-query`, come before
+all of them. Kali's own defaults are in `/etc/xdg`, in files that its
+`kali-themes` package installs and may install again when it is upgraded.
+
+`uconsole-defaults` does not touch them. Its settings are in
+`/etc/uconsole/xdg`, and its X session script,
+`/etc/X11/Xsession.d/45uconsole-defaults`, puts that folder ahead of
+`/etc/xdg`, as Xfce's own `55xfce4-session` does for `XDG_DATA_DIRS`. So
+they take effect from the next login, and a user can still change them.
+
+| Setting | Value | Xfce's default |
+|---|---|---|
+| `xfwm4` `/general/vblank_mode` | `xpresent` | `auto`, which takes GLX; with Mesa 26.3 it aborts the window manager on the CM4 |
+| `xfce4-screensaver` `/saver/idle-activation/enabled` | `false`: the screen saver does not start by itself | `true`, after 5 minutes, and it locks the screen |
+| `xfce4-power-manager` `/xfce4-power-manager/dpms-enabled` | `false`: the screen is never put to sleep or switched off | `true`: sleep after 10 minutes and off after 15 on the charger, 5 and 10 on battery |
+| `xfce4-power-manager` `/xfce4-power-manager/brightness-on-battery` | `9`, which means never: the screen does not dim on battery | `300`: dims to 20% after 5 minutes on battery |
+
+The screen saver program keeps running: it also turns off the X server's
+own blanking, which would otherwise darken the screen after 10 minutes.
+The files are configuration files, so dpkg keeps a local change to them.
+`uconsole-check` reports the settings a new desktop session gets
+(`screen.blanking`, `desktop.vsync`) and whether the running one reads
+this folder (`desktop.defaults`).
 
 ## uconsole-check
 
@@ -59,7 +89,8 @@ hooks are there), the hardware setup (config.txt's uConsole lines, no
 SPI0, the overlays it loads exist; in the running device tree the
 uConsole overlay is applied, SPI0 is off and every pinctrl reference
 resolves; the firmware's log shows the overlays loaded), the screen,
-rotation and backlight, battery and charger, keyboard and trackball (or
+rotation and backlight, whether the screen saver starts or the screen
+goes dark by itself, battery and charger, keyboard and trackball (or
 the BlackBerry 9900 trackpad, and whether a lock key makes it scroll), the
 sound service, the jack and amplifier lines and the sound card, the GPIO
 lines of SPI4, backlight and sound, which pinctrl services run, Wi-Fi
@@ -68,7 +99,8 @@ driver for every kernel), Bluetooth, the 4G modem, the start time, failed
 services, the kernel log (known harmless messages are named as such),
 under-voltage and throttling, the previous shutdown, the window manager
 (XPresent vsync, running, and whether Mesa offers the GLX extension that
-GLX vsync needs), the uConsole packages and their updates, the repository
+GLX vsync needs), whether the desktop reads the uConsole's defaults, the
+uConsole packages and their updates, the repository
 and its key's expiry, eth0's ifupdown setup, free space and the clock.
 config.txt may load `clockworkpi-uconsole-cm4`, the kernel's other
 uConsole overlay for a CM4, instead of `clockworkpi-uconsole`; a
@@ -135,6 +167,15 @@ give the same package byte for byte. Then:
   postinst prints its note on the first install and nothing on an
   upgrade; purging removes the saved reports; and its tests pass, run on
   the program as the package installs it.
+- **uconsole-defaults:** its control fields and files, which are all
+  configuration files and the same as in [uconsole-defaults](uconsole-defaults);
+  the X session script, sourced by `sh` as Xsession does, puts
+  `/etc/uconsole/xdg` ahead of the folders it finds, or of `/etc/xdg`
+  when there are none; with the package installed, `xfconfd` itself
+  gives the package's values in a session with the script, over values
+  in `/etc/xdg`, keeps what only `/etc/xdg` sets, and puts a user's own
+  setting first, and without the script gives `/etc/xdg`'s values; and
+  purging removes the files.
 
 The image build checks the installed result: `/usr/bin/pinctrl` comes
 from the `pinctrl` package, `systemctl` reports `uconsole-audio.service`

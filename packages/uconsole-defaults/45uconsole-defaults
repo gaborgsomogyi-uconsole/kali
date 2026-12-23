@@ -1,0 +1,10 @@
+# Sourced by Xsession. Puts the uConsole's desktop defaults in
+# /etc/uconsole/xdg ahead of the distribution's in /etc/xdg: xfconf reads
+# the setting a property has in the first folder of XDG_CONFIG_DIRS that
+# sets it, and a user's own setting before either. startxfce4 keeps this
+# order and appends /etc/xdg when it is missing.
+case ":${XDG_CONFIG_DIRS:-/etc/xdg}:" in
+*:/etc/uconsole/xdg:*) ;;
+*) XDG_CONFIG_DIRS="/etc/uconsole/xdg:${XDG_CONFIG_DIRS:-/etc/xdg}" ;;
+esac
+export XDG_CONFIG_DIRS

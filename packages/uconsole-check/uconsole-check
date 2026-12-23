@@ -22,8 +22,9 @@ import sys
 import tempfile
 import time
 import wave
+import xml.etree.ElementTree as ET
 
-VERSION = "1.2"
+VERSION = "1.3"
 
 REPO_URL = "https://gaborgsomogyi-uconsole.github.io/apt"
 SOURCES_FILE = "/etc/apt/sources.list.d/gaborgsomogyi-uconsole.sources"
@@ -37,6 +38,7 @@ UCONSOLE_PACKAGES = (
     "pinctrl",
     "uconsole-audio",
     "uconsole-check",
+    "uconsole-defaults",
 )
 FOURG_PACKAGE = "uconsole-4g-util-cm4"
 FOURG_USB_ID = "1e0e:9001"
@@ -53,8 +55,28 @@ RASPI_FIRMWARE_HOOKS = (
 )
 # systemd starts services with this PATH.
 SERVICE_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin"
-XFWM4_DEFAULTS = "/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml"
-XFWM4_USER = ".config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml"
+# uconsole-defaults' X session script puts DEFAULTS_DIR ahead of /etc/xdg;
+# xfconf takes each property from the first folder whose channel file sets
+# it, and from a user's own file before any of them.
+DEFAULTS_SCRIPT = "/etc/X11/Xsession.d/45uconsole-defaults"
+DEFAULTS_DIR = "/etc/uconsole/xdg"
+XFCONF_FILES = "xfce4/xfconf/xfce-perchannel-xml"
+# Xfce's own defaults for the settings that decide whether the screen goes
+# dark when the uConsole is left alone: xfce4-screensaver 4.20
+# (src/gs-prefs.h) and xfce4-power-manager 4.20 (common/xfpm-config.h).
+# brightness-on-* is in seconds, and its lowest value, 9, means never.
+SCREEN_SETTINGS = {
+    "/saver/enabled": ("xfce4-screensaver", "true"),
+    "/saver/idle-activation/enabled": ("xfce4-screensaver", "true"),
+    "/saver/idle-activation/delay": ("xfce4-screensaver", "5"),
+    "/xfce4-power-manager/dpms-enabled": ("xfce4-power-manager", "true"),
+    "/xfce4-power-manager/dpms-on-ac-sleep": ("xfce4-power-manager", "10"),
+    "/xfce4-power-manager/dpms-on-ac-off": ("xfce4-power-manager", "15"),
+    "/xfce4-power-manager/dpms-on-battery-sleep": ("xfce4-power-manager", "5"),
+    "/xfce4-power-manager/dpms-on-battery-off": ("xfce4-power-manager", "10"),
+    "/xfce4-power-manager/brightness-on-ac": ("xfce4-power-manager", "9"),
+    "/xfce4-power-manager/brightness-on-battery": ("xfce4-power-manager", "300"),
+}
 REPORT_DIR = "/var/log/uconsole-check"
 KEEP_REPORTS = 30
 
@@ -835,6 +857,55 @@ def check_backlight(s):
                   f"backlight {d} at {values['brightness']} of {values['max_brightness']}", details=details)
 
 
+def screen_behaviour(get):
+    """What the screen does when the uConsole is left alone, given get(path)
+    for each setting of SCREEN_SETTINGS: phrases, none when it stays on."""
+    out = []
+    if get("/saver/enabled") == "true" and get("/saver/idle-activation/enabled") == "true":
+        out.append(f"the screen saver starts after {get('/saver/idle-activation/delay')} min")
+    for where, key in (("on the charger", "ac"), ("on battery", "battery")):
+        if get("/xfce4-power-manager/dpms-enabled") == "true":
+            times = [int(v) for v in (get(f"/xfce4-power-manager/dpms-on-{key}-sleep"),
+                                      get(f"/xfce4-power-manager/dpms-on-{key}-off")) if v.isdigit() and int(v) > 0]
+            if times:
+                out.append(f"the screen goes dark after {min(times)} min {where}")
+        dim = get(f"/xfce4-power-manager/brightness-on-{key}")
+        if dim.isdigit() and int(dim) != 9:
+            out.append(f"the screen dims after {int(dim)} s {where}")
+    return out
+
+
+@check("screen.blanking", "Screen", static=True)
+def check_blanking(s):
+    def getter(home=None, sources=None):
+        def get(path):
+            channel, default = SCREEN_SETTINGS[path]
+            value, source = xfconf_setting(s, channel, path, home)
+            if sources is not None:
+                sources.append(f"{path}: {value if value is not None else default} "
+                               f"({source or 'Xfce default'})")
+            return value if value is not None else default
+        return get
+
+    details = []
+    system = screen_behaviour(getter(sources=details))
+    own = []
+    for name, home in desktop_users(s):
+        behaviour = screen_behaviour(getter(home))
+        if behaviour != system:
+            own.append(f"{name}'s own settings: " + (", ".join(behaviour) or "the screen stays on"))
+    details += own
+    if system:
+        advice = ("Install the uConsole's desktop defaults: sudo apt install uconsole-defaults"
+                  if not s.exists(DEFAULTS_SCRIPT) else
+                  f"The uConsole's desktop defaults in {DEFAULTS_DIR} do not say so any more; the details show "
+                  "which file sets what")
+        return Result("screen.blanking", "Screen", WARNING, ", ".join(system),
+                      f"Screen: when the uConsole is left alone, {', '.join(system)}. {advice}.", details)
+    line = "the screen saver does not start by itself, and the screen does not go dark or dim"
+    return Result("screen.blanking", "Screen", OK, "; ".join([line] + own), details=details)
+
+
 def uevent(s, supply):
     text = s.read(f"/sys/class/power_supply/{supply}/uevent")
     if text is None:
@@ -1373,36 +1444,77 @@ def check_last_shutdown(s):
 
 # --------------------------------------------------------------- desktop
 
-def xfwm4_vblank(text):
-    m = re.search(r'<property name="vblank_mode" type="string" value="([^"]*)"', text or "")
-    return m.group(1) if m else None
+def xfconf_property(text, path):
+    """The value a channel file sets for a property path such as
+    /general/vblank_mode, or None."""
+    if not text:
+        return None
+    try:
+        node = ET.fromstring(text)
+    except ET.ParseError:
+        return None
+    for name in path.strip("/").split("/"):
+        node = next((p for p in node.findall("property") if p.get("name") == name), None)
+        if node is None:
+            return None
+    return node.get("value") if node.get("type") not in (None, "empty") else None
+
+
+def config_dirs(s):
+    """The system folders xfconf reads in a desktop session started now,
+    first one first."""
+    return ([DEFAULTS_DIR] if s.exists(DEFAULTS_SCRIPT) else []) + ["/etc/xdg"]
+
+
+def xfconf_setting(s, channel, path, home=None):
+    """(value, file) of a property: from the user's own settings when home
+    is given and they set it, else from the first system folder that sets
+    it; (None, None) when no file does and the program's own default holds."""
+    files = [f"{home}/.config/{XFCONF_FILES}/{channel}.xml"] if home else []
+    files += [f"{d}/{XFCONF_FILES}/{channel}.xml" for d in config_dirs(s)]
+    for f in files:
+        value = xfconf_property(s.read(f), path)
+        if value is not None:
+            return value, f
+    return None, None
+
+
+def desktop_users(s):
+    """(name, home) of the users who can log in to the desktop."""
+    users = []
+    for line in (s.read("/etc/passwd") or "").splitlines():
+        f = line.split(":")
+        if len(f) >= 7 and f[2].isdigit() and int(f[2]) >= 1000 and f[5].startswith("/home/"):
+            users.append((f[0], f[5]))
+    return users
 
 
 @check("desktop.vsync", "Window manager", static=True)
 def check_vsync(s):
-    default = xfwm4_vblank(s.read(XFWM4_DEFAULTS))
+    default, source = xfconf_setting(s, "xfwm4", "/general/vblank_mode")
     findings, summaries = [], []
     if default != "xpresent":
         findings.append(f"system default {default or 'auto'}")
+        fix = ("Install the uConsole's desktop defaults: sudo apt install uconsole-defaults"
+               if not s.exists(DEFAULTS_SCRIPT) else
+               f"{source} sets {default}; set xpresent there" if source else
+               "Restore the uConsole's desktop defaults: "
+               "sudo apt install --reinstall -o Dpkg::Options::=--force-confmiss uconsole-defaults")
         summaries.append("Window manager: its default mode fails with the current graphics library, so after login "
-                         "windows may have no title bars. Fix it for each desktop user, as that user in a terminal "
-                         "on the desktop, without sudo: xfconf-query -c xfwm4 -p /general/vblank_mode -n -t string "
-                         "-s xpresent")
+                         f"windows may have no title bars. {fix}.")
     users, wrong = [], []
-    for line in (s.read("/etc/passwd") or "").splitlines():
-        f = line.split(":")
-        if len(f) >= 7 and f[2].isdigit() and int(f[2]) >= 1000 and f[5].startswith("/home/"):
-            mode = xfwm4_vblank(s.read(f"{f[5]}/{XFWM4_USER}"))
-            users.append(f"{f[0]}: {mode or '(system default)'}")
-            if mode is not None and mode != "xpresent":
-                findings.append(f"{f[0]} uses {mode}")
-                wrong.append(f[0])
+    for name, home in desktop_users(s):
+        mode = xfconf_property(s.read(f"{home}/.config/{XFCONF_FILES}/xfwm4.xml"), "/general/vblank_mode")
+        users.append(f"{name}: {mode or '(system default)'}")
+        if mode is not None and mode != "xpresent":
+            findings.append(f"{name} uses {mode}")
+            wrong.append(name)
     if wrong:
         summaries.append("Window manager: for " + ", ".join(wrong) + " it is set to a mode that fails with the "
                          "current graphics library, so after login windows may have no title bars. Fix it as that "
                          "user, in a terminal on the desktop, without sudo: "
                          "xfconf-query -c xfwm4 -p /general/vblank_mode -s xpresent")
-    details = [f"{XFWM4_DEFAULTS}: {default or '(not set: auto)'}"] + users
+    details = [f"system default: {default or 'auto'} ({source or 'xfwm4 default'})"] + users
     if findings:
         return Result("desktop.vsync", "Window manager", WARNING, "; ".join(findings), " ".join(summaries), details)
     return Result("desktop.vsync", "Window manager", OK, "xfwm4 uses XPresent for vsync", details=details)
@@ -1459,6 +1571,45 @@ def check_glx(s):
                       "Mesa does not offer GLX_EXT_texture_from_pixmap (a Mesa bug); XPresent does not need it",
                       details=details)
     return Result("desktop.glx", "Window manager", OK, "Mesa offers GLX_EXT_texture_from_pixmap", details=details)
+
+
+@check("desktop.defaults", "Desktop")
+def check_desktop_defaults(s):
+    if not s.exists(DEFAULTS_SCRIPT):
+        return Result("desktop.defaults", "Desktop", NOT_CHECKED, "uconsole-defaults is not installed",
+                      "Desktop: whether the desktop reads the uConsole's defaults was not checked, uconsole-defaults "
+                      "is not installed.")
+    found = sessions(s)
+    if not found:
+        return Result("desktop.defaults", "Desktop", NOT_CHECKED, "no desktop session",
+                      "Desktop: whether the desktop reads the uConsole's defaults was not checked, nobody is logged "
+                      "in to the desktop.")
+    stale, checked, details = [], 0, []
+    for sid, user, uid, display in found:
+        if s.euid != 0 and str(s.euid) != uid:
+            return needs_root("desktop.defaults", "Desktop", "read the desktop's settings service")
+        c = s.run(["pgrep", "-u", uid, "-x", "xfconfd"])
+        pids = c.stdout.split()
+        details += [f"session {sid}: {user}"] + c.describe()
+        if not pids:
+            continue
+        env = (s.read(f"/proc/{pids[0]}/environ") or "").split("\0")
+        dirs = next((v.split("=", 1)[1] for v in env if v.startswith("XDG_CONFIG_DIRS=")), None)
+        details.append(f"xfconfd {pids[0]} of {user}: XDG_CONFIG_DIRS={dirs if dirs is not None else '(not set)'}")
+        checked += 1
+        if DEFAULTS_DIR not in (dirs or "").split(":"):
+            stale.append(user)
+    if not checked:
+        return Result("desktop.defaults", "Desktop", NOT_CHECKED, "xfconfd is not running",
+                      "Desktop: whether the desktop reads the uConsole's defaults was not checked, its settings "
+                      "service (xfconfd) is not running.", details)
+    if stale:
+        return Result("desktop.defaults", "Desktop", WARNING,
+                      "the desktop of " + ", ".join(stale) + " started without the uConsole's defaults",
+                      "Desktop: the uConsole's desktop defaults (no screen saver, a screen that stays on, XPresent "
+                      "for the window manager) apply from the next login of " + ", ".join(stale)
+                      + ". Log out and in again.", details)
+    return Result("desktop.defaults", "Desktop", OK, "the desktop reads the uConsole's defaults", details=details)
 
 
 # ------------------------------------------------------ software and disks

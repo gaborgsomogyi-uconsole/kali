@@ -169,16 +169,90 @@ ASOUND_CARDS = """ 0 [vc4hdmi0       ]: vc4-hdmi - vc4-hdmi-0
                       bcm2835 Headphones
 """
 
-XFWM4_XML = """<?xml version="1.0" encoding="UTF-8"?>
+# The desktop settings files that kali-themes 2026.4.4 installs in /etc/xdg.
+KALI_XFCONF = {
+    "xfwm4.xml": """<?xml version="1.0" encoding="UTF-8"?>
 
 <channel name="xfwm4" version="1.0">
   <property name="general" type="empty">
-    <property name="vblank_mode" type="string" value="xpresent"/>
     <property name="button_layout" type="string" value="O|HMC"/>
     <property name="theme" type="string" value="Kali-Dark"/>
+    <property name="title_font" type="string" value="Cantarell Bold 9"/>
+    <property name="easy_click" type="string" value="Super"/>
+    <property name="workspace_count" type="int" value="4"/>
+    <property name="cycle_workspaces" type="bool" value="false"/>
+    <property name="scroll_workspaces" type="bool" value="false"/>
+    <property name="wrap_windows" type="bool" value="false"/>
+    <property name="box_resize" type="bool" value="true"/>
+    <property name="cycle_raise" type="bool" value="true"/>
+    <property name="borderless_maximize" type="bool" value="false"/>
+    <property name="workspace_names" type="array">
+      <value type="string" value="1"/>
+      <value type="string" value="2"/>
+      <value type="string" value="3"/>
+      <value type="string" value="4"/>
+      <value type="string" value="5"/>
+      <value type="string" value="6"/>
+      <value type="string" value="7"/>
+      <value type="string" value="8"/>
+      <value type="string" value="9"/>
+      <value type="string" value="0"/>
+    </property>
   </property>
 </channel>
-"""
+""",
+    "xfce4-power-manager.xml": """<?xml version="1.0" encoding="UTF-8"?>
+
+<channel name="xfce4-power-manager" version="1.0">
+  <property name="xfce4-power-manager" type="empty">
+    <property name="power-button-action" type="uint" value="3"/>
+    <property name="show-panel-label" type="int" value="0"/>
+  </property>
+</channel>
+""",
+    "xfce4-screensaver.xml": """<?xml version="1.1" encoding="UTF-8"?>
+
+<channel name="xfce4-screensaver" version="1.0">
+  <property name="lock" type="empty">
+    <property name="embedded-keyboard" type="empty">
+      <property name="enabled" type="bool" value="true"/>
+      <property name="command" type="string" value="onboard -e"/>
+    </property>
+  </property>
+</channel>
+
+""",
+}
+XFCONF = "xfce4/xfconf/xfce-perchannel-xml"
+# uconsole-defaults' own files, from its folder next to uconsole-check's.
+DEFAULTS_SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "uconsole-defaults")
+
+
+def defaults_file(path):
+    with open(os.path.join(DEFAULTS_SRC, path), encoding="utf-8") as f:
+        return f.read()
+
+
+def xfconf_file(channel, properties):
+    """A channel file that sets these properties: {path: (type, value)}."""
+    tree = {}
+    for path, typed in properties.items():
+        node = tree
+        for name in path.strip("/").split("/")[:-1]:
+            node = node.setdefault(name, {})
+        node[path.strip("/").split("/")[-1]] = typed
+
+    def lines(node, depth):
+        out = []
+        for name, child in node.items():
+            pad = "  " * depth
+            if isinstance(child, dict):
+                out += [f'{pad}<property name="{name}" type="empty">'] + lines(child, depth + 1) + [f"{pad}</property>"]
+            else:
+                out.append(f'{pad}<property name="{name}" type="{child[0]}" value="{child[1]}"/>')
+        return out
+    return "\n".join(['<?xml version="1.0" encoding="UTF-8"?>', "", f'<channel name="{channel}" version="1.0">']
+                     + lines(tree, 1) + ["</channel>", ""])
 
 KERNEL_LOG = """[    0.000000] kali-raspberrypi kernel: Booting Linux on physical CPU 0x0000000000 [0x410fd083]
 [    0.000000] kali-raspberrypi kernel: Linux version 6.12.123-uconsole-rpi-v8 (builder@uconsole-kernel) #3 SMP PREEMPT
@@ -273,7 +347,9 @@ sub:-:255:22:FF8999AA4C3EC828:1797894641:1892502641:::::s:::::ed25519::
 
 PKG_FMT = "dpkg-query -W -f ${Package}\t${Version}\t${db:Status-Abbrev}\n"
 UCONSOLE_QUERY = (PKG_FMT + " linux-image-uconsole-rpi-v8 linux-headers-uconsole-rpi-v8 pinctrl uconsole-audio"
-                  " uconsole-check gaborgsomogyi-uconsole-archive-keyring")
+                  " uconsole-check uconsole-defaults gaborgsomogyi-uconsole-archive-keyring")
+UCONSOLE_POLICY = ("apt-cache policy pinctrl uconsole-audio uconsole-check uconsole-defaults "
+                   "gaborgsomogyi-uconsole-archive-keyring")
 
 
 def ok(out="", rc=0, err=""):
@@ -300,7 +376,8 @@ def healthy_commands():
         UCONSOLE_QUERY: ok(f"gaborgsomogyi-uconsole-archive-keyring\t2026.12.21\tii \n"
                            f"linux-headers-uconsole-rpi-v8\t{PKGVER}\tii \n"
                            f"linux-image-uconsole-rpi-v8\t{PKGVER}\tii \n"
-                           "pinctrl\t20261215-1\tii \nuconsole-audio\t1.0\tii \nuconsole-check\t1.0\tii \n"),
+                           "pinctrl\t20261215-1\tii \nuconsole-audio\t1.0\tii \nuconsole-check\t1.0\tii \n"
+                           "uconsole-defaults\t1.0\tii \n"),
         f"{PKG_FMT} clockworkpi-audio": ok("", 1, "dpkg-query: no packages found matching clockworkpi-audio\n"),
         f"{PKG_FMT} uconsole-4g-util-cm4": ok("uconsole-4g-util-cm4\t0.2\tii \n"),
         "dpkg --audit": ok(""),
@@ -338,13 +415,15 @@ def healthy_commands():
         "loginctl show-session 3 -p Name -p Type -p State -p Class -p Display":
             ok("Name=kali\nDisplay=\nType=unspecified\nClass=manager\nState=active\n"),
         "pgrep -u 1000 -x xfwm4": ok("1409\n"),
+        "pgrep -u 1000 -x xfconfd": ok("1500\n"),
         "glxinfo": ok(GLXINFO),
         "gpg --homedir * --show-keys --with-colons *": ok(GPG_KEY),
         "timedatectl show -p NTPSynchronized": ok("NTPSynchronized=yes\n"),
         "apt-cache policy linux-image-uconsole-rpi-v8": ok(policy(("linux-image-uconsole-rpi-v8", PKGVER, PKGVER))),
-        "apt-cache policy pinctrl uconsole-audio uconsole-check gaborgsomogyi-uconsole-archive-keyring": ok(policy(
+        UCONSOLE_POLICY: ok(policy(
             ("pinctrl", "20261215-1", "20261215-1"), ("uconsole-audio", "1.0", "1.0"),
-            ("uconsole-check", "1.1", "1.1"), ("gaborgsomogyi-uconsole-archive-keyring", "2026.12.21", "2026.12.21"))),
+            ("uconsole-check", "1.1", "1.1"), ("uconsole-defaults", "1.0", "1.0"),
+            ("gaborgsomogyi-uconsole-archive-keyring", "2026.12.21", "2026.12.21"))),
         "uname -a": ok(f"Linux kali-raspberrypi {RELEASE} #3 SMP PREEMPT Tue Dec 22 21:30:00 UTC 2026 aarch64 GNU/Linux\n"),
         "lsmod": ok("Module                  Size  Used by\npanel_cwu50            16384  1\nocp8178_bl             12288  0\n"),
         "ip -br link": ok(f"lo               UNKNOWN        00:00:00:00:00:00 <LOOPBACK,UP,LOWER_UP>\n"
@@ -447,7 +526,10 @@ def healthy_files():
         "/etc/lightdm/setup.sh": "#!/bin/bash\nxrandr --output DSI-1 --rotate right\nexit 0\n",
         "/etc/lightdm/lightdm.conf.d/50-uconsole.conf": ("[LightDM]\nlogind-check-graphical=false\n\n"
                                                          "[Seat:*]\ngreeter-setup-script=/etc/lightdm/setup.sh\n"),
-        "/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml": XFWM4_XML,
+        "/etc/X11/Xsession.d/45uconsole-defaults": defaults_file("45uconsole-defaults"),
+        # The settings service of kali's desktop, started with the session
+        # script's folders.
+        "/proc/1500/environ": "HOME=/home/kali\0XDG_CONFIG_DIRS=/etc/uconsole/xdg:/etc/xdg\0XDG_SESSION_TYPE=x11\0",
         "/etc/network/interfaces": "source-directory /etc/network/interfaces.d\n\nauto lo\n  iface lo inet loopback\n",
         "/usr/bin/pinctrl": "#!/bin/sh\n",
     }
@@ -455,6 +537,9 @@ def healthy_files():
         files["/proc/device-tree/" + path] = data
     for led in LOCK_LEDS:
         files[f"/sys/class/leds/input1::{led}/brightness"] = "0\n"
+    for name, text in KALI_XFCONF.items():
+        files[f"/etc/xdg/{XFCONF}/{name}"] = text
+        files[f"/etc/uconsole/xdg/{XFCONF}/{name}"] = defaults_file(f"xdg/{XFCONF}/{name}")
     return files
 
 
@@ -560,6 +645,7 @@ HEALTHY = {
     "screen.panel": "OK the built-in screen is connected, 720x1280 (card1-DSI-1)",
     "screen.rotation": "OK lightdm rotates the screen to landscape at login",
     "screen.backlight": "OK backlight backlight@0 at 5 of 9",
+    "screen.blanking": "OK the screen saver does not start by itself, and the screen does not go dark or dim",
     "power.battery": "OK battery 100%, charging, 4.21 V, health Good; charger connected",
     "input.keyboard": "OK keyboard: ZMK Project bb9900 Keyboard; trackpad: ZMK Project bb9900 Mouse",
     "audio.service": "OK uconsole-audio.service is enabled and running",
@@ -580,6 +666,7 @@ HEALTHY = {
     "desktop.vsync": "OK xfwm4 uses XPresent for vsync",
     "desktop.running": "OK xfwm4 runs in every desktop session",
     "desktop.glx": "OK Mesa does not offer GLX_EXT_texture_from_pixmap (a Mesa bug); XPresent does not need it",
+    "desktop.defaults": "OK the desktop reads the uConsole's defaults",
     "packages.uconsole": "OK the uConsole packages are installed and up to date",
     "packages.repository": ("OK apt takes uConsole packages from https://gaborgsomogyi-uconsole.github.io/apt; "
                             "its key is valid until 2029-12-20"),
@@ -788,9 +875,9 @@ def main():
          "WARNING     Kernel: a newer uConsole kernel (package version 6.12.123-4) is available. Install it: "
          "sudo apt full-upgrade, then restart.", exit_code=0)
     case("a newer uconsole-check is available",
-         set_cmd("apt-cache policy pinctrl uconsole-audio uconsole-check gaborgsomogyi-uconsole-archive-keyring",
+         set_cmd(UCONSOLE_POLICY,
                  policy(("pinctrl", "20261215-1", "20261215-1"), ("uconsole-audio", "1.0", "1.0"),
-                        ("uconsole-check", "1.1", "1.2"),
+                        ("uconsole-check", "1.1", "1.2"), ("uconsole-defaults", "1.0", "1.0"),
                         ("gaborgsomogyi-uconsole-archive-keyring", "2026.12.21", "2026.12.21"))),
          {"packages.uconsole": "WARNING updates available: uconsole-check (1.1 -> 1.2)"},
          "WARNING     Software: newer versions of uConsole packages are available (uconsole-check). Install them: "
@@ -927,16 +1014,93 @@ def main():
                  "[  100.000000] kali-raspberrypi kernel: usb 1-1: new device\n"),
          {"system.last-shutdown": "WARNING the previous run did not shut down cleanly"}, exit_code=0)
     case("the user's own xfwm4 setting is auto",
-         set_file("/home/kali/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml",
-                  XFWM4_XML.replace('value="xpresent"', 'value="auto"')),
+         set_file(f"/home/kali/.config/{XFCONF}/xfwm4.xml",
+                  xfconf_file("xfwm4", {"/general/vblank_mode": ("string", "auto")})),
          {"desktop.vsync": "WARNING kali uses auto"},
          "WARNING     Window manager: for kali it is set to a mode that fails with the current graphics library, so "
          "after login windows may have no title bars. Fix it as that user, in a terminal on the desktop, without "
          "sudo: xfconf-query -c xfwm4 -p /general/vblank_mode -s xpresent", exit_code=0)
-    case("the system default has no vsync setting",
-         set_file("/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml",
-                  XFWM4_XML.replace('    <property name="vblank_mode" type="string" value="xpresent"/>\n', "")),
-         {"desktop.vsync": "WARNING system default auto"}, exit_code=0)
+    case("the user's own xfwm4 setting is xpresent", set_file(
+         f"/home/kali/.config/{XFCONF}/xfwm4.xml", xfconf_file("xfwm4", {"/general/vblank_mode": ("string", "xpresent")})),
+         {}, exit_code=0)
+    case("Kali's default sets another vsync method: the uConsole's comes first",
+         set_file(f"/etc/xdg/{XFCONF}/xfwm4.xml", KALI_XFCONF["xfwm4.xml"].replace(
+             '    <property name="button_layout"', '    <property name="vblank_mode" type="string" value="glx"/>\n'
+             '    <property name="button_layout"')), {}, exit_code=0)
+    case("uconsole-defaults' vsync file is missing", drop_file(f"/etc/uconsole/xdg/{XFCONF}/xfwm4.xml"),
+         {"desktop.vsync": "WARNING system default auto"},
+         "WARNING     Window manager: its default mode fails with the current graphics library, so after login "
+         "windows may have no title bars. Restore the uConsole's desktop defaults: sudo apt install --reinstall -o "
+         "Dpkg::Options::=--force-confmiss uconsole-defaults.", exit_code=0)
+    case("uconsole-defaults' vsync file names another method",
+         set_file(f"/etc/uconsole/xdg/{XFCONF}/xfwm4.xml", xfconf_file("xfwm4", {"/general/vblank_mode": ("string", "glx")})),
+         {"desktop.vsync": "WARNING system default glx"},
+         "WARNING     Window manager: its default mode fails with the current graphics library, so after login "
+         f"windows may have no title bars. /etc/uconsole/xdg/{XFCONF}/xfwm4.xml sets glx; set xpresent there.",
+         exit_code=0)
+
+    # Whether the screen goes dark: xfce4-screensaver 4.20 starts after 5
+    # minutes by itself, and xfce4-power-manager 4.20 puts the screen to
+    # sleep after 10 minutes on the charger and 5 on battery, switches it
+    # off after 15 and 10, and dims it after 300 seconds on battery.
+    kali_blanking = ("the screen saver starts after 5 min, the screen goes dark after 10 min on the charger, "
+                     "the screen goes dark after 5 min on battery, the screen dims after 300 s on battery")
+
+    def without_defaults(system):
+        for name in KALI_XFCONF:
+            del system.files[f"/etc/uconsole/xdg/{XFCONF}/{name}"]
+        del system.files["/etc/X11/Xsession.d/45uconsole-defaults"]
+
+    case("uconsole-defaults is not installed",
+         all_of(without_defaults,
+                set_cmd(UCONSOLE_QUERY, "gaborgsomogyi-uconsole-archive-keyring\t2026.12.21\tii \n"
+                                        f"linux-headers-uconsole-rpi-v8\t{PKGVER}\tii \n"
+                                        f"linux-image-uconsole-rpi-v8\t{PKGVER}\tii \npinctrl\t20261215-1\tii \n"
+                                        "uconsole-audio\t1.0\tii \nuconsole-check\t1.0\tii \n", 1)),
+         {"packages.uconsole": "PROBLEM not installed: uconsole-defaults",
+          "screen.blanking": f"WARNING {kali_blanking}",
+          "desktop.vsync": "WARNING system default auto",
+          "desktop.defaults": "NOT CHECKED uconsole-defaults is not installed"},
+         f"WARNING     Screen: when the uConsole is left alone, {kali_blanking}. Install the uConsole's desktop "
+         "defaults: sudo apt install uconsole-defaults.", exit_code=1)
+    case("Kali's default turns the screen saver on: the uConsole's comes first",
+         set_file(f"/etc/xdg/{XFCONF}/xfce4-screensaver.xml",
+                  xfconf_file("xfce4-screensaver", {"/saver/idle-activation/enabled": ("bool", "true"),
+                                                    "/saver/idle-activation/delay": ("int", "2")})), {}, exit_code=0)
+    case("uconsole-defaults' power settings were changed",
+         set_file(f"/etc/uconsole/xdg/{XFCONF}/xfce4-power-manager.xml",
+                  xfconf_file("xfce4-power-manager", {"/xfce4-power-manager/dpms-enabled": ("bool", "true"),
+                                                      "/xfce4-power-manager/brightness-on-battery": ("uint", "9")})),
+         {"screen.blanking": "WARNING the screen goes dark after 10 min on the charger, the screen goes dark after "
+                             "5 min on battery"},
+         "WARNING     Screen: when the uConsole is left alone, the screen goes dark after 10 min on the charger, the "
+         "screen goes dark after 5 min on battery. The uConsole's desktop defaults in /etc/uconsole/xdg do not say so "
+         "any more; the details show which file sets what.", exit_code=0)
+    case("the user turned the screen saver and dimming back on",
+         all_of(set_file(f"/home/kali/.config/{XFCONF}/xfce4-screensaver.xml",
+                         xfconf_file("xfce4-screensaver", {"/saver/idle-activation/enabled": ("bool", "true"),
+                                                           "/saver/idle-activation/delay": ("int", "10")})),
+                set_file(f"/home/kali/.config/{XFCONF}/xfce4-power-manager.xml",
+                         xfconf_file("xfce4-power-manager",
+                                     {"/xfce4-power-manager/brightness-on-ac": ("uint", "120")}))),
+         {"screen.blanking": "OK the screen saver does not start by itself, and the screen does not go dark or dim; "
+                             "kali's own settings: the screen saver starts after 10 min, the screen dims after 120 s "
+                             "on the charger"}, exit_code=0)
+    case("the user switched the screen saver off but left idle activation on",
+         set_file(f"/home/kali/.config/{XFCONF}/xfce4-screensaver.xml",
+                  xfconf_file("xfce4-screensaver", {"/saver/enabled": ("bool", "false"),
+                                                    "/saver/idle-activation/enabled": ("bool", "true")})),
+         {}, exit_code=0)
+    case("the desktop started before uconsole-defaults was installed",
+         set_file("/proc/1500/environ", "HOME=/home/kali\0XDG_CONFIG_DIRS=/etc/xdg\0"),
+         {"desktop.defaults": "WARNING the desktop of kali started without the uConsole's defaults"},
+         "WARNING     Desktop: the uConsole's desktop defaults (no screen saver, a screen that stays on, XPresent "
+         "for the window manager) apply from the next login of kali. Log out and in again.", exit_code=0)
+    case("the desktop's settings service has no XDG_CONFIG_DIRS",
+         set_file("/proc/1500/environ", "HOME=/home/kali\0"),
+         {"desktop.defaults": "WARNING the desktop of kali started without the uConsole's defaults"}, exit_code=0)
+    case("the desktop's settings service is not running", set_cmd("pgrep -u 1000 -x xfconfd", "", 1),
+         {"desktop.defaults": "NOT CHECKED xfconfd is not running"}, exit_code=0)
     case("the window manager is not running", set_cmd("pgrep -u 1000 -x xfwm4", "", 1),
          {"desktop.running": "PROBLEM xfwm4 is not running for kali"},
          "PROBLEM     Window manager: it is not running in the desktop of kali, so windows have no title bars. "
@@ -946,12 +1110,12 @@ def main():
                                             "GLX_ARB_create_context, GLX_EXT_texture_from_pixmap")),
          {"desktop.glx": "OK Mesa offers GLX_EXT_texture_from_pixmap"}, exit_code=0)
     case("nobody is logged in", set_cmd("loginctl list-sessions --no-legend", ""),
-         {"desktop.running": "NOT CHECKED no desktop session", "desktop.glx": "NOT CHECKED no desktop session"},
-         exit_code=0)
+         {"desktop.running": "NOT CHECKED no desktop session", "desktop.glx": "NOT CHECKED no desktop session",
+          "desktop.defaults": "NOT CHECKED no desktop session"}, exit_code=0)
     case("a uConsole package is missing",
          set_cmd(UCONSOLE_QUERY, f"linux-headers-uconsole-rpi-v8\t{PKGVER}\tii \n"
                                  f"linux-image-uconsole-rpi-v8\t{PKGVER}\tii \npinctrl\t20261215-1\tii \n"
-                                 "uconsole-check\t1.0\tii \n", 1),
+                                 "uconsole-check\t1.0\tii \nuconsole-defaults\t1.0\tii \n", 1),
          {"packages.uconsole": "PROBLEM not installed: uconsole-audio"},
          "PROBLEM     Software: these uConsole packages are not installed: uconsole-audio. Install them: "
          "sudo apt install uconsole-audio", exit_code=1)
@@ -991,7 +1155,7 @@ def main():
     rc, out, err, _, _ = run(TestSystem(), "--static")
     got = check_lines(out)
     static = {"kernel.installed", "kernel.boot-files", "kernel.hooks", "kernel.kali-pin", "boot.config",
-              "screen.rotation", "tools.pinctrl", "wifi.dkms", "desktop.vsync", "packages.uconsole",
+              "screen.rotation", "screen.blanking", "tools.pinctrl", "wifi.dkms", "desktop.vsync", "packages.uconsole",
               "packages.repository", "network.ifupdown", "system.disk"}
     wrong = [f"{cid}: {got.get(cid)!r}" for cid in HEALTHY
              if got.get(cid) != (HEALTHY[cid] if cid in static else "NOT CHECKED not checked with --static")]
