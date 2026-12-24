@@ -168,6 +168,20 @@ check_encrypted() { # [<sector size>]: the partition holds a finished LUKS2 encr
 	check_files "/dev/mapper/$NAME"
 }
 
+# cryptsetup's progress in the script's output: the note before it, which
+# follows the escape sequence that keeps the console lit, its lines, which
+# it rewrites with a carriage return, and its last line.
+check_progress() {
+	local lines
+	lines="$(tr '\r' '\n' <"$WORK/out")"
+	expect "notes before the progress" 1 \
+		"$(grep -c -F 'Progress follows; its first estimate of the time left is far off, the next ones are right.' <<<"$lines")"
+	grep -q -E '^Progress: +[0-9]+\.[0-9]%, ETA [^,]+, +[0-9]+ [KMGT]iB written, speed +[0-9]+\.[0-9] ([KMG]i)?B/s' <<<"$lines" ||
+		fail "no progress lines; output: $(cat "$WORK/out")"
+	expect "last progress lines" 1 \
+		"$(grep -c -E '^Finished, time [0-9]+m[0-9]+s, +[0-9]+ [KMGT]iB written, speed +[0-9]+\.[0-9] ([KMG]i)?B/s$' <<<"$lines")"
+}
+
 prompts() {
 	wc -l <"$WORK/prompts" | tr -d ' '
 }
@@ -182,6 +196,7 @@ expect "questions asked" 2 "$(prompts)"
 expect "the result" "result: encrypted: encrypted, and opened as $NAME." "$(result_line)"
 grep -q 'shrinks by 32 MiB' "$WORK/log" || fail "the log does not tell the shrinking: $(cat "$WORK/log")"
 grep -q -F "$(printf '\033[9;0]')" "$WORK/out" || fail "the console is not kept lit while encrypting"
+check_progress
 no_secrets_logged
 expect "the device askpass is told about" "2" "$(grep -c "^$NAME $PART: " "$WORK/prompts")"
 echo "PASS"
@@ -294,22 +309,25 @@ interrupt() { # <signal>: starts an encryption, stops cryptsetup with the signal
 	write_request
 	printf '%s\n' "third secret" "third secret" >"$WORK/answers"
 	: >"$WORK/prompts"
+	rm -f "$WORK/out"
 	start_script &
 	local pid=$! waited=0
-	# The LUKS2 header appears once the key slot is made; cryptsetup holds
-	# the header's lock while it encrypts, so blkid, which takes no lock,
-	# watches for it.
-	until [ "$(fs_type)" = crypto_LUKS ]; do
+	# The signal goes after cryptsetup's first progress line, which comes
+	# from the running encryption. Before it, while cryptsetup sets the
+	# encryption up, a SIGINT is lost: cryptsetup installs its handler
+	# again before it starts encrypting, which clears a signal received
+	# until then (set_int_handler in its utils_tools.c).
+	until grep -q 'Progress: ' "$WORK/out" 2>/dev/null; do
 		sleep 0.02
 		waited=$((waited + 1))
 		[ "$waited" -lt 3000 ] || fail "the encryption did not start; output: $(cat "$WORK/out")"
 	done
-	sleep 0.3
 	pkill "-$1" -x cryptsetup || fail "no cryptsetup to stop"
 	wait "$pid" || true
 	cryptsetup luksDump "$PART" | grep -q 'online-reencrypt' || fail "the encryption finished before the $1"
 	run_script "wrong" "third secret"
 	grep -q 'was interrupted' "$WORK/out" || fail "no resume; output: $(cat "$WORK/out")"
+	check_progress
 	check_encrypted
 	expect "questions asked when resuming" 2 "$(prompts)"
 	expect "the result" "result: resumed: the encryption finished; $PART is open as $NAME." "$(result_line)"

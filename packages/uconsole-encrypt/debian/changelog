@@ -1,3 +1,16 @@
+uconsole-encrypt (1.5) kali; urgency=medium
+
+  * The encrypting start shows cryptsetup's progress on the console: the
+    share done, the time left, the amount written and the speed, on one
+    line it rewrites every half second. cryptsetup leaves it out in batch
+    mode, so the script no longer passes --batch-mode; with the
+    passphrase piped in, cryptsetup asks nothing. A note before it says
+    that its first estimate of the time left is far off.
+  * "uconsole-encrypt" names the key size of an encrypted system, which
+    cryptsetup status writes as "256 [bits]"; it showed "?".
+
+ -- Gabor Somogyi <18561820+gaborgsomogyi@users.noreply.github.com>  Thu, 24 Dec 2026 18:00:00 +0000
+
 uconsole-encrypt (1.4) kali; urgency=medium
 
   * The encryption sectors are the largest, up to 4096 bytes, that both

@@ -28,7 +28,7 @@ import subprocess
 import sys
 import tempfile
 
-VERSION = "1.4"
+VERSION = "1.5"
 
 REQUEST = "/etc/uconsole-encrypt/request"
 CMDLINE_BEFORE = "/etc/uconsole-encrypt/cmdline.txt.before"
@@ -314,7 +314,8 @@ def status(s):
     if source.startswith("/dev/mapper/"):
         m = mapping(s, source[len("/dev/mapper/"):])
         if m and m.get("type", "").startswith("LUKS"):
-            bits = re.fullmatch(r"(\d+) bits", m.get("keysize", ""))
+            # "keysize: 256 [bits]", as cryptsetup status writes it.
+            bits = re.fullmatch(r"(\d+) \[bits\]", m.get("keysize", ""))
             line = (f"The uConsole's system is encrypted: {m.get('type')}, {m.get('cipher', '?')}, "
                     f"{bits.group(1) + '-bit' if bits else '?'} key, on {m.get('device', '?')}, open as {source}.")
             if in_progress(s, m.get("device", "")):

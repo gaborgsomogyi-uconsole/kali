@@ -46,8 +46,7 @@ HEADER_MIB=32
 # there.
 LOG="${UCONSOLE_ENCRYPT_LOG:-/run/initramfs/uconsole-encrypt.log}"
 mkdir -p "${LOG%/*}"
-# cryptsetup's own messages, kept for the console and the log; its
-# progress goes to the console, a terminal, on standard output.
+# cryptsetup's own messages, kept for the console and the log.
 ERRORS="$LOG.errors"
 # How long the first question waits for an answer before the uConsole
 # starts without encrypting, so that a screen or keyboard that does not
@@ -129,6 +128,15 @@ use_console() {
 answered() {
 	local line
 	read -r -t "$ANSWER_SECONDS" line
+}
+
+# cryptsetup draws its progress on standard output, the console, as one
+# line it rewrites every half second, without --batch-mode, which leaves
+# it out. With the passphrase on standard input, not a terminal, it asks
+# nothing (_dialog in cryptsetup's utils_tools.c). Its first line, from
+# before it has measured any speed, gives a wrong time left.
+progress_note() {
+	echo "Progress follows; its first estimate of the time left is far off, the next ones are right." >&2
 }
 
 # The console goes dark after 10 minutes without typing (consoleblank);
@@ -262,9 +270,10 @@ EOF
 
 	say "encrypting $DEV in sectors of $sector_size bytes"
 	keep_lit
+	progress_note
 	printf '%s' "$pass" | cryptsetup reencrypt --encrypt --type luks2 --cipher "$CIPHER" \
 		--key-size "$KEY_SIZE" --sector-size "$sector_size" --pbkdf argon2id \
-		--reduce-device-size "${HEADER_MIB}m" --batch-mode --progress-frequency 10 --key-file=- "$DEV" 2>"$ERRORS"
+		--reduce-device-size "${HEADER_MIB}m" --key-file=- "$DEV" 2>"$ERRORS"
 	rc=$?
 	show_errors
 	if [ "$rc" -ne 0 ]; then
@@ -298,8 +307,8 @@ resume() {
 		open_with "$pass"
 		rc=$?
 		if [ "$rc" -eq 0 ]; then
-			printf '%s' "$pass" | cryptsetup reencrypt --resume-only --batch-mode --progress-frequency 10 \
-				--key-file=- "$DEV" 2>"$ERRORS"
+			progress_note
+			printf '%s' "$pass" | cryptsetup reencrypt --resume-only --key-file=- "$DEV" 2>"$ERRORS"
 			rc=$?
 			show_errors
 			if [ "$rc" -eq 0 ]; then

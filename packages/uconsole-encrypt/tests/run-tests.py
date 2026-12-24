@@ -50,15 +50,16 @@ BENCHMARK = """# Tests are approximate using memory only (no storage IO).
 #            Algorithm |       Key |      Encryption |      Decryption
 xchacha12,aes-adiantum        256b       219.2 MiB/s       219.7 MiB/s
 """
+# cryptsetup 2.8.9 on a uConsole encrypted by uconsole-encrypt.
 STATUS = """/dev/mapper/root_crypt is active and is in use.
   type:    LUKS2
   cipher:  xchacha12,aes-adiantum-plain64
-  keysize: 256 bits
+  keysize: 256 [bits]
   key location: keyring
   device:  /dev/mmcblk0p2
-  sector size:  4096
-  offset:  65536 sectors
-  size:    124145631 sectors
+  sector size:  512 [bytes]
+  offset:  32768 [512-byte units] (16777216 [bytes])
+  size:    124178399 [512-byte units] (63579340288 [bytes])
   mode:    read/write
 """
 PLAN = f"""uconsole-encrypt encrypts the uConsole's system, /dev/mmcblk0p2 (63.6 GB), at the next start.

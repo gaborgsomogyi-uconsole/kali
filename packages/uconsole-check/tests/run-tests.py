@@ -450,15 +450,16 @@ CMDLINE_ENCRYPTED = CMDLINE_TXT.replace("root=PARTUUID=31a490c7-02", f"root=UUID
     "ds=nocloud\n", "ds=nocloud fbcon=rotate:1\n")
 ENCRYPT_REQUEST = (f"DEVICE=/dev/mmcblk0p2\nSOURCE=PARTUUID=31a490c7-02\nFS_UUID={FS_UUID}\nNAME=root_crypt\n"
                    "CIPHER=xchacha12,aes-adiantum-plain64\nKEY_SIZE=256\nSECTOR_SIZE=4096\n")
+# cryptsetup 2.8.9 on a uConsole encrypted by uconsole-encrypt.
 CRYPT_STATUS = """/dev/mapper/root_crypt is active and is in use.
   type:    LUKS2
   cipher:  xchacha12,aes-adiantum-plain64
-  keysize: 256 bits
+  keysize: 256 [bits]
   key location: keyring
   device:  /dev/mmcblk0p2
-  sector size:  4096
-  offset:  65536 sectors
-  size:    124145631 sectors
+  sector size:  512 [bytes]
+  offset:  32768 [512-byte units] (16777216 [bytes])
+  size:    124178399 [512-byte units] (63579340288 [bytes])
   mode:    read/write
 """
 LUKS_DUMP = "LUKS header information\nVersion:       \t2\nEpoch:         \t5\n"
