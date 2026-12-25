@@ -24,7 +24,7 @@ usage() {
 	cat <<EOF
 Usage: $0 keygen [--key-dir DIR] [--out DIR]
        $0 build [--packages DIR] [--support-packages DIR] [--previous DIR] [--key-dir DIR] [--out DIR]
-       $0 test [--packages DIR] [--support-packages DIR] [--site DIR] [--out DIR]
+       $0 test [--packages DIR] [--support-packages DIR] [--site DIR [--previous DIR]] [--out DIR]
        $0 upgrade-test --image FILE [--site DIR] [--published] [--out DIR]
 
   keygen        Makes the repository's signing key in the key folder and
@@ -36,7 +36,9 @@ Usage: $0 keygen [--key-dir DIR] [--out DIR]
   test          Runs keygen and build with a throwaway key and checks the
                 result, with apt among others; the repository it makes goes
                 to <out>/test-site. With --site, checks a built repository
-                against keyring/signing-key.asc.
+                against keyring/signing-key.asc, and with --previous also
+                against the published repository that build kept kernels
+                of.
   upgrade-test  Upgrades the kernel of a uConsole image from a repository,
                 by default <out>/test-site, the way a uConsole does it, and
                 installs the support packages. With
@@ -176,6 +178,13 @@ test)
 		SITE_DIR="$(folder "$SITE_DIR" "Repository folder")"
 		RUN_ARGS+=(-v "$SITE_DIR:/site:ro")
 		TOOL_ARGS+=(--site)
+		if [ -n "$PREVIOUS_DIR" ]; then
+			PREVIOUS_DIR="$(folder "$PREVIOUS_DIR" "Published repository folder")"
+			RUN_ARGS+=(-v "$PREVIOUS_DIR:/previous:ro")
+		fi
+	elif [ -n "$PREVIOUS_DIR" ]; then
+		echo "test takes --previous only with --site." >&2
+		exit 1
 	fi
 	;;
 upgrade-test)

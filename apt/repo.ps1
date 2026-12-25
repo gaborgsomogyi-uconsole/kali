@@ -21,7 +21,7 @@ function Show-Usage {
 	Write-Host @"
 Usage: repo.cmd keygen [--key-dir DIR] [--out DIR]
        repo.cmd build [--packages DIR] [--support-packages DIR] [--previous DIR] [--key-dir DIR] [--out DIR]
-       repo.cmd test [--packages DIR] [--support-packages DIR] [--site DIR] [--out DIR]
+       repo.cmd test [--packages DIR] [--support-packages DIR] [--site DIR [--previous DIR]] [--out DIR]
        repo.cmd upgrade-test --image FILE [--site DIR] [--published] [--out DIR]
 
   keygen        Makes the repository's signing key in the key folder and
@@ -33,7 +33,9 @@ Usage: repo.cmd keygen [--key-dir DIR] [--out DIR]
   test          Runs keygen and build with a throwaway key and checks the
                 result, with apt among others; the repository it makes goes
                 to <out>\test-site. With --site, checks a built repository
-                against keyring\signing-key.asc.
+                against keyring\signing-key.asc, and with --previous also
+                against the published repository that build kept kernels
+                of.
   upgrade-test  Upgrades the kernel of a uConsole image from a repository,
                 by default <out>\test-site, the way a uConsole does it, and
                 installs the support packages. With
@@ -165,6 +167,14 @@ switch -CaseSensitive ($command) {
 			$siteDir = Resolve-Folder $siteDir 'Repository folder'
 			$runArgs += @('-v', "${siteDir}:/site:ro")
 			$toolArgs += '--site'
+			if ($previousDir) {
+				$previousDir = Resolve-Folder $previousDir 'Published repository folder'
+				$runArgs += @('-v', "${previousDir}:/previous:ro")
+			}
+		}
+		elseif ($previousDir) {
+			Write-Error 'test takes --previous only with --site.'
+			exit 1
 		}
 	}
 	'upgrade-test' {

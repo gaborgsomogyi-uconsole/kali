@@ -104,7 +104,7 @@ container; the command waits until you answer yes.
 | Check the tool | `apt\repo.cmd test` | `apt/repo.sh test` |
 | Copy the published repository | `git clone --depth 1 https://github.com/gaborgsomogyi-uconsole/apt.git apt\out\published` | the same, with `apt/out/published` |
 | Assemble and sign the repository from `kernel/out` and `packages/out` | `apt\repo.cmd build --previous apt\out\published` | `apt/repo.sh build --previous apt/out/published` |
-| Check the signed repository | `apt\repo.cmd test --site apt\out\site` | `apt/repo.sh test --site apt/out/site` |
+| Check the signed repository | `apt\repo.cmd test --site apt\out\site --previous apt\out\published` | `apt/repo.sh test --site apt/out/site --previous apt/out/published` |
 | Upgrade a uConsole image from it | `apt\repo.cmd upgrade-test --image <image> --site apt\out\site` | `apt/repo.sh upgrade-test --image <image> --site apt/out/site` |
 | Publish it | the commands below, in Git Bash | the commands below |
 | Upgrade a uConsole image from the published repository | `apt\repo.cmd upgrade-test --image <image> --site apt\out\site --published` | `apt/repo.sh upgrade-test --image <image> --site apt/out/site --published` |
@@ -168,9 +168,14 @@ of these fails:
 - With two older kernel versions and an older `pinctrl` in the earlier
   repository, the newest two kernel versions stay, and the meta and support
   packages only in the newest version.
+- A signed repository that keeps a kernel of an earlier repository passes
+  the file checks when that repository is named. They stop when it is not
+  named, and when a kept package is not that repository's file.
 
 `test --site` runs the file and apt checks on a built repository, against
-`keyring/signing-key.asc`.
+`keyring/signing-key.asc`. With `--previous` naming the copy of the
+published repository that `build` got, it expects the kernel packages that
+build kept from it, and checks that they are the published files.
 
 `upgrade-test` installs the keyring package in a chroot of the image and
 checks that apt accepts the repository and takes the meta packages from
@@ -204,11 +209,6 @@ packages:
 ## Open work
 
 - Publishing has no command of its own: it is the git commands above.
-- `test --site` expects exactly the packages of `kernel/out` and
-  `packages/out` and the keyring package. After a `build --previous` that
-  keeps an older kernel version, it reports that version's packages as
-  unexpected; it does not yet know which packages the earlier repository
-  added.
 - Extending the key before it expires, and replacing it if it is lost or
   leaked, have no command yet. Extending means a new expiry on the key and
   the subkey, the public key exported again into `keyring/signing-key.asc`,

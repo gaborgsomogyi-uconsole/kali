@@ -8,7 +8,9 @@
 #                   the support packages, and signs it
 #   test            runs keygen and build with a throwaway key and checks
 #                   the result, with apt among others
-#   test --site     checks a built repository against keyring/signing-key.asc
+#   test --site     checks a built repository against keyring/signing-key.asc,
+#                   and against the published repository when /previous
+#                   holds the one that build kept kernels of
 #   upgrade-test    upgrades a uConsole image's kernel from a repository
 #                   and installs the support packages (upgrade-test.sh; the
 #                   container runs privileged)
@@ -353,12 +355,47 @@ release_field() { # <Release file> <field>
 	sed -n "s/^$2: //p" "$1"
 }
 
+# The kernel and headers packages that build keeps from the earlier
+# repository, as "<package> <version> <SHA256>" lines. A kernel version
+# stays when fewer than REPO_KEEP_KERNELS kernel versions are newer, among
+# those given to build and those of the earlier repository.
+earlier_kernel_packages() {
+	local deb name version other newer known
+	local -a debs=() versions=()
+	[ -d "$PREVIOUS_DIR/pool" ] || return 0
+	while IFS= read -r -d '' deb; do
+		debs+=("$deb")
+	done < <(find "$PREVIOUS_DIR/pool" -name '*.deb' -print0)
+	for deb in "$PACKAGES_DIR"/*.deb "${debs[@]}"; do
+		[ -f "$deb" ] || continue
+		[[ "$(dpkg-deb -f "$deb" Package)" =~ ^linux-image-[0-9] ]] || continue
+		versions+=("$(dpkg-deb -f "$deb" Version)")
+	done
+	for deb in "${debs[@]}"; do
+		name="$(dpkg-deb -f "$deb" Package)"
+		[[ "$name" =~ ^linux-(image|headers)-[0-9] ]] || continue
+		version="$(dpkg-deb -f "$deb" Version)"
+		newer=0
+		known=0
+		while IFS= read -r other; do
+			if [ "$other" = "$version" ]; then
+				known=1
+			elif [ -n "$other" ] && dpkg --compare-versions "$other" gt "$version"; then
+				newer=$((newer + 1))
+			fi
+		done < <(printf '%s\n' "${versions[@]}" | sort -u)
+		[ "$known" = 1 ] && [ "$newer" -lt "$REPO_KEEP_KERNELS" ] || continue
+		echo "$name $version $(sha256sum "$deb" | cut -d' ' -f1)"
+	done | sort
+}
+
 # The repository's files against each other and against the input: the
 # Release fields, the indexes the Release lists, every package the index
-# lists, the packages against the kernel packages, the keyring package,
-# and the signatures, verified by gpg with the public key.
+# lists, the packages against the kernel packages, the support packages
+# and the kernel packages kept from the earlier repository, the keyring
+# package, and the signatures, verified by gpg with the public key.
 check_site() { # <site folder> <public key>
-	local site="$1" pub="$2" release fields expected actual tmp fpr
+	local site="$1" pub="$2" release fields expected actual tmp fpr kept f key
 	release="$site/$DIST/Release"
 	log "Checking the repository's files"
 	fields="$(printf '%s\n' Origin Label Suite Codename Architectures Components Description |
@@ -388,12 +425,22 @@ check_site() { # <site folder> <public key>
 		"$(gzip -dc "$site/$INDEX_DIR/Packages.gz" | sha256sum | cut -d' ' -f1) $(xz -dc "$site/$INDEX_DIR/Packages.xz" | sha256sum | cut -d' ' -f1)"
 
 	# The packages: the kernel packages given to build, without
-	# linux-libc-dev, the support packages and the keyring package.
+	# linux-libc-dev, the support packages, the keyring package, and the
+	# kernel packages kept from the earlier repository, which are that
+	# repository's files.
+	kept="$(earlier_kernel_packages)"
 	expected="$(for f in "$PACKAGES_DIR"/*.deb "$SUPPORT_DIR"/*.deb; do
 		[ "$(dpkg-deb -f "$f" Package)" = linux-libc-dev ] || echo "$(dpkg-deb -f "$f" Package) $(dpkg-deb -f "$f" Version)"
-	done; echo "$KEYRING_PACKAGE $KEYRING_VERSION")"
+	done; echo "$KEYRING_PACKAGE $KEYRING_VERSION"; cut -s -d' ' -f1,2 <<<"$kept")"
 	actual="$(awk '/^Package: / {p = $2} /^Version: / {print p, $2}' "$site/$INDEX_DIR/Packages")"
-	expect "Packages in the repository" "$(sort <<<"$expected")" "$(sort <<<"$actual")"
+	expect "Packages in the repository" "$(sort -u <<<"$expected")" "$(sort <<<"$actual")"
+	if [ -n "$kept" ]; then
+		expect "Kernel packages kept from the earlier repository, with SHA256" "$kept" \
+			"$(for f in "$site/$POOL_DIR"/*.deb; do
+				key="$(dpkg-deb -f "$f" Package) $(dpkg-deb -f "$f" Version)"
+				! cut -d' ' -f1,2 <<<"$kept" | grep -q -x -F "$key" || echo "$key $(sha256sum "$f" | cut -d' ' -f1)"
+			done | sort)"
+	fi
 	expected="$(tr ' ' '\n' <<<"$REPO_KERNEL_PACKAGES" | sort)"
 	expect "The meta packages of REPO_KERNEL_PACKAGES in the repository" "$expected" \
 		"$(awk '/^Package: / {print $2}' "$site/$INDEX_DIR/Packages" | grep -x -F "$expected" | sort -u)"
@@ -557,6 +604,17 @@ check_apt() { # <site folder> <public key>
 	kill "$server" 2>/dev/null || true
 }
 
+# A stand-in package for an earlier repository.
+standin() { # <package> <version> <folder> [content]
+	local root
+	root="$(mktemp -d)"
+	mkdir "$root/DEBIAN"
+	printf 'Package: %s\nVersion: %s\nArchitecture: arm64\nMaintainer: Test <test@example.org>\nDescription: stand-in %s\n' \
+		"$1" "$2" "${4:-}" >"$root/DEBIAN/control"
+	dpkg-deb --root-owner-group --build "$root" "$3/${1}_${2}_arm64.deb" >/dev/null
+	rm -rf "$root"
+}
+
 # Which packages build keeps, with stand-ins for an earlier repository
 # holding two older kernel versions and an older version of the first
 # support package: the newest REPO_KEEP_KERNELS kernel versions stay, the
@@ -570,15 +628,6 @@ check_selection() {
 	flavour="$(dpkg-deb -f "$image_deb" Package)"
 	flavour="${flavour#linux-image-*-}"
 	new="$(dpkg-deb -f "$image_deb" Version)"
-	standin() { # <package> <version> <folder> [content]
-		local root
-		root="$(mktemp -d)"
-		mkdir "$root/DEBIAN"
-		printf 'Package: %s\nVersion: %s\nArchitecture: arm64\nMaintainer: Test <test@example.org>\nDescription: stand-in %s\n' \
-			"$1" "$2" "${4:-}" >"$root/DEBIAN/control"
-		dpkg-deb --root-owner-group --build "$root" "$3/${1}_${2}_arm64.deb" >/dev/null
-		rm -rf "$root"
-	}
 	mkdir -p "$tmp/previous/pool/main"
 	for v in 6.12.100-1 6.12.110-1; do
 		for kind in image headers; do
@@ -608,6 +657,84 @@ check_selection() {
 	grep -q "comes twice with different content" "$tmp/out" ||
 		{ cat "$tmp/out"; fail "build stopped for another reason than the conflict"; }
 	echo "The same package version with other content: build stops"
+	rm -rf "$tmp"
+}
+
+# From the output of a site check that stopped: what it stopped at, and
+# the lines it got without expecting them.
+stopped_at() { # <output file>
+	sed -n 's/^FAIL: //p' "$1"
+}
+unexpected() { # <output file>
+	comm -13 <(sed -n '/^expected:$/,/^got:$/s/^  //p' "$1" | sort) <(sed -n '/^got:$/,$s/^  //p' "$1" | sort)
+}
+package_versions() { # <package files>: "<package> <version>" of each, sorted
+	local f
+	for f in "$@"; do
+		echo "$(dpkg-deb -f "$f" Package) $(dpkg-deb -f "$f" Version)"
+	done | sort
+}
+
+# The site check on a signed repository that keeps a kernel of an earlier
+# repository. Stand-ins make the earlier repository: two older kernel
+# versions with their meta packages, and a headers package of a version
+# that no kernel has. The check passes with the earlier repository named,
+# also once that repository holds the kernel packages given to build, as
+# the published one does when only a support package changes. It stops
+# when the repository is not named, as the kept packages then come from
+# nowhere, and when a kept package is not the earlier repository's file.
+check_kept_kernels() { # <public key> <key folder> <passphrase>
+	local pub="$1" key_dir="$2" pass="$3" tmp image_deb flavour site kept v kind f
+	log "Checking the site check on a repository that keeps an earlier kernel"
+	tmp="$(mktemp -d)"
+	image_deb="$(ls "$PACKAGES_DIR"/linux-image-[0-9]*.deb | head -n 1)"
+	flavour="$(dpkg-deb -f "$image_deb" Package)"
+	flavour="${flavour#linux-image-*-}"
+	mkdir -p "$tmp/previous/pool/main" "$tmp/out"
+	for v in 6.12.100-1 6.12.110-1; do
+		for kind in image headers; do
+			standin "linux-$kind-${v%-*}-$flavour" "$v" "$tmp/previous/pool/main"
+			standin "linux-$kind-$flavour" "$v" "$tmp/previous/pool/main"
+		done
+	done
+	standin "linux-headers-6.12.120-$flavour" 6.12.120-1 "$tmp/previous/pool/main"
+	KEY_DIR="$key_dir" OUT_DIR="$tmp/out" PUBLIC_KEY="$pub" PREVIOUS_DIR="$tmp/previous" \
+		in_terminal "$pass" bash "$SELF" build >"$tmp/build.log" 2>&1 ||
+		{ cat "$tmp/build.log"; fail "build with an earlier repository failed"; }
+	site="$tmp/out/site"
+	kept="$(printf '%s\n' "linux-headers-6.12.110-$flavour 6.12.110-1" "linux-image-6.12.110-$flavour 6.12.110-1")"
+	expect "Packages in the repository that only the earlier repository gave" "$kept" \
+		"$(comm -23 <(package_versions "$site/$POOL_DIR"/*.deb) \
+			<({ package_versions "$PACKAGES_DIR"/*.deb "$SUPPORT_DIR"/*.deb; echo "$KEYRING_PACKAGE $KEYRING_VERSION"; } | sort))"
+
+	(PREVIOUS_DIR="$tmp/previous" check_site "$site" "$pub") >"$tmp/check.log" 2>&1 ||
+		{ cat "$tmp/check.log"; fail "the site check stopped on a repository that keeps a kernel of the earlier repository it was given"; }
+	grep -q -x -F "Kernel packages kept from the earlier repository, with SHA256: as expected" "$tmp/check.log" ||
+		{ cat "$tmp/check.log"; fail "the site check did not compare the kept kernel packages"; }
+	echo "With the earlier repository named: the site check passes, and compares the kept packages"
+
+	for f in "$PACKAGES_DIR"/*.deb; do
+		[ "$(dpkg-deb -f "$f" Package)" = linux-libc-dev ] || cp "$f" "$tmp/previous/pool/main/"
+	done
+	(PREVIOUS_DIR="$tmp/previous" check_site "$site" "$pub") >"$tmp/check.log" 2>&1 ||
+		{ cat "$tmp/check.log"; fail "the site check stopped once the earlier repository held the kernel packages given to build"; }
+	echo "With the kernel packages given to build in the earlier repository as well: the site check passes"
+
+	if (PREVIOUS_DIR="$tmp/none" check_site "$site" "$pub") >"$tmp/check.log" 2>&1; then
+		fail "the site check passed packages that neither build nor an earlier repository gave"
+	fi
+	expect "Without the earlier repository named, the site check stops at" "Packages in the repository" "$(stopped_at "$tmp/check.log")"
+	expect "The packages it did not expect" "$kept" "$(unexpected "$tmp/check.log")"
+
+	f="linux-image-6.12.110-${flavour}_6.12.110-1_arm64.deb"
+	standin "linux-image-6.12.110-$flavour" 6.12.110-1 "$tmp/previous/pool/main" "with other content"
+	if (PREVIOUS_DIR="$tmp/previous" check_site "$site" "$pub") >"$tmp/check.log" 2>&1; then
+		fail "the site check passed a kept package that is not the earlier repository's file"
+	fi
+	expect "With another file of a kept package in the earlier repository, the site check stops at" \
+		"Kernel packages kept from the earlier repository, with SHA256" "$(stopped_at "$tmp/check.log")"
+	expect "The file it did not expect" \
+		"linux-image-6.12.110-$flavour 6.12.110-1 $(sha256sum "$site/$POOL_DIR/$f" | cut -d' ' -f1)" "$(unexpected "$tmp/check.log")"
 	rm -rf "$tmp"
 }
 
@@ -696,6 +823,7 @@ cmd_test() {
 	check_apt "$site" "$pub"
 	if [ "${1:-}" != --site ]; then
 		PUBLIC_KEY="$pub" check_selection
+		check_kept_kernels "$pub" /tmp/t/key "$pass"
 	fi
 	echo "PASS"
 }
