@@ -28,7 +28,7 @@ import subprocess
 import sys
 import tempfile
 
-VERSION = "1.5"
+VERSION = "1.6"
 
 REQUEST = "/etc/uconsole-encrypt/request"
 CMDLINE_BEFORE = "/etc/uconsole-encrypt/cmdline.txt.before"
@@ -64,6 +64,13 @@ UNLOCK_NEEDS = [
     ("the backlight driver ocp8178_bl", "module", "kernel/drivers/video/backlight/ocp8178_bl"),
 ]
 ADIANTUM = ("Adiantum", "module", "kernel/crypto/adiantum")
+# The algorithms Adiantum is made of, by the names the kernel loads them
+# with (modprobe crypto-<name>) when it opens the system. Which modules
+# stand behind a name differs from one kernel version to the next, and a
+# kernel that has an algorithm built in, or does not use it by name, has
+# none: the kernel's modules.alias tells. Of the modules it names for an
+# algorithm, the initramfs needs one.
+ADIANTUM_PARTS = ["xchacha12", "aes", "nhpoly1305"]
 # What uconsole-encrypt's own script needs besides: the script and the
 # request, which also let it open the system until cryptroot has an entry
 # for it, and the tools and cipher of the encryption.
@@ -195,6 +202,20 @@ def lacking(files, builtin, needs):
     return missing
 
 
+def lacking_parts(files, aliases):
+    """The algorithms of Adiantum that the kernel has modules for, by its
+    modules.alias, while the initramfs's files hold none of them."""
+    # A module's name has _ where its file's name may have -.
+    held = {m.group(1).replace("-", "_") for m in (re.search(r"/([^/]+)\.ko(\.[a-z0-9]+)?$", f) for f in files) if m}
+    missing = []
+    for part in ADIANTUM_PARTS:
+        modules = sorted({m.replace("-", "_") for m in re.findall(rf"^alias crypto-{part} (\S+)$", aliases, re.M)})
+        if modules and not held.intersection(modules):
+            missing.append(f"Adiantum's {part} (" + ("the module " if len(modules) == 1 else "one of the modules ")
+                           + ", ".join(modules) + ")")
+    return missing
+
+
 def kernel_of(s, files, kernel):
     """The kernel release the initramfs belongs to."""
     if kernel:
@@ -237,21 +258,23 @@ def check_initramfs(s, path, kernel=None):
     files = out.splitlines()
     release = kernel_of(s, files, kernel)
     builtin = set((s.read(f"/usr/lib/modules/{release}/modules.builtin") or "").split())
+    aliases = s.read(f"/usr/lib/modules/{release}/modules.alias") or ""
     root_arg = next((w for w in (s.read(CMDLINE) or "").split() if w.startswith("root=")), "")
     details = [f"{path}: {len(files)} files, for the kernel {release}", f"{CMDLINE}: {root_arg or 'no root='}"]
     problems = []
     if root_arg not in {f"root=UUID={fs_uuid}"} | ({f"root={source}"} if encrypted else set()):
         problems.append(f"{CMDLINE} starts the system from {root_arg or 'no root='}, not from root=UUID={fs_uuid}")
     if not encrypted:
-        lacks = lacking(files, builtin, UNLOCK_NEEDS + ENCRYPT_NEEDS)
+        lacks = lacking(files, builtin, UNLOCK_NEEDS + ENCRYPT_NEEDS) + lacking_parts(files, aliases)
         if lacks:
             problems.append(f"{path} lacks " + ", ".join(lacks))
         if problems:
             return "problem", "the next start cannot encrypt the system: " + "; ".join(problems), details
         return "ok", "the next start encrypts the system", details
     name = source[len("/dev/mapper/"):]
-    cipher = (mapping(s, name) or {}).get("cipher", "")
-    lacks = lacking(files, builtin, UNLOCK_NEEDS + ([ADIANTUM] if "adiantum" in cipher else []))
+    lacks = lacking(files, builtin, UNLOCK_NEEDS)
+    if "adiantum" in (mapping(s, name) or {}).get("cipher", ""):
+        lacks += lacking(files, builtin, [ADIANTUM]) + lacking_parts(files, aliases)
     targets = cryptroot_targets(s, path)
     details.append("its cryptroot opens " + (", ".join(targets) or "nothing"))
     own = not lacking(files, builtin, ENCRYPT_NEEDS[:2])

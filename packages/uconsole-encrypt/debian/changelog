@@ -1,3 +1,23 @@
+uconsole-encrypt (1.6) kali; urgency=medium
+
+  * The initramfs hook asks for the modules of Adiantum's algorithms by
+    the algorithms' names (crypto-xchacha12, crypto-aes,
+    crypto-nhpoly1305), which modprobe turns into the modules of the
+    kernel that the initramfs is built for. It named the modules of
+    Linux 6.12. Linux 7.3 has one module of another name for XChaCha12,
+    AES built in, and NHPoly1305 in a library that Adiantum's module
+    depends on. With MODULES=most in initramfs.conf, the default,
+    cryptsetup's hook adds every crypto module and nothing was missing.
+    With MODULES=dep or list, where only the hooks choose the crypto
+    modules, the initramfs of Linux 7.3 lacked the module for XChaCha12,
+    which opening the encrypted system needs.
+  * "uconsole-encrypt --check-initramfs", which also runs after every
+    initramfs build and at the end of --start, checks that the initramfs
+    holds a module for each of these algorithms that the kernel has
+    modules for. It looked for Adiantum's own module only.
+
+ -- Gabor Somogyi <18561820+gaborgsomogyi@users.noreply.github.com>  Fri, 25 Dec 2026 20:30:00 +0000
+
 uconsole-encrypt (1.5) kali; urgency=medium
 
   * The encrypting start shows cryptsetup's progress on the console: the

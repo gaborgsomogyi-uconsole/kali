@@ -142,9 +142,20 @@ How it works:
   and after the encryption, turns the text console the way the desktop
   turns the screen (`fbcon=rotate:1`) so the questions read the right way
   up, and rebuilds the initramfs. It checks that the new initramfs holds
-  the script, the request, cryptsetup, resize2fs, dm-crypt, Adiantum, and
-  the display driver, panel and backlight for the prompt, and undoes
-  everything when it does not.
+  the script, the request, cryptsetup, resize2fs, dm-crypt, Adiantum with
+  its algorithms, and the display driver, panel and backlight for the
+  prompt, and undoes everything when it does not.
+- The initramfs hook adds the tools, dm-crypt, Adiantum and the display
+  modules by name, which keeps them with `MODULES=dep` or `list` in
+  `initramfs.conf`; with the default, `MODULES=most`, cryptsetup's own
+  hook adds every crypto module. The algorithms Adiantum is made of
+  (XChaCha12, AES, NHPoly1305) the kernel loads by name when it opens the
+  system, `crypto-xchacha12` for one, and the hook asks modprobe for those
+  names: which modules stand behind them differs between kernel versions.
+  Linux 6.12 has two modules for each; Linux 7.3 has one for XChaCha12,
+  AES built in, and NHPoly1305 in a library that Adiantum's module depends
+  on. `--check-initramfs` wants one module in the initramfs for each
+  algorithm that the kernel's `modules.alias` names modules for.
 - At the start, uconsole-encrypt's local-top script in the initramfs
   runs before cryptsetup's own (`cryptroot`). It works only on the device
   the system was on at `--start`, and only if that still holds the same
@@ -326,18 +337,21 @@ give the same package byte for byte. Then:
 - **uconsole-encrypt:** its control fields, dependencies and files, which
   are the ones in [uconsole-encrypt](uconsole-encrypt); installing it
   rebuilds the initramfs (its trigger); the initramfs hook, run with
-  stand-in hook functions, adds the tools and modules, and the request of
-  `--start` only when there is one; the command's tests pass, run on the
-  program as the package installs it. The encryption itself is tested in
-  the privileged container (see [Building](#building)).
+  stand-in hook functions, adds the tools, the modules and Adiantum's
+  algorithms by name, and the request of `--start` only when there is
+  one; the command's tests pass, run on the program as the package
+  installs it. The encryption itself is tested in the privileged
+  container (see [Building](#building)).
 
 The image build checks the installed result: `/usr/bin/pinctrl` comes
 from the `pinctrl` package, `systemctl` reports `uconsole-audio.service`
 and `uconsole-encrypt.service` as enabled, the initramfs that the next
-start loads holds what uconsole-encrypt needs, and
-`uconsole-check --static` finds no problem. The apt
-repository's `upgrade-test` installs the packages on an existing image
-from the repository and checks the same.
+start loads holds what uconsole-encrypt needs and gives modprobe the
+modules of its cipher, and `uconsole-check --static` finds no problem.
+The apt repository's `upgrade-test` installs the packages on an existing
+image from the repository and checks the same; it also builds an
+initramfs with only the modules that the hooks ask for, for the old and
+the new kernel, and checks the cipher's modules in each.
 
 The build log's warning lines are listed in `warnings.txt` in the output
 folder. pinctrl's build has one kind, about the build environment rather

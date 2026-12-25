@@ -9,7 +9,8 @@ root/: the request of --start goes in when it exists, and on an encrypted
 system cryptroot's crypttab gets the entries of /etc/crypttab, as the real
 hooks do. lsinitramfs and unmkinitramfs show what it built. Every test
 states the exit code, the output, the files after the command and the
-commands it ran, exactly.
+commands it ran, exactly. The files under /sys and the kernel's files
+under /usr/lib/modules are the system's own, which the command only reads.
 
 Usage: run-tests.py <uconsole-encrypt program>
 """
@@ -32,8 +33,10 @@ CMDLINE_NEW = (f"console=serial0,115200 console=tty1 root=UUID={FS_UUID} rootfst
 CRYPTTAB = "# <target name>\t<source device>\t\t<key file>\t<options>\n"
 REQUEST = (f"DEVICE=/dev/mmcblk0p2\nSOURCE=PARTUUID={PARTUUID}\nFS_UUID={FS_UUID}\nNAME=root_crypt\n"
            "CIPHER=xchacha12,aes-adiantum-plain64\nKEY_SIZE=256\nSECTOR_SIZE=4096\n")
-MODULES = "usr/lib/modules/6.12.123-uconsole-rpi-v8/kernel/"
-# The files of a uConsole's initramfs that uconsole-encrypt looks for.
+RELEASE = "6.12.123-uconsole-rpi-v8"
+MODULES = f"usr/lib/modules/{RELEASE}/kernel/"
+# The files of a uConsole's initramfs that uconsole-encrypt looks for. Linux
+# 6.12 has two modules for each algorithm that Adiantum is made of.
 INITRAMFS = {
     "script": "scripts/local-top/uconsole-encrypt",
     "cryptsetup": "usr/sbin/cryptsetup",
@@ -42,9 +45,56 @@ INITRAMFS = {
     "dumpe2fs": "usr/sbin/dumpe2fs",
     "dm-crypt": MODULES + "drivers/md/dm-crypt.ko.xz",
     "adiantum": MODULES + "crypto/adiantum.ko.xz",
+    "chacha-neon": MODULES + "arch/arm64/crypto/chacha-neon.ko.xz",
+    "chacha-generic": MODULES + "crypto/chacha_generic.ko.xz",
+    "aes-arm64": MODULES + "arch/arm64/crypto/aes-arm64.ko.xz",
+    "aes-generic": MODULES + "crypto/aes_generic.ko.xz",
+    "nhpoly1305-neon": MODULES + "arch/arm64/crypto/nhpoly1305-neon.ko.xz",
+    "nhpoly1305": MODULES + "crypto/nhpoly1305.ko.xz",
     "vc4": MODULES + "drivers/gpu/drm/vc4/vc4.ko.xz",
     "panel": MODULES + "drivers/gpu/drm/panel/panel-cwu50.ko.xz",
     "backlight": MODULES + "drivers/video/backlight/ocp8178_bl.ko.xz",
+}
+# What modules.alias of the uConsole's kernel 6.12.123 says of Adiantum and
+# its algorithms, between two of its other lines.
+ALIASES = """# Aliases extracted from modules themselves.
+alias crypto-xchacha12-neon chacha_neon
+alias crypto-xchacha12 chacha_neon
+alias crypto-nhpoly1305-neon nhpoly1305_neon
+alias crypto-nhpoly1305 nhpoly1305_neon
+alias crypto-aes aes_arm64
+alias crypto-adiantum adiantum
+alias crypto-nhpoly1305-generic nhpoly1305
+alias crypto-nhpoly1305 nhpoly1305
+alias crypto-aes-generic aes_generic
+alias crypto-aes aes_generic
+alias crypto-xchacha12-generic chacha_generic
+alias crypto-xchacha12 chacha_generic
+alias of:N*T*Ccw,cwu50C* panel_cwu50
+"""
+# The same of its kernel 7.3.10, which has one module for XChaCha12, AES
+# built in, and NHPoly1305 in a library that Adiantum's module depends on.
+RELEASE_73 = "7.3.10-uconsole-rpi-v8"
+MODULES_73 = f"usr/lib/modules/{RELEASE_73}/kernel/"
+ALIASES_73 = """# Aliases extracted from modules themselves.
+alias crypto-adiantum adiantum
+alias crypto-xchacha12-lib chacha
+alias crypto-xchacha12 chacha
+alias of:N*T*Ccw,cwu50C* panel_cwu50
+"""
+INITRAMFS_73 = {
+    "script": "scripts/local-top/uconsole-encrypt",
+    "cryptsetup": "usr/sbin/cryptsetup",
+    "askpass": "usr/lib/cryptsetup/askpass",
+    "resize2fs": "usr/sbin/resize2fs",
+    "dumpe2fs": "usr/sbin/dumpe2fs",
+    "dm-crypt": MODULES_73 + "drivers/md/dm-crypt.ko.xz",
+    "adiantum": MODULES_73 + "crypto/adiantum.ko.xz",
+    "chacha": MODULES_73 + "crypto/chacha.ko.xz",
+    "libnh": MODULES_73 + "lib/crypto/libnh.ko.xz",
+    "vc4": MODULES_73 + "drivers/gpu/drm/vc4/vc4.ko.xz",
+    "panel": MODULES_73 + "drivers/gpu/drm/panel/panel-cwu50.ko.xz",
+    "backlight": MODULES_73 + "drivers/video/backlight/ocp8178_bl.ko.xz",
 }
 BENCHMARK = """# Tests are approximate using memory only (no storage IO).
 #            Algorithm |       Key |      Encryption |      Decryption
@@ -105,7 +155,7 @@ if args[0] == "benchmark":
         sys.exit(1)
 elif args[0] == "status":
     if state["encrypted"] and args[1] == "root_crypt":
-        sys.stdout.write(STATUS)
+        sys.stdout.write(STATUS.replace("xchacha12,aes-adiantum-plain64", state["cipher"]))
     else:
         print(f"/dev/mapper/{args[1]} is inactive.")
         sys.exit(4)
@@ -160,10 +210,12 @@ class TestSystem:
             "/sys/class/power_supply/axp22x-ac/online": "1\n",
             "/sys/class/power_supply/axp20x-battery/capacity": "100\n",
             "/sys/class/block/mmcblk0p2/size": "124211167\n",
+            f"/usr/lib/modules/{RELEASE}/modules.alias": ALIASES,
+            f"/usr/lib/modules/{RELEASE_73}/modules.alias": ALIASES_73,
         }
         self.state = {"root": ["/dev/mmcblk0p2", "ext4", FS_UUID], "partuuid": PARTUUID, "free": 44659187712,
                       "benchmark": True, "encrypted": False, "in_progress": False, "update_fails": False,
-                      "initramfs_lacks": []}
+                      "initramfs_lacks": [], "cipher": "xchacha12,aes-adiantum-plain64"}
         self.euid = 0
         # The initramfs before the command runs: its files and cryptroot's entries.
         self.initramfs = {"files": list(INITRAMFS.values()), "crypttab": ""}
@@ -234,7 +286,7 @@ def run(system, *args, answer=None):
             for n in names:
                 full = os.path.join(d, n)
                 rel = full[len(root):].replace(os.sep, "/")
-                if rel.startswith("/sys/"):
+                if rel.startswith(("/sys/", "/usr/lib/modules/")):
                     continue
                 with open(full, encoding="utf-8") as f:
                     files[rel] = f.read()
@@ -389,6 +441,20 @@ def main():
              "\nUndoing it.\nuconsole-encrypt: Nothing changed.\n",
              plain_files(), [UPDATE, "lsinitramfs /boot/firmware/initramfs8", UPDATE,
                              "lsinitramfs /boot/firmware/initramfs8"])
+    no_chacha = TestSystem()
+    no_chacha.state["initramfs_lacks"] = ["chacha-neon", "chacha-generic"]
+    case("--start undone when the initramfs lacks both of the kernel's modules for XChaCha12",
+         run(no_chacha, "--start", "--yes"), 1, PLAN + REBUILD + REBUILD,
+         "Setting up failed: the next start cannot encrypt the system: /boot/firmware/initramfs8 lacks Adiantum's "
+         "xchacha12 (one of the modules chacha_generic, chacha_neon).\nUndoing it.\nuconsole-encrypt: Nothing "
+         "changed.\n", plain_files(), [UPDATE, "lsinitramfs /boot/firmware/initramfs8", UPDATE,
+                                      "lsinitramfs /boot/firmware/initramfs8"])
+    one_each = TestSystem()
+    one_each.state["initramfs_lacks"] = ["chacha-neon", "aes-generic", "nhpoly1305-neon"]
+    case("--start with one of the kernel's two modules for each algorithm of Adiantum",
+         run(one_each, "--start", "--yes"), 0,
+         PLAN + REBUILD + "Set up. Restart the uConsole to encrypt it: sudo reboot\n", "", set_up_files(),
+         [UPDATE, "lsinitramfs /boot/firmware/initramfs8"])
     broken = TestSystem()
     broken.state["update_fails"] = True
     case("--start when update-initramfs fails", run(broken, "--start", "--yes"), 1,
@@ -455,7 +521,7 @@ def main():
           "/etc/uconsole-encrypt/request": REQUEST}, [UPDATE], modes={"/etc/uconsole-encrypt/request": 0o600})
 
     # --check-initramfs, also run by update-initramfs after each build.
-    release = "6.12.123-uconsole-rpi-v8"
+    release = RELEASE
     head = (f"  /boot/firmware/initramfs8: {{n}} files, for the kernel {release}\n"
             f"  /boot/firmware/cmdline.txt: root=UUID={FS_UUID}\n")
     case("--check-initramfs on an unencrypted system", run(TestSystem(), "--check-initramfs"), 0,
@@ -476,9 +542,8 @@ def main():
                             "crypttab": entry}
         return system
 
-    def unlocked_files(cmdline=CMDLINE_NEW, builtin=""):
-        return {"/boot/firmware/cmdline.txt": cmdline, "/etc/crypttab": CRYPTTAB + entry,
-                f"/usr/lib/modules/{release}/modules.builtin": builtin}
+    def unlocked_files(cmdline=CMDLINE_NEW):
+        return {"/boot/firmware/cmdline.txt": cmdline, "/etc/crypttab": CRYPTTAB + entry}
 
     checked = ["lsinitramfs /boot/firmware/initramfs8", "unmkinitramfs /boot/firmware/initramfs8 <folder>"]
     case("--check-initramfs on the encrypted system", run(unlocking(), "--check-initramfs"), 0,
@@ -488,7 +553,7 @@ def main():
     case("--check-initramfs takes a module built into the kernel",
          run(unlocking(lacks=("panel",), builtin=builtin_panel), "--check-initramfs"), 0,
          "ok: the next start unlocks the system\n" + head.format(n=len(INITRAMFS))
-         + "  its cryptroot opens root_crypt\n", "", unlocked_files(builtin=builtin_panel), checked)
+         + "  its cryptroot opens root_crypt\n", "", unlocked_files(), checked)
     case("--check-initramfs without the panel driver", run(unlocking(lacks=("panel",)), "--check-initramfs"), 1,
          "problem: the next start cannot unlock the system: /boot/firmware/initramfs8 lacks the panel driver "
          "panel-cwu50\n" + head.format(n=len(INITRAMFS)) + "  its cryptroot opens root_crypt\n", "",
@@ -511,6 +576,69 @@ def main():
          f"uconsole-encrypt: with {new_initrd}, the next start cannot unlock the system: {new_initrd} lacks the "
          "panel driver panel-cwu50, Adiantum.\nuconsole-encrypt: Find out why with: sudo uconsole-check\n\n",
          unlocked_files(), [f"lsinitramfs {new_initrd}", f"unmkinitramfs {new_initrd} <folder>"])
+
+
+    # The algorithms of Adiantum, which a kernel has other modules for than
+    # the next one.
+    case("--check-initramfs with one of the kernel's two modules for each algorithm of Adiantum",
+         run(unlocking(lacks=("chacha-generic", "aes-arm64", "nhpoly1305")), "--check-initramfs"), 0,
+         "ok: the next start unlocks the system\n" + head.format(n=len(INITRAMFS) - 2)
+         + "  its cryptroot opens root_crypt\n", "", unlocked_files(), checked)
+    case("--check-initramfs without the kernel's modules for the algorithms of Adiantum",
+         run(unlocking(lacks=("chacha-neon", "chacha-generic", "aes-arm64", "aes-generic", "nhpoly1305-neon",
+                              "nhpoly1305")), "--check-initramfs"), 1,
+         "problem: the next start cannot unlock the system: /boot/firmware/initramfs8 lacks Adiantum's xchacha12 "
+         "(one of the modules chacha_generic, chacha_neon), Adiantum's aes (one of the modules aes_arm64, "
+         "aes_generic), Adiantum's nhpoly1305 (one of the modules nhpoly1305, nhpoly1305_neon)\n"
+         + head.format(n=len(INITRAMFS) - 5) + "  its cryptroot opens root_crypt\n", "", unlocked_files(), checked)
+
+    def unlocking_73(lacks=()):
+        system = unlocking()
+        system.initramfs["files"] = [f for k, f in INITRAMFS_73.items() if k not in lacks] + ["cryptroot/crypttab"]
+        return system
+
+    head_73 = (f"  {{path}}: {{n}} files, for the kernel {RELEASE_73}\n"
+               f"  /boot/firmware/cmdline.txt: root=UUID={FS_UUID}\n  its cryptroot opens root_crypt\n")
+    case("--check-initramfs for a kernel with one module for XChaCha12 and none for AES and NHPoly1305",
+         run(unlocking_73(), "--check-initramfs"), 0,
+         "ok: the next start unlocks the system\n"
+         + head_73.format(path="/boot/firmware/initramfs8", n=len(INITRAMFS_73) + 1), "", unlocked_files(), checked)
+    case("--check-initramfs for that kernel without its module for XChaCha12",
+         run(unlocking_73(lacks=("chacha",)), "--check-initramfs"), 1,
+         "problem: the next start cannot unlock the system: /boot/firmware/initramfs8 lacks Adiantum's xchacha12 "
+         "(the module chacha)\n" + head_73.format(path="/boot/firmware/initramfs8", n=len(INITRAMFS_73)), "",
+         unlocked_files(), checked)
+    longer_name = unlocking_73()
+    longer_name.files[f"/usr/lib/modules/{RELEASE_73}/modules.alias"] = ALIASES_73 + "alias crypto-aes-ce aes_ce_cipher\n"
+    case("--check-initramfs takes a module for a longer name as none for the algorithm",
+         run(longer_name, "--check-initramfs"), 0,
+         "ok: the next start unlocks the system\n"
+         + head_73.format(path="/boot/firmware/initramfs8", n=len(INITRAMFS_73) + 1), "", unlocked_files(), checked)
+    new_initrd_73 = f"/boot/initrd.img-{RELEASE_73}"
+    hook_args_73 = ("--check-initramfs", new_initrd_73, "--kernel", RELEASE_73, "--hook")
+    hook_calls_73 = [f"lsinitramfs {new_initrd_73}", f"unmkinitramfs {new_initrd_73} <folder>"]
+    case("the update-initramfs hook says nothing of a new kernel's initramfs that holds its module for XChaCha12",
+         run(unlocking_73(), *hook_args_73), 0, "", "", unlocked_files(), hook_calls_73)
+    case("the update-initramfs hook warns of a new kernel's initramfs without its module for XChaCha12",
+         run(unlocking_73(lacks=("chacha",)), *hook_args_73), 0, "",
+         "\nuconsole-encrypt: WARNING: DO NOT RESTART THE UCONSOLE until this is cleared up:\n"
+         f"uconsole-encrypt: with {new_initrd_73}, the next start cannot unlock the system: {new_initrd_73} lacks "
+         "Adiantum's xchacha12 (the module chacha).\nuconsole-encrypt: Find out why with: sudo uconsole-check\n\n",
+         unlocked_files(), hook_calls_73)
+    other_cipher = unlocking(lacks=("adiantum", "chacha-neon", "chacha-generic"))
+    other_cipher.state["cipher"] = "aes-xts-plain64"
+    case("--check-initramfs on a system encrypted with another cipher wants nothing of Adiantum",
+         run(other_cipher, "--check-initramfs"), 0,
+         "ok: the next start unlocks the system\n" + head.format(n=len(INITRAMFS) - 2)
+         + "  its cryptroot opens root_crypt\n", "", unlocked_files(), checked)
+    waiting_73 = TestSystem().pending()
+    waiting_73.initramfs["files"] = [f for k, f in INITRAMFS_73.items() if k != "chacha"] + ["etc/uconsole-encrypt/request"]
+    case("--check-initramfs after --start, for that kernel without its module for XChaCha12",
+         run(waiting_73, "--check-initramfs"), 1,
+         "problem: the next start cannot encrypt the system: /boot/firmware/initramfs8 lacks Adiantum's xchacha12 "
+         f"(the module chacha)\n  /boot/firmware/initramfs8: {len(INITRAMFS_73)} files, for the kernel {RELEASE_73}\n"
+         f"  /boot/firmware/cmdline.txt: root=UUID={FS_UUID}\n", "", set_up_files(),
+         ["lsinitramfs /boot/firmware/initramfs8"])
 
     if FAILED:
         print(f"{len(FAILED)} tests failed: " + ", ".join(FAILED))

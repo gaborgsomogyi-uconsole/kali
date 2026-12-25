@@ -1125,12 +1125,59 @@ if [ "$AUDIO_STATE" != enabled ]; then
 	exit 1
 fi
 echo "/usr/bin/pinctrl comes from the pinctrl package; systemctl says uconsole-audio.service is enabled"
+
+# What the kernel loads for Adiantum, uconsole-encrypt's cipher, when it
+# opens an encrypted system: Adiantum's module and the modules of its
+# algorithms, each by the name the kernel asks modprobe for. Which modules
+# stand behind a name differs between kernel versions, and a kernel has
+# none for an algorithm that it has built in or does not use by name.
+# modprobe, working on the unpacked initramfs as it does at a start, has
+# to find a module there for each name that it finds one for in the
+# kernel's own module tree.
+check_cipher_modules() { # <initramfs, by its path in the image>, for the kernel KREL in MNT
+	local unpacked=/tmp/initramfs-cipher-check root name system inside known bad=0
+	local module='s#^insmod [^ ]*/([^/ ]+)\.ko[^/ ]*( .*)?$#\1#p'
+	rm -rf "$MNT$unpacked"
+	mkdir -p "$MNT$unpacked"
+	if ! chroot "$MNT" unmkinitramfs "$1" "$unpacked"; then
+		echo "$1 cannot be unpacked" >&2
+		rm -rf "$MNT$unpacked"
+		return 1
+	fi
+	root="$unpacked"
+	[ ! -d "$MNT$unpacked/main" ] || root="$unpacked/main"
+	for name in crypto-adiantum crypto-xchacha12 crypto-aes crypto-nhpoly1305; do
+		system="$(chroot "$MNT" modprobe -S "$KREL" --show-depends "$name" 2>/dev/null || true)"
+		if grep -q '^insmod ' <<<"$system"; then
+			inside="$(chroot "$MNT" modprobe -d "$root" -S "$KREL" --show-depends "$name" 2>/dev/null |
+				sed -n -E "$module" | sort -u | tr '\n' ' ' || true)"
+			if [ -n "$inside" ]; then
+				echo "  $name: ${inside% }"
+			else
+				known="$(sed -n -E "$module" <<<"$system" | sort -u | tr '\n' ' ')"
+				echo "$1 gives modprobe no module for $name; $KREL has ${known% }" >&2
+				bad=1
+			fi
+		elif grep -q '^builtin ' <<<"$system"; then
+			echo "  $name: built into the kernel"
+		elif [ "$name" = crypto-adiantum ]; then
+			echo "$KREL has no Adiantum: modprobe finds nothing for $name" >&2
+			bad=1
+		else
+			echo "  $name: no module in $KREL"
+		fi
+	done
+	rm -rf "$MNT$unpacked"
+	return "$bad"
+}
+
 # uconsole-encrypt's initramfs hook, run by update-initramfs with Kali's
 # initramfs-tools and the uConsole kernel, puts into the initramfs that
 # the next start loads what an encryption at that start needs: its script,
-# resize2fs, dumpe2fs, cryptsetup, dm-crypt, Adiantum, and the display
-# driver, panel and backlight that show the passphrase prompt. Its service,
-# which finishes an encryption, starts at boot.
+# resize2fs, dumpe2fs, cryptsetup, dm-crypt, Adiantum with the modules of
+# its algorithms, and the display driver, panel and backlight that show
+# the passphrase prompt. Its service, which finishes an encryption, starts
+# at boot.
 ENCRYPT_STATE="$(chroot "$MNT" systemctl --root=/ is-enabled uconsole-encrypt.service 2>&1 || true)"
 if [ "$ENCRYPT_STATE" != enabled ]; then
 	echo "systemctl says uconsole-encrypt.service is '$ENCRYPT_STATE', not enabled" >&2
@@ -1145,6 +1192,8 @@ for f in scripts/local-top/uconsole-encrypt usr/sbin/resize2fs usr/sbin/dumpe2fs
 		exit 1
 	fi
 done
+echo "What modprobe finds in /boot/firmware/initramfs8 for Adiantum:"
+check_cipher_modules /boot/firmware/initramfs8 || exit 1
 echo "systemctl says uconsole-encrypt.service is enabled; /boot/firmware/initramfs8 holds what uconsole-encrypt needs"
 
 # Every file raspi-firmware's hooks manage in /boot/firmware must be

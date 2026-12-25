@@ -685,8 +685,11 @@ copy_exec /usr/sbin/e2fsck
 copy_exec /usr/sbin/resize2fs
 copy_exec /usr/sbin/dumpe2fs
 copy_exec /usr/sbin/blkid
-manual_add_modules dm_crypt adiantum chacha_neon nhpoly1305_neon aes_arm64 algif_skcipher
+manual_add_modules dm_crypt adiantum algif_skcipher
 manual_add_modules vc4 panel_cwu50 ocp8178_bl
+manual_add_modules crypto-xchacha12
+manual_add_modules crypto-aes
+manual_add_modules crypto-nhpoly1305
 EOF
 )"
 [ ! -e /etc/uconsole-encrypt ] || fail "/etc/uconsole-encrypt exists in the build container"

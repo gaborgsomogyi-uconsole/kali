@@ -14,6 +14,9 @@
 #    over to it (carried out);
 #  - apt autoremove leaves the old kernel installed, to go back to
 #    (simulated);
+#  - where uconsole-encrypt is installed, an initramfs with only the
+#    modules that the hooks ask for (MODULES=list) lets each installed
+#    kernel load what it needs for Adiantum, uconsole-encrypt's cipher;
 #  - the old kernel is purged and raspi-firmware reinstalled;
 #  - the support packages install from the repository.
 # After each kernel step /boot/firmware has to hold the new kernel, and
@@ -28,7 +31,8 @@
 #                         with --published, the copy of the repository that
 #                         is published at REPO_URL, from where apt gets it
 #   /src                  this directory (apt/), for repo.env
-#   /s/kali-build-cm4.sh  the image build script, for its /boot/firmware check
+#   /s/kali-build-cm4.sh  the image build script, for its checks of
+#                         /boot/firmware and of the cipher's modules
 #   /build                the build volume, for the overlay
 #
 # Usage: upgrade-test.sh /w/<image file> [--published]
@@ -112,10 +116,13 @@ cp -L /etc/resolv.conf "$R/etc/resolv.conf"
 printf '#!/bin/sh\nexit 101\n' >"$R/usr/sbin/policy-rc.d"
 chmod +x "$R/usr/sbin/policy-rc.d"
 
-# The image build's /boot/firmware check, as it is in kali-build-cm4.sh.
-sed -n '/^check_boot_firmware() {/,/^}/p' /s/kali-build-cm4.sh >/tmp/check_boot_firmware.sh
+# The image build's checks of /boot/firmware and of the cipher's modules in
+# an initramfs, as they are in kali-build-cm4.sh.
+sed -n -e '/^check_boot_firmware() {/,/^}/p' -e '/^check_cipher_modules() {/,/^}/p' /s/kali-build-cm4.sh >/tmp/image-checks.sh
+grep -q '^check_boot_firmware() {' /tmp/image-checks.sh && grep -q '^check_cipher_modules() {' /tmp/image-checks.sh ||
+	fail "kali-build-cm4.sh lacks one of its checks, check_boot_firmware and check_cipher_modules"
 # shellcheck source=/dev/null
-. /tmp/check_boot_firmware.sh
+. /tmp/image-checks.sh
 MNT="$R"
 
 # The newest kernel in the repository.
@@ -351,6 +358,28 @@ compiler_check "$NEW_KREL"
 # to go back to.
 simulate apt-get -s autoremove
 expect "What apt autoremove does to the kernel packages" "" "$(kernel_actions)"
+
+echo "== The disk encryption's cipher in an initramfs of the hooks alone =="
+# With MODULES=list an initramfs holds the modules that the hooks ask for,
+# as with MODULES=dep, and none of the crypto modules that MODULES=most
+# adds wholesale: uconsole-encrypt's hook then has to bring what each
+# installed kernel loads for Adiantum, its cipher.
+ENCRYPT_VERSION="$(chroot "$R" dpkg-query -W -f '${db:Status-Abbrev} ${Version}' uconsole-encrypt 2>/dev/null | sed -n 's/^ii  *//p' || true)"
+if [ -n "$ENCRYPT_VERSION" ]; then
+	cp -a "$R/etc/initramfs-tools" "$R/tmp/initramfs-list"
+	mkdir -p "$R/tmp/initramfs-list/conf.d"
+	echo MODULES=list >"$R/tmp/initramfs-list/conf.d/zz-modules-list"
+	for krel in "$OLD_KREL" "$NEW_KREL"; do
+		chroot "$R" mkinitramfs -d /tmp/initramfs-list -o "/tmp/initramfs-list-$krel.img" "$krel" ||
+			fail "mkinitramfs failed for $krel with MODULES=list"
+		echo "With uconsole-encrypt $ENCRYPT_VERSION, what modprobe finds in the initramfs of $krel:"
+		KREL="$krel" check_cipher_modules "/tmp/initramfs-list-$krel.img" ||
+			fail "with only the modules the hooks ask for, the initramfs of $krel cannot open a system encrypted with Adiantum"
+	done
+	rm -rf "$R/tmp/initramfs-list" "$R/tmp"/initramfs-list-*.img
+else
+	echo "uconsole-encrypt is not installed: nothing to check"
+fi
 
 echo "== Removing the old kernel =="
 apt_get purge -y "linux-image-$OLD_KREL" "linux-headers-$OLD_KREL"

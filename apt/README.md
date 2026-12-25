@@ -187,17 +187,21 @@ install the new kernel, together with the repository's version of each
 installed package that the new kernel breaks, and `apt-get upgrade` keeps
 it back; installing the meta packages installs it without removing any
 package; DKMS builds every module for it without a warning about the
-compiler or pahole; `apt autoremove` leaves the old kernel installed; and
-`/boot/firmware` holds the new kernel after the install, after the old
-kernel is purged and after raspi-firmware is reinstalled. A released image
-has the meta packages of its release; on an image without them, stand-ins
-take their place for the `apt upgrade` checks. Then it installs the
-support packages from the repository, without removing any package, and
-checks that `/usr/bin/pinctrl` belongs to the `pinctrl` package and that
-`systemctl` reports `uconsole-audio.service` as enabled. With
-`--published`, it gets the keyring package from the published repository,
-as a uConsole does, checks that it is the file of the copy that `--site`
-names, and installs the kernel from the published repository.
+compiler or pahole; `apt autoremove` leaves the old kernel installed;
+where uconsole-encrypt is installed, an initramfs built with only the
+modules that the hooks ask for (`MODULES=list`) gives modprobe, for the
+old and for the new kernel, a module for every algorithm of its cipher
+that the kernel has one for; and `/boot/firmware` holds the new kernel
+after the install, after the old kernel is purged and after raspi-firmware
+is reinstalled. A released image has the meta packages of its release; on
+an image without them, stand-ins take their place for the `apt upgrade`
+checks. Then it installs the support packages from the repository, without
+removing any package, and checks that `/usr/bin/pinctrl` belongs to the
+`pinctrl` package and that `systemctl` reports `uconsole-audio.service` as
+enabled. With `--published`, it gets the keyring package from the
+published repository, as a uConsole does, checks that it is the file of
+the copy that `--site` names, and installs the kernel from the published
+repository.
 
 These messages in the `upgrade-test` log come from the test, not from the
 packages:

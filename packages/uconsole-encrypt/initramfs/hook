@@ -24,13 +24,22 @@ copy_exec /usr/sbin/resize2fs
 copy_exec /usr/sbin/dumpe2fs
 copy_exec /usr/sbin/blkid
 
-# dm-crypt and the Adiantum cipher with the NEON versions of its parts,
-# and the uConsole's display driver, panel and backlight, so that the
-# passphrase prompt shows on its screen. MODULES=most adds them as well;
-# these keep them with MODULES=dep. Modules a kernel lacks are skipped:
-# "uconsole-encrypt --start" checks that the initramfs holds them.
-manual_add_modules dm_crypt adiantum chacha_neon nhpoly1305_neon aes_arm64 algif_skcipher
+# dm-crypt and the Adiantum cipher, and the uConsole's display driver,
+# panel and backlight, so that the passphrase prompt shows on its screen.
+# MODULES=most adds them as well; these keep them with MODULES=dep.
+manual_add_modules dm_crypt adiantum algif_skcipher
 manual_add_modules vc4 panel_cwu50 ocp8178_bl
+
+# The algorithms Adiantum is made of, which the kernel loads by these
+# names when it opens the system: modprobe turns each name into the
+# modules that this kernel has for it, which differ from one kernel
+# version to the next. A kernel that has an algorithm built in, or does
+# not use it by name, has no module for it; each name gets a call of its
+# own, so that such a name cannot keep the others out.
+# "uconsole-encrypt --check-initramfs" checks what the initramfs holds.
+for algorithm in xchacha12 aes nhpoly1305; do
+	manual_add_modules "crypto-$algorithm"
+done
 
 if [ -f /etc/uconsole-encrypt/request ]; then
 	mkdir -p "$DESTDIR/etc/uconsole-encrypt"
