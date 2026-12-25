@@ -15,13 +15,13 @@ text comparison.
 ---
 
 diff --git a/Makefile b/Makefile
-index 3b2ed15581..e3568285ed 100644
+index ffe0993fb..596fef901 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -1852,8 +1852,21 @@ clean: private rm-files := $(KBUILD_EXTMOD)/Module.symvers $(KBUILD_EXTMOD)/modu
- PHONY += prepare
+@@ -2092,8 +2092,21 @@ PHONY += prepare
  # now expand this into a simple variable to reduce the cost of shell evaluations
  prepare: CC_VERSION_TEXT := $(CC_VERSION_TEXT)
+ prepare: PAHOLE_VERSION := $(PAHOLE_VERSION)
 +# A kernel built with GCC is compared by GCC major version, as
 +# scripts/cc-version.sh reports it, which is where CONFIG_GCC_VERSION
 +# comes from. The version text also holds the program name, which has a

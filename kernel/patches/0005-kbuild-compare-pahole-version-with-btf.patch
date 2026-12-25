@@ -1,0 +1,36 @@
+kbuild: compare the pahole version only where modules get BTF
+
+Before it builds an external module, the Makefile warns when pahole's
+version differs from the one the kernel was built with. A module build
+runs pahole for one thing, the module's BTF (scripts/gen-btf.sh, from
+scripts/Makefile.modfinal), and only with CONFIG_DEBUG_INFO_BTF_MODULES.
+The uConsole kernel has no BTF and a uConsole has no pahole, so DKMS
+warns for every module about a program that its build never runs.
+
+The versions are compared with CONFIG_DEBUG_INFO_BTF_MODULES only.
+
+---
+
+diff --git a/Makefile b/Makefile
+index 596fef901..a5998e444 100644
+--- a/Makefile
++++ b/Makefile
+@@ -2097,6 +2097,8 @@ prepare: PAHOLE_VERSION := $(PAHOLE_VERSION)
+ # comes from. The version text also holds the program name, which has a
+ # cross prefix where the kernel was built, and the distribution's package
+ # revision, which changes with every compiler update.
++# pahole runs for a module only to make its BTF (scripts/gen-btf.sh), so
++# its version is compared only where modules get BTF.
+ prepare:
+ 	@if [ -n "$(CONFIG_CC_IS_GCC)" ]; then \
+ 		set -- $$($(CONFIG_SHELL) $(srctree)/scripts/cc-version.sh $(CC) 2>/dev/null); \
+@@ -2111,7 +2113,8 @@ prepare:
+ 		echo >&2 "  The kernel was built by: $(CONFIG_CC_VERSION_TEXT)"; \
+ 		echo >&2 "  You are using:           $(CC_VERSION_TEXT)"; \
+ 	fi
+-	@if [ "$(PAHOLE_VERSION)" != "$(CONFIG_PAHOLE_VERSION)" ]; then \
++	@if [ -n "$(CONFIG_DEBUG_INFO_BTF_MODULES)" ] && \
++	    [ "$(PAHOLE_VERSION)" != "$(CONFIG_PAHOLE_VERSION)" ]; then \
+ 		echo >&2 "warning: pahole version differs from the one used to build the kernel"; \
+ 		echo >&2 "  The kernel was built with: $(CONFIG_PAHOLE_VERSION)"; \
+ 		echo >&2 "  You are using:             $(PAHOLE_VERSION)"; \

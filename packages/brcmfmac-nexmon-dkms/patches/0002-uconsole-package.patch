@@ -1,0 +1,36 @@
+The uConsole's build of the package
+
+Version 6.12.5+uconsole1, newer than Kali's 6.12.5, and the maintainer of
+the uConsole's packages. Kali's own entries stay in the changelog.
+---
+diff --git a/debian/changelog b/debian/changelog
+index 0dc595a..b021242 100644
+--- a/debian/changelog
++++ b/debian/changelog
+@@ -1,3 +1,13 @@
++brcmfmac-nexmon-dkms (6.12.5+uconsole1) kali; urgency=medium
++
++  * Build for Linux 7.3: adapters for the cfg80211 operations that
++    take a link, a radio index, a wireless_dev or the cookie cfg80211
++    chose, and timer_container_of(), timer_delete_sync() and strscpy() in
++    place of from_timer(), del_timer_sync() and strncpy().
++  * Built for the uConsole's apt repository.
++
++ -- Gabor Somogyi <18561820+gaborgsomogyi@users.noreply.github.com>  Fri, 25 Dec 2026 02:50:00 +0000
++
+ brcmfmac-nexmon-dkms (6.12.5) kali-experimental; urgency=medium
+ 
+   * Add version guard for 43752 SDIO FWVID
+diff --git a/debian/control b/debian/control
+index df2a9ae..8add2bb 100644
+--- a/debian/control
++++ b/debian/control
+@@ -1,7 +1,6 @@
+ Source: brcmfmac-nexmon-dkms
+ Section: contrib/kernel
+-Maintainer: Kali Developers <devel@kali.org>
+-Uploaders: Steev Klimaszewski <steev@kali.org>
++Maintainer: Gabor Somogyi <18561820+gaborgsomogyi@users.noreply.github.com>
+ Build-Depends: debhelper-compat (= 13), dh-sequence-dkms
+ Standards-Version: 4.7.4
+ Homepage: https://github.com/seemoo-lab/nexmon

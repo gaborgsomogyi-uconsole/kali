@@ -1,0 +1,461 @@
+Build for Linux 7.3
+
+cfg80211 declares some operations differently than the driver's functions
+take them: get_tx_power takes a link from Linux 6.14; set_wiphy_params,
+set_tx_power and get_tx_power take a radio index from 6.17; the station
+and key operations take the wireless_dev instead of its net_device from
+7.1, and so do cfg80211_new_sta() and cfg80211_del_sta(); remain_on_channel
+takes the address to receive on from 7.2; and mgmt_tx and
+remain_on_channel pass the cookie cfg80211 chose from 7.3. Adapters with
+the new declarations call the driver's functions, which stay as they are,
+and with a cookie from cfg80211 the driver keeps it instead of choosing
+one, as Linux 7.3's own brcmfmac does. Each declaration follows the
+release that changed it; the driver is built for Linux 6.12.123 and
+7.3.
+
+Linux 7.3 also no longer has from_timer(), del_timer_sync() and
+strncpy(). The driver uses timer_container_of(), defined as from_timer()
+where the kernel lacks it, timer_delete_sync(), which 6.12 has as
+well, and strscpy() for the interface names, as the kernel's own brcmfmac.
+
+Built for Linux 6.12.123, the module's code differs only in the two
+functions that name interfaces, where strscpy() replaces strncpy().
+---
+diff --git a/btcoex.c b/btcoex.c
+index f9f18ff..ff367cf 100644
+--- a/btcoex.c
++++ b/btcoex.c
+@@ -272,7 +272,7 @@ static void brcmf_btcoex_restore_part1(struct brcmf_btcoex_info *btci)
+  */
+ static void brcmf_btcoex_timerfunc(struct timer_list *t)
+ {
+-	struct brcmf_btcoex_info *bt_local = from_timer(bt_local, t, timer);
++	struct brcmf_btcoex_info *bt_local = timer_container_of(bt_local, t, timer);
+ 	brcmf_dbg(TRACE, "enter\n");
+ 
+ 	bt_local->timer_on = false;
+@@ -289,7 +289,7 @@ static void brcmf_btcoex_handler(struct work_struct *work)
+ 	btci = container_of(work, struct brcmf_btcoex_info, work);
+ 	if (btci->timer_on) {
+ 		btci->timer_on = false;
+-		del_timer_sync(&btci->timer);
++		timer_delete_sync(&btci->timer);
+ 	}
+ 
+ 	switch (btci->bt_state) {
+@@ -394,7 +394,7 @@ void brcmf_btcoex_detach(struct brcmf_cfg80211_info *cfg)
+ 
+ 	if (cfg->btcoex->timer_on) {
+ 		cfg->btcoex->timer_on = false;
+-		del_timer_sync(&cfg->btcoex->timer);
++		timer_delete_sync(&cfg->btcoex->timer);
+ 	}
+ 
+ 	cancel_work_sync(&cfg->btcoex->work);
+@@ -428,7 +428,7 @@ static void brcmf_btcoex_dhcp_end(struct brcmf_btcoex_info *btci)
+ 	if (btci->timer_on) {
+ 		brcmf_dbg(INFO, "disable BT DHCP Timer\n");
+ 		btci->timer_on = false;
+-		del_timer_sync(&btci->timer);
++		timer_delete_sync(&btci->timer);
+ 
+ 		/* schedule worker if transition to IDLE is needed */
+ 		if (btci->bt_state != BRCMF_BT_DHCP_IDLE) {
+diff --git a/cfg80211.c b/cfg80211.c
+index f55a680..53708b1 100644
+--- a/cfg80211.c
++++ b/cfg80211.c
+@@ -614,7 +614,7 @@ struct wireless_dev *brcmf_ap_add_vif(struct wiphy *wiphy, const char *name,
+ 		goto fail;
+ 	}
+ 
+-	strncpy(ifp->ndev->name, name, sizeof(ifp->ndev->name) - 1);
++	strscpy(ifp->ndev->name, name, sizeof(ifp->ndev->name));
+ 	err = brcmf_net_attach(ifp, true);
+ 	if (err) {
+ 		bphy_err(drvr, "Registering netdevice failed\n");
+@@ -696,7 +696,7 @@ static struct wireless_dev *brcmf_mon_add_vif(struct wiphy *wiphy, const char *n
+ 		goto fail;
+ 	}
+ 
+-	strncpy(ifp->ndev->name, name, sizeof(ifp->ndev->name) - 1);
++	strscpy(ifp->ndev->name, name, sizeof(ifp->ndev->name));
+ 	err = brcmf_net_mon_attach(ifp);
+ 	if (err) {
+ 		brcmf_err("Registering netdevice failed\n");
+@@ -827,7 +827,7 @@ s32 brcmf_notify_escan_complete(struct brcmf_cfg80211_info *cfg,
+ 	cfg->scan_request = NULL;
+ 
+ 	if (timer_pending(&cfg->escan_timeout))
+-		del_timer_sync(&cfg->escan_timeout);
++		timer_delete_sync(&cfg->escan_timeout);
+ 
+ 	if (fw_abort) {
+ 		/* Do a scan abort to stop the driver's scan engine */
+@@ -3278,7 +3278,7 @@ static void brcmf_cfg80211_escan_timeout_worker(struct work_struct *work)
+ static void brcmf_escan_timeout(struct timer_list *t)
+ {
+ 	struct brcmf_cfg80211_info *cfg =
+-			from_timer(cfg, t, escan_timeout);
++			timer_container_of(cfg, t, escan_timeout);
+ 	struct brcmf_pub *drvr = cfg->pub;
+ 
+ 	if (cfg->int_escan_map || cfg->scan_request) {
+@@ -5181,7 +5181,9 @@ brcmf_cfg80211_mgmt_tx(struct wiphy *wiphy, struct wireless_dev *wdev,
+ 
+ 	brcmf_dbg(TRACE, "Enter\n");
+ 
++#if LINUX_VERSION_CODE < KERNEL_VERSION(7, 3, 0)
+ 	*cookie = 0;
++#endif
+ 
+ 	mgmt = (const struct ieee80211_mgmt *)buf;
+ 
+@@ -5581,23 +5583,173 @@ static int brcmf_cfg80211_del_pmk(struct wiphy *wiphy, struct net_device *dev,
+ 	return brcmf_set_pmk(ifp, NULL, 0);
+ }
+ 
++/*
++ * cfg80211 declares some operations differently than these functions take
++ * them: get_tx_power takes a link from Linux 6.14; set_wiphy_params,
++ * set_tx_power and get_tx_power take a radio index from 6.17; the station
++ * and key operations take the wireless_dev instead of its net_device from
++ * 7.1; and mgmt_tx passes the cookie cfg80211 chose from 7.3. The device
++ * has one radio and no links, so the adapters drop those arguments.
++ */
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 17, 0)
++static int brcmf_cfg80211_set_wiphy_params_radio(struct wiphy *wiphy,
++						 int radio_idx, u32 changed)
++{
++	return brcmf_cfg80211_set_wiphy_params(wiphy, changed);
++}
++
++static int brcmf_cfg80211_set_tx_power_radio(struct wiphy *wiphy,
++					     struct wireless_dev *wdev,
++					     int radio_idx,
++					     enum nl80211_tx_power_setting type,
++					     int mbm)
++{
++	return brcmf_cfg80211_set_tx_power(wiphy, wdev, type, mbm);
++}
++
++static int brcmf_cfg80211_get_tx_power_radio(struct wiphy *wiphy,
++					     struct wireless_dev *wdev,
++					     int radio_idx,
++					     unsigned int link_id, int *dbm)
++{
++	return brcmf_cfg80211_get_tx_power(wiphy, wdev, dbm);
++}
++#elif LINUX_VERSION_CODE >= KERNEL_VERSION(6, 14, 0)
++static int brcmf_cfg80211_get_tx_power_link(struct wiphy *wiphy,
++					    struct wireless_dev *wdev,
++					    unsigned int link_id, int *dbm)
++{
++	return brcmf_cfg80211_get_tx_power(wiphy, wdev, dbm);
++}
++#endif
++
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 1, 0)
++static int brcmf_cfg80211_get_station_wdev(struct wiphy *wiphy,
++					   struct wireless_dev *wdev,
++					   const u8 *mac,
++					   struct station_info *sinfo)
++{
++	return brcmf_cfg80211_get_station(wiphy, wdev->netdev, mac, sinfo);
++}
++
++static int brcmf_cfg80211_dump_station_wdev(struct wiphy *wiphy,
++					    struct wireless_dev *wdev,
++					    int idx, u8 *mac,
++					    struct station_info *sinfo)
++{
++	return brcmf_cfg80211_dump_station(wiphy, wdev->netdev, idx, mac,
++					   sinfo);
++}
++
++static int brcmf_cfg80211_add_key_wdev(struct wiphy *wiphy,
++				       struct wireless_dev *wdev, int link_id,
++				       u8 key_idx, bool pairwise,
++				       const u8 *mac_addr,
++				       struct key_params *params)
++{
++	return brcmf_cfg80211_add_key(wiphy, wdev->netdev, link_id, key_idx,
++				      pairwise, mac_addr, params);
++}
++
++static int brcmf_cfg80211_del_key_wdev(struct wiphy *wiphy,
++				       struct wireless_dev *wdev, int link_id,
++				       u8 key_idx, bool pairwise,
++				       const u8 *mac_addr)
++{
++	return brcmf_cfg80211_del_key(wiphy, wdev->netdev, link_id, key_idx,
++				      pairwise, mac_addr);
++}
++
++static int brcmf_cfg80211_get_key_wdev(struct wiphy *wiphy,
++				       struct wireless_dev *wdev, int link_id,
++				       u8 key_idx, bool pairwise,
++				       const u8 *mac_addr, void *cookie,
++				       void (*callback)(void *cookie,
++							struct key_params *params))
++{
++	return brcmf_cfg80211_get_key(wiphy, wdev->netdev, link_id, key_idx,
++				      pairwise, mac_addr, cookie, callback);
++}
++
++static int brcmf_cfg80211_config_default_mgmt_key_wdev(struct wiphy *wiphy,
++							struct wireless_dev *wdev,
++							int link_id,
++							u8 key_idx)
++{
++	return brcmf_cfg80211_config_default_mgmt_key(wiphy, wdev->netdev,
++						      link_id, key_idx);
++}
++
++static int brcmf_cfg80211_del_station_wdev(struct wiphy *wiphy,
++					   struct wireless_dev *wdev,
++					   struct station_del_parameters *params)
++{
++	return brcmf_cfg80211_del_station(wiphy, wdev->netdev, params);
++}
++
++static int brcmf_cfg80211_change_station_wdev(struct wiphy *wiphy,
++					      struct wireless_dev *wdev,
++					      const u8 *mac,
++					      struct station_parameters *params)
++{
++	return brcmf_cfg80211_change_station(wiphy, wdev->netdev, mac, params);
++}
++#endif
++
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
++static int brcmf_cfg80211_mgmt_tx_cookie(struct wiphy *wiphy,
++					 struct wireless_dev *wdev,
++					 struct cfg80211_mgmt_tx_params *params,
++					 u64 cookie)
++{
++	return brcmf_cfg80211_mgmt_tx(wiphy, wdev, params, &cookie);
++}
++#endif
++
+ static struct cfg80211_ops brcmf_cfg80211_ops = {
+ 	.add_virtual_intf = brcmf_cfg80211_add_iface,
+ 	.del_virtual_intf = brcmf_cfg80211_del_iface,
+ 	.change_virtual_intf = brcmf_cfg80211_change_iface,
+ 	.scan = brcmf_cfg80211_scan,
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 17, 0)
++	.set_wiphy_params = brcmf_cfg80211_set_wiphy_params_radio,
++#else
+ 	.set_wiphy_params = brcmf_cfg80211_set_wiphy_params,
++#endif
+ 	.join_ibss = brcmf_cfg80211_join_ibss,
+ 	.leave_ibss = brcmf_cfg80211_leave_ibss,
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 1, 0)
++	.get_station = brcmf_cfg80211_get_station_wdev,
++	.dump_station = brcmf_cfg80211_dump_station_wdev,
++#else
+ 	.get_station = brcmf_cfg80211_get_station,
+ 	.dump_station = brcmf_cfg80211_dump_station,
++#endif
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 17, 0)
++	.set_tx_power = brcmf_cfg80211_set_tx_power_radio,
++	.get_tx_power = brcmf_cfg80211_get_tx_power_radio,
++#elif LINUX_VERSION_CODE >= KERNEL_VERSION(6, 14, 0)
++	.set_tx_power = brcmf_cfg80211_set_tx_power,
++	.get_tx_power = brcmf_cfg80211_get_tx_power_link,
++#else
+ 	.set_tx_power = brcmf_cfg80211_set_tx_power,
+ 	.get_tx_power = brcmf_cfg80211_get_tx_power,
++#endif
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 1, 0)
++	.add_key = brcmf_cfg80211_add_key_wdev,
++	.del_key = brcmf_cfg80211_del_key_wdev,
++	.get_key = brcmf_cfg80211_get_key_wdev,
++#else
+ 	.add_key = brcmf_cfg80211_add_key,
+ 	.del_key = brcmf_cfg80211_del_key,
+ 	.get_key = brcmf_cfg80211_get_key,
++#endif
+ 	.set_default_key = brcmf_cfg80211_config_default_key,
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 1, 0)
++	.set_default_mgmt_key = brcmf_cfg80211_config_default_mgmt_key_wdev,
++#else
+ 	.set_default_mgmt_key = brcmf_cfg80211_config_default_mgmt_key,
++#endif
+ 	.set_power_mgmt = brcmf_cfg80211_set_power_mgmt,
+ 	.connect = brcmf_cfg80211_connect,
+ 	.disconnect = brcmf_cfg80211_disconnect,
+@@ -5609,13 +5761,22 @@ static struct cfg80211_ops brcmf_cfg80211_ops = {
+ 	.start_ap = brcmf_cfg80211_start_ap,
+ 	.stop_ap = brcmf_cfg80211_stop_ap,
+ 	.change_beacon = brcmf_cfg80211_change_beacon,
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 1, 0)
++	.del_station = brcmf_cfg80211_del_station_wdev,
++	.change_station = brcmf_cfg80211_change_station_wdev,
++#else
+ 	.del_station = brcmf_cfg80211_del_station,
+ 	.change_station = brcmf_cfg80211_change_station,
++#endif
+ 	.sched_scan_start = brcmf_cfg80211_sched_scan_start,
+ 	.sched_scan_stop = brcmf_cfg80211_sched_scan_stop,
+ 	.update_mgmt_frame_registrations =
+ 		brcmf_cfg80211_update_mgmt_frame_registrations,
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
++	.mgmt_tx = brcmf_cfg80211_mgmt_tx_cookie,
++#else
+ 	.mgmt_tx = brcmf_cfg80211_mgmt_tx,
++#endif
+ 	.set_cqm_rssi_range_config = brcmf_cfg80211_set_cqm_rssi_range_config,
+ 	.remain_on_channel = brcmf_p2p_remain_on_channel,
+ 	.cancel_remain_on_channel = brcmf_cfg80211_cancel_remain_on_channel,
+@@ -6144,13 +6305,21 @@ brcmf_notify_connect_status_ap(struct brcmf_cfg80211_info *cfg,
+ 		sinfo->assoc_req_ies_len = e->datalen;
+ 		generation++;
+ 		sinfo->generation = generation;
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 1, 0)
++		cfg80211_new_sta(ndev->ieee80211_ptr, e->addr, sinfo, GFP_KERNEL);
++#else
+ 		cfg80211_new_sta(ndev, e->addr, sinfo, GFP_KERNEL);
++#endif
+ 
+ 		kfree(sinfo);
+ 	} else if ((event == BRCMF_E_DISASSOC_IND) ||
+ 		   (event == BRCMF_E_DEAUTH_IND) ||
+ 		   (event == BRCMF_E_DEAUTH)) {
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 1, 0)
++		cfg80211_del_sta(ndev->ieee80211_ptr, e->addr, GFP_KERNEL);
++#else
+ 		cfg80211_del_sta(ndev, e->addr, GFP_KERNEL);
++#endif
+ 	}
+ 	return 0;
+ }
+diff --git a/core.h b/core.h
+index 340346c..a872e5c 100644
+--- a/core.h
++++ b/core.h
+@@ -10,9 +10,16 @@
+ #ifndef BRCMFMAC_CORE_H
+ #define BRCMFMAC_CORE_H
+ 
++#include <linux/timer.h>
+ #include <net/cfg80211.h>
+ #include "fweh.h"
+ 
++/* Linux 6.16 renamed from_timer() to timer_container_of(); 7.3 has only
++ * the new name. */
++#ifndef timer_container_of
++#define timer_container_of from_timer
++#endif
++
+ #define TOE_TX_CSUM_OL		0x00000001
+ #define TOE_RX_CSUM_OL		0x00000002
+ 
+diff --git a/p2p.c b/p2p.c
+index 8b126c6..2e4fab2 100644
+--- a/p2p.c
++++ b/p2p.c
+@@ -970,10 +970,24 @@ exit:
+  * @channel: channel to stay on.
+  * @duration: time in ms to remain on channel.
+  * @cookie: cookie.
++ * @rx_addr: address to match against the destination of received frames,
++ *	from Linux 7.2; not used, as in the kernel's own brcmfmac.
+  */
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
++int brcmf_p2p_remain_on_channel(struct wiphy *wiphy, struct wireless_dev *wdev,
++				struct ieee80211_channel *channel,
++				unsigned int duration, u64 cookie,
++				const u8 *rx_addr)
++#elif LINUX_VERSION_CODE >= KERNEL_VERSION(7, 2, 0)
++int brcmf_p2p_remain_on_channel(struct wiphy *wiphy, struct wireless_dev *wdev,
++				struct ieee80211_channel *channel,
++				unsigned int duration, u64 *cookie,
++				const u8 *rx_addr)
++#else
+ int brcmf_p2p_remain_on_channel(struct wiphy *wiphy, struct wireless_dev *wdev,
+ 				struct ieee80211_channel *channel,
+ 				unsigned int duration, u64 *cookie)
++#endif
+ {
+ 	struct brcmf_cfg80211_info *cfg = wiphy_to_cfg(wiphy);
+ 	struct brcmf_p2p_info *p2p = &cfg->p2p;
+@@ -992,8 +1006,13 @@ int brcmf_p2p_remain_on_channel(struct wiphy *wiphy, struct wireless_dev *wdev,
+ 		goto exit;
+ 
+ 	memcpy(&p2p->remain_on_channel, channel, sizeof(*channel));
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
++	p2p->remain_on_channel_cookie = cookie;
++	cfg80211_ready_on_channel(wdev, cookie, channel, duration, GFP_KERNEL);
++#else
+ 	*cookie = p2p->remain_on_channel_cookie;
+ 	cfg80211_ready_on_channel(wdev, *cookie, channel, duration, GFP_KERNEL);
++#endif
+ 
+ exit:
+ 	return err;
+@@ -2334,7 +2353,7 @@ struct wireless_dev *brcmf_p2p_add_vif(struct wiphy *wiphy, const char *name,
+ 		goto fail;
+ 	}
+ 
+-	strncpy(ifp->ndev->name, name, sizeof(ifp->ndev->name) - 1);
++	strscpy(ifp->ndev->name, name, sizeof(ifp->ndev->name));
+ 	ifp->ndev->name_assign_type = name_assign_type;
+ 	err = brcmf_net_attach(ifp, true);
+ 	if (err) {
+diff --git a/p2p.h b/p2p.h
+index d2ecee5..4c88757 100644
+--- a/p2p.h
++++ b/p2p.h
+@@ -5,6 +5,7 @@
+ #ifndef WL_CFGP2P_H_
+ #define WL_CFGP2P_H_
+ 
++#include <linux/version.h>
+ #include <net/cfg80211.h>
+ 
+ struct brcmf_cfg80211_info;
+@@ -155,9 +156,21 @@ void brcmf_p2p_stop_device(struct wiphy *wiphy, struct wireless_dev *wdev);
+ int brcmf_p2p_scan_prep(struct wiphy *wiphy,
+ 			struct cfg80211_scan_request *request,
+ 			struct brcmf_cfg80211_vif *vif);
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
++int brcmf_p2p_remain_on_channel(struct wiphy *wiphy, struct wireless_dev *wdev,
++				struct ieee80211_channel *channel,
++				unsigned int duration, u64 cookie,
++				const u8 *rx_addr);
++#elif LINUX_VERSION_CODE >= KERNEL_VERSION(7, 2, 0)
++int brcmf_p2p_remain_on_channel(struct wiphy *wiphy, struct wireless_dev *wdev,
++				struct ieee80211_channel *channel,
++				unsigned int duration, u64 *cookie,
++				const u8 *rx_addr);
++#else
+ int brcmf_p2p_remain_on_channel(struct wiphy *wiphy, struct wireless_dev *wdev,
+ 				struct ieee80211_channel *channel,
+ 				unsigned int duration, u64 *cookie);
++#endif
+ int brcmf_p2p_notify_listen_complete(struct brcmf_if *ifp,
+ 				     const struct brcmf_event_msg *e,
+ 				     void *data);
+diff --git a/sdio.c b/sdio.c
+index 6f98caa..b409f70 100644
+--- a/sdio.c
++++ b/sdio.c
+@@ -4128,7 +4128,7 @@ brcmf_sdio_watchdog_thread(void *data)
+ static void
+ brcmf_sdio_watchdog(struct timer_list *t)
+ {
+-	struct brcmf_sdio *bus = from_timer(bus, t, timer);
++	struct brcmf_sdio *bus = timer_container_of(bus, t, timer);
+ 
+ 	if (bus->watchdog_tsk) {
+ 		complete(&bus->watchdog_wait);
+@@ -4649,7 +4649,7 @@ void brcmf_sdio_wd_timer(struct brcmf_sdio *bus, bool active)
+ {
+ 	/* Totally stop the timer */
+ 	if (!active && bus->wd_active) {
+-		del_timer_sync(&bus->timer);
++		timer_delete_sync(&bus->timer);
+ 		bus->wd_active = false;
+ 		return;
+ 	}

@@ -761,6 +761,19 @@ else
 		"/tmp/uconsole-kernel/$(basename "${KERNEL_META_DEBS[0]}")"
 		"/tmp/uconsole-kernel/$(basename "${KERNEL_META_DEBS[1]}")"
 	)
+	# A support package that the kernel's Breaks field names, such as the
+	# nexmon Wi-Fi driver in a version that builds for this kernel, is
+	# installed with the kernel: Kali's archive has no version that the
+	# kernel accepts, as the apt repository has for a repository build.
+	for pkg in $(dpkg-deb -f "$KERNEL_IMAGE_DEB" Breaks | tr ',' '\n' | sed -E 's/\(.*\)//; s/ //g'); do
+		for f in "${SUPPORT_DEB_FILES[@]}"; do
+			if [ "$(dpkg-deb -f "$f" Package)" = "$pkg" ]; then
+				cp "$f" "$MNT/tmp/uconsole-kernel/"
+				KERNEL_INSTALL+=("/tmp/uconsole-kernel/$(basename "$f")")
+				echo "Installed with the kernel, which breaks its older versions: $pkg $(dpkg-deb -f "$f" Version)"
+			fi
+		done
+	done
 fi
 # DKMS runs one compiler job per CPU. On a non-arm64 host every job in the
 # chroot runs under emulation, and Kali's nexmon Wi-Fi module then needs up
@@ -778,9 +791,11 @@ echo "parallel_jobs=$DKMS_JOBS" >"$DKMS_JOBS_CONF"
 echo "DKMS compiler jobs during the build: $DKMS_JOBS"
 # The kernel packages name older versions of packages that do not work
 # with them in their Breaks field, such as a DKMS module that no longer
-# builds for the kernel; apt upgrades those from Kali's archive along with
-# the kernel. Where the archive has no fixed version, apt would remove the
-# package instead, so installing the kernel must not remove any package.
+# builds for the kernel; apt upgrades those along with the kernel, to a
+# version from the uConsole repository, from Kali's archive or, for a
+# build from local packages, from the support packages. Where none has a
+# fixed version, apt would remove the package instead, so installing the
+# kernel must not remove any package.
 REMOVED_PKGS="$(chroot "$MNT" apt-get -s install "${KERNEL_INSTALL[@]}" | awk '/^(Purg|Remv) / {print $2}')"
 if [ -n "$REMOVED_PKGS" ]; then
 	echo "Installing the uConsole kernel would remove these packages:" >&2
@@ -1174,15 +1189,20 @@ done
 apt_get_install install --reinstall -y raspi-firmware
 check_boot_firmware
 
-# Every DKMS module, such as Kali's nexmon Wi-Fi driver, is built and
+# Every DKMS module, such as the nexmon Wi-Fi driver, is built and
 # installed for the uConsole kernel. Their build logs go into this build's
 # log for review. The kernel is built with the GCC major version of Kali's
 # gcc, which DKMS compiles with, so no module build may find that the
-# compiler differs from the kernel's.
+# compiler differs from the kernel's. Its modules get no BTF, which is all
+# a module build runs pahole for, so none may find that pahole differs
+# either.
 DKMS_STATUS="$(chroot "$MNT" dkms status)"
 echo "$DKMS_STATUS"
 for module in $(sed -n -E 's#^([^/,:]+/[^,:]+)[,:].*#\1#p' <<<"$DKMS_STATUS" | sort -u); do
-	if ! grep -q -E "^${module}, ${KREL}, [^:]+: installed" <<<"$DKMS_STATUS"; then
+	# Compared as text: a module's version, such as 6.12.5+uconsole1, and
+	# the kernel release hold characters that a regular expression reads
+	# otherwise.
+	if ! awk -v prefix="$module, $KREL, " 'index($0, prefix) == 1 && substr($0, length(prefix) + 1) ~ /^[^:]+: installed/ { found = 1 } END { exit !found }' <<<"$DKMS_STATUS"; then
 		echo "DKMS module $module is not installed for $KREL" >&2
 		exit 1
 	fi
@@ -1192,6 +1212,10 @@ for module in $(sed -n -E 's#^([^/,:]+/[^,:]+)[,:].*#\1#p' <<<"$DKMS_STATUS" | s
 		cat "$make_log"
 		if grep -q 'the compiler differs' "$make_log"; then
 			echo "DKMS built $module for $KREL with a compiler of another GCC major version than the kernel's" >&2
+			exit 1
+		fi
+		if grep -q 'pahole version differs' "$make_log"; then
+			echo "DKMS built $module for $KREL with a warning about pahole, which its build does not run" >&2
 			exit 1
 		fi
 	done

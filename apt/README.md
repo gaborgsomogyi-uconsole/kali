@@ -2,8 +2,8 @@
 
 This folder makes the signed apt repository from which a uConsole installs
 and upgrades the uConsole kernel, built in [`../kernel`](../kernel), and
-the support packages `pinctrl`, `uconsole-audio`, `uconsole-check`,
-`uconsole-defaults` and `uconsole-encrypt`, built in [`../packages`](../packages). A uConsole is set up for the repository with
+the support packages `pinctrl`, `brcmfmac-nexmon-dkms`, `uconsole-audio`,
+`uconsole-check`, `uconsole-defaults` and `uconsole-encrypt`, built in [`../packages`](../packages). A uConsole is set up for the repository with
 one package; from then on `apt upgrade` brings each new kernel version.
 
 The repository is published at `https://gaborgsomogyi-uconsole.github.io/apt`,
@@ -16,7 +16,7 @@ the GitHub Pages of
 curl -fLO https://gaborgsomogyi-uconsole.github.io/apt/gaborgsomogyi-uconsole-archive-keyring.deb
 sudo apt install ./gaborgsomogyi-uconsole-archive-keyring.deb
 sudo apt update
-sudo apt install linux-image-uconsole-rpi-v8 linux-headers-uconsole-rpi-v8 pinctrl uconsole-audio uconsole-check uconsole-defaults uconsole-encrypt
+sudo apt install linux-image-uconsole-rpi-v8 linux-headers-uconsole-rpi-v8 pinctrl brcmfmac-nexmon-dkms uconsole-audio uconsole-check uconsole-defaults uconsole-encrypt
 ```
 
 Images built with [`../image`](../image) have this done already. The

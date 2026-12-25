@@ -1,9 +1,11 @@
 #!/bin/bash
 #
 # Builds the uConsole's support packages: pinctrl from Raspberry Pi's
-# utils at the commit that pinctrl/source.env pins, and uconsole-audio,
-# uconsole-check, uconsole-defaults and uconsole-encrypt from their folders
-# here. Runs in the
+# utils at the commit that pinctrl/source.env pins, brcmfmac-nexmon-dkms
+# from Kali's packaging of the nexmon Wi-Fi driver at the commit that
+# brcmfmac-nexmon-dkms/source.env pins, with the patches there, and
+# uconsole-audio, uconsole-check, uconsole-defaults and uconsole-encrypt
+# from their folders here. Runs in the
 # uconsole-packages-builder container,
 # an arm64 Kali, started by build.ps1 or build.sh, with:
 #   /src   this directory (packages/), read-only
@@ -12,6 +14,7 @@
 # Each package is built twice, in two folders, and both builds have to
 # give the same package byte for byte. Then the packages are checked:
 # their control fields and files, pinctrl run on the CPU it is built for,
+# the nexmon driver built for the builder's Kali kernel headers,
 # uconsole-audio's switching script against a stand-in pinctrl,
 # uconsole-check against the test systems of its tests,
 # uconsole-defaults with xfconf's own settings service, and
@@ -24,7 +27,7 @@ set -euo pipefail
 SRC=/src
 OUT=/out
 WORK=/build
-PACKAGES=(pinctrl uconsole-audio uconsole-check uconsole-defaults uconsole-encrypt)
+PACKAGES=(pinctrl brcmfmac-nexmon-dkms uconsole-audio uconsole-check uconsole-defaults uconsole-encrypt)
 # Packages that apt users see carry this address, not a private one.
 MAINTAINER="Gabor Somogyi <18561820+gaborgsomogyi@users.noreply.github.com>"
 
@@ -82,8 +85,34 @@ fi
 [[ "${PINCTRL_REPO:-}" == https://* ]] || fail "PINCTRL_REPO in pinctrl/source.env is not an https URL"
 [[ "${PINCTRL_COMMIT:-}" =~ ^[0-9a-f]{40}$ ]] || fail "PINCTRL_COMMIT in pinctrl/source.env is not a full commit id"
 
-version_of() { dpkg-parsechangelog -l "$SRC/$1/debian/changelog" -S Version; }
+# shellcheck source=brcmfmac-nexmon-dkms/source.env
+. "$SRC/brcmfmac-nexmon-dkms/source.env"
+[[ "${NEXMON_REPO:-}" == https://* ]] || fail "NEXMON_REPO in brcmfmac-nexmon-dkms/source.env is not an https URL"
+[[ "${NEXMON_COMMIT:-}" =~ ^[0-9a-f]{40}$ ]] || fail "NEXMON_COMMIT in brcmfmac-nexmon-dkms/source.env is not a full commit id"
+
+# Kali's packaging of the nexmon driver, with the patches on top. Its
+# debian folder, with the changelog, comes from there.
+log "brcmfmac-nexmon-dkms source: $NEXMON_REPO at $NEXMON_COMMIT"
+rm -rf "$WORK/nexmon"
+git init -q "$WORK/nexmon"
+git -C "$WORK/nexmon" fetch -q --depth 1 "$NEXMON_REPO" "$NEXMON_COMMIT"
+git -C "$WORK/nexmon" -c advice.detachedHead=false checkout -q FETCH_HEAD
+expect "Checked-out commit" "$NEXMON_COMMIT" "$(git -C "$WORK/nexmon" rev-parse HEAD)"
+for p in $NEXMON_PATCHES; do
+	log "Applying $p"
+	tr -d '\r' <"$SRC/brcmfmac-nexmon-dkms/patches/$p" | git -C "$WORK/nexmon" apply --whitespace=nowarn -
+done
+
+changelog_of() { # <package>: its debian/changelog
+	if [ "$1" = brcmfmac-nexmon-dkms ]; then
+		echo "$WORK/nexmon/debian/changelog"
+	else
+		echo "$SRC/$1/debian/changelog"
+	fi
+}
+version_of() { dpkg-parsechangelog -l "$(changelog_of "$1")" -S Version; }
 PINCTRL_VERSION="$(version_of pinctrl)"
+NEXMON_VERSION="$(version_of brcmfmac-nexmon-dkms)"
 AUDIO_VERSION="$(version_of uconsole-audio)"
 CHECK_VERSION="$(version_of uconsole-check)"
 DEFAULTS_VERSION="$(version_of uconsole-defaults)"
@@ -93,8 +122,8 @@ ENCRYPT_VERSION="$(version_of uconsole-encrypt)"
 # date, so a changelog dated after the build leaves the build's own times
 # in the package, and no two builds are the same.
 for pkg in "${PACKAGES[@]}"; do
-	[ "$(dpkg-parsechangelog -l "$SRC/$pkg/debian/changelog" -S Timestamp)" -le "$(date +%s)" ] ||
-		fail "the debian/changelog entry of $pkg is dated in the future: $(dpkg-parsechangelog -l "$SRC/$pkg/debian/changelog" -S Date)"
+	[ "$(dpkg-parsechangelog -l "$(changelog_of "$pkg")" -S Timestamp)" -le "$(date +%s)" ] ||
+		fail "the debian/changelog entry of $pkg is dated in the future: $(dpkg-parsechangelog -l "$(changelog_of "$pkg")" -S Date)"
 done
 
 log "pinctrl source: $PINCTRL_REPO at $PINCTRL_COMMIT"
@@ -124,6 +153,11 @@ source_tree() { # <package> <folder>: the package's source with its packaging
 		mkdir "$2/debian"
 		copy_from_src "$SRC/pinctrl/debian" "$2/debian"
 		;;
+	brcmfmac-nexmon-dkms)
+		tar -C "$WORK/nexmon" --exclude=.git -c . | tar -x -C "$2"
+		find "$2" -type d -exec chmod 0755 {} +
+		find "$2" -type f -exec chmod 0644 {} +
+		;;
 	uconsole-audio | uconsole-check | uconsole-defaults | uconsole-encrypt)
 		copy_from_src "$SRC/$1" "$2"
 		;;
@@ -150,7 +184,8 @@ build_round "$WORK/a"
 build_round "$WORK/b"
 
 log "Comparing the two builds"
-EXPECTED_DEBS="$(printf '%s\n' "pinctrl_${PINCTRL_VERSION}_arm64.deb" "uconsole-audio_${AUDIO_VERSION}_all.deb" \
+EXPECTED_DEBS="$(printf '%s\n' "brcmfmac-nexmon-dkms_${NEXMON_VERSION}_all.deb" \
+	"pinctrl_${PINCTRL_VERSION}_arm64.deb" "uconsole-audio_${AUDIO_VERSION}_all.deb" \
 	"uconsole-check_${CHECK_VERSION}_all.deb" "uconsole-defaults_${DEFAULTS_VERSION}_all.deb" \
 	"uconsole-encrypt_${ENCRYPT_VERSION}_all.deb")"
 expect "Packages of the first build" "$EXPECTED_DEBS" "$(cd "$WORK/a" && ls -- *.deb)"
@@ -232,6 +267,43 @@ expect "pinctrl -c bcm2711 funcs 10,11,15,24, run on arm64" "$(cat <<'EOF'
 24, GPIO24, SD0_DAT0, SD16, DPI_D20, SD1_DAT0, ARM_TDO, SPI3_CE1_N
 EOF
 )" "$("$X/usr/bin/pinctrl" -c bcm2711 funcs 10,11,15,24)"
+rm -rf "$X"
+
+log "Checking brcmfmac-nexmon-dkms"
+NEXMON_DEB="$WORK/a/brcmfmac-nexmon-dkms_${NEXMON_VERSION}_all.deb"
+expect "brcmfmac-nexmon-dkms's version" "6.12.5+uconsole1" "$NEXMON_VERSION"
+expect "brcmfmac-nexmon-dkms's control fields" \
+	"$(printf '%s\n' "Package: brcmfmac-nexmon-dkms" "Version: $NEXMON_VERSION" "Architecture: all" "Maintainer: $MAINTAINER")" \
+	"$(dpkg-deb -f "$NEXMON_DEB" Package Version Architecture Maintainer)"
+expect "brcmfmac-nexmon-dkms's dependencies" "dkms" "$(dependencies "$NEXMON_DEB")"
+X="$(mktemp -d)"
+dpkg-deb -x "$NEXMON_DEB" "$X"
+NEXMON_SRC="$X/usr/src/brcmfmac-nexmon-$NEXMON_VERSION"
+expect "The DKMS module's version" "PACKAGE_VERSION=\"$NEXMON_VERSION\"" "$(grep '^PACKAGE_VERSION=' "$NEXMON_SRC/dkms.conf")"
+# The packaged source is the patched one, file by file.
+(cd "$WORK/nexmon" && find . -path ./.git -prune -o -path ./debian -prune -o -type f \( -name '*.c' -o -name '*.h' -o -name Makefile -o -name Kconfig \) -print |
+	LC_ALL=C sort | xargs sha256sum) >"$X/expected.sums"
+(cd "$NEXMON_SRC" && sha256sum -c --quiet "$X/expected.sums") || fail "the packaged nexmon source differs from the patched one"
+echo "The packaged source is the patched one: $(wc -l <"$X/expected.sums") files"
+# The driver builds for the builder's Kali kernel, Linux 7.3: without the
+# first patch it does not compile there. Unresolved symbols are reported
+# as warnings only, as they depend on the kernel's configuration (the
+# debug helpers come with CONFIG_BRCMDBG), not on the driver's code.
+# On a non-arm64 host the compiler runs under emulation and needs up to
+# about 380 MiB per job for this driver, so the build runs one job per
+# 512 MiB of available memory, at most one per CPU.
+HEADERS="$(ls -d /usr/src/linux-headers-*-arm64 | head -n 1)"
+JOBS="$(awk '/^MemAvailable:/ {print int($2 / (512 * 1024))}' /proc/meminfo)"
+[ "$JOBS" -ge 1 ] || JOBS=1
+[ "$JOBS" -le "$(nproc)" ] || JOBS="$(nproc)"
+log "Building the nexmon driver for $(basename "$HEADERS"), $JOBS compiler jobs"
+cp -r "$NEXMON_SRC" "$X/build"
+make -C "$HEADERS" M="$X/build" KBUILD_MODPOST_WARN=1 modules -j"$JOBS" >"$X/build.log" 2>&1 ||
+	{ cat "$X/build.log"; fail "the nexmon driver does not build for $(basename "$HEADERS")"; }
+grep -q 'error:' "$X/build.log" && { cat "$X/build.log"; fail "the nexmon driver's build reported errors"; }
+[ -s "$X/build/brcmfmac.ko" ] || fail "the nexmon driver's build made no brcmfmac.ko"
+expect "The module's vermagic release" "$(basename "$HEADERS" | sed 's/^linux-headers-//')" \
+	"$(modinfo -F vermagic "$X/build/brcmfmac.ko" | cut -d' ' -f1)"
 rm -rf "$X"
 
 log "Checking uconsole-audio"
@@ -642,6 +714,7 @@ cp "$WORK"/a/*.buildinfo "$OUT/"
 (cd "$OUT" && sha256sum -- *.deb >SHA256SUMS)
 {
 	echo "pinctrl source: $PINCTRL_REPO $PINCTRL_COMMIT"
+	echo "brcmfmac-nexmon-dkms source: $NEXMON_REPO $NEXMON_COMMIT, patches: $NEXMON_PATCHES"
 	echo "Maintainer: $MAINTAINER"
 	echo "Builder: $(. /etc/os-release && echo "$PRETTY_NAME") $(dpkg --print-architecture)"
 	echo "Compiler: $(gcc --version | head -n 1)"

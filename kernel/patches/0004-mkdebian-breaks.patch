@@ -16,10 +16,10 @@ Only the packaging script changes; the kernel and its modules do not.
 ---
 
 diff --git a/scripts/package/mkdebian b/scripts/package/mkdebian
-index c077b28905..06efe6a3a4 100755
+index a762290ca..dd935e40a 100755
 --- a/scripts/package/mkdebian
 +++ b/scripts/package/mkdebian
-@@ -190,6 +190,15 @@ $sourcename ($packageversion) $distribution; urgency=low
+@@ -200,6 +200,15 @@ $sourcename ($packageversion) $distribution; urgency=low
   -- $maintainer  $(date -R ${SOURCE_DATE_EPOCH:+-d @$SOURCE_DATE_EPOCH})
  EOF
  
@@ -35,21 +35,21 @@ index c077b28905..06efe6a3a4 100755
  # Generate a control file
  cat <<EOF > debian/control
  Source: $sourcename
-@@ -207,7 +216,7 @@ Homepage: https://www.kernel.org/
+@@ -217,7 +226,7 @@ Homepage: https://www.kernel.org/
  
- Package: $packagename-$version
+ Package: $packagename-${KERNELRELEASE}
  Architecture: $debarch
--Description: Linux kernel, version $version
-+${breaks}Description: Linux kernel, version $version
+-Description: Linux kernel, version ${KERNELRELEASE}
++${breaks}Description: Linux kernel, version ${KERNELRELEASE}
   This package contains the Linux kernel, modules and corresponding other
-  files, version: $version.
+  files, version: ${KERNELRELEASE}.
  EOF
-@@ -231,7 +240,7 @@ cat <<EOF >> debian/control
- Package: linux-headers-$version
+@@ -241,7 +250,7 @@ cat <<EOF >> debian/control
+ Package: linux-headers-${KERNELRELEASE}
  Architecture: $debarch
  Build-Profiles: <!pkg.${sourcename}.nokernelheaders>
--Description: Linux kernel headers for $version on $debarch
-+${breaks}Description: Linux kernel headers for $version on $debarch
-  This package provides kernel header files for $version on $debarch
+-Description: Linux kernel headers for ${KERNELRELEASE} on $debarch
++${breaks}Description: Linux kernel headers for ${KERNELRELEASE} on $debarch
+  This package provides kernel header files for ${KERNELRELEASE} on $debarch
   .
   This is useful for people who need to build external modules

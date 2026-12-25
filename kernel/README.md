@@ -23,46 +23,51 @@ Everything is set in [source.env](source.env).
 
 | Setting | Value | Why |
 |---|---|---|
-| Source | [gaborgsomogyi-uconsole/linux](https://github.com/gaborgsomogyi-uconsole/linux), branch `uconsole/rpi-6.12.y` at `ae63bc39` (Linux 6.12.123) | Raspberry Pi's kernel with the uConsole drivers on top; see [The source branch](#the-source-branch) |
-| Configuration | [config/cm4.config](config/cm4.config) | ClockworkPi's configuration for its 6.12.62 kernel, carried over to this source and compiler; see [Configuration](#configuration) |
+| Source | [gaborgsomogyi-uconsole/linux](https://github.com/gaborgsomogyi-uconsole/linux), branch `uconsole/rpi-7.3.y` at `2f76df23` (Linux 7.3.10) | Raspberry Pi's kernel with the uConsole drivers on top; see [The source branch](#the-source-branch) |
+| Configuration | [config/cm4.config](config/cm4.config) | ClockworkPi's configuration for its 6.12.62 kernel, carried over to Linux 6.12.123 and then to this source; see [Configuration](#configuration) |
 | Patch 0001 | [patches/0001-builddeb-install-overlay-readme.patch](patches/0001-builddeb-install-overlay-readme.patch) | Adds the overlays' README to the linux-image package. raspi-firmware's hook copies it with the overlays and fails without it. Only the packaging script changes. |
 | Patch 0002 | [patches/0002-kbuild-compare-gcc-major-version.patch](patches/0002-kbuild-compare-gcc-major-version.patch) | Before an external module build, compares only the GCC major version with the kernel's. DKMS on the uConsole compiles with Kali's gcc, whose version text differs from the cross compiler's in the program name and in the package revision even for the same release. The kernel and its modules do not change. |
 | Patch 0003 | [patches/0003-mkdebian-changelog-date.patch](patches/0003-mkdebian-changelog-date.patch) | Dates the packages' changelog from the source commit instead of the build time, so the same inputs give the same packages. Only the packaging script changes. |
 | Patch 0004 | [patches/0004-mkdebian-breaks.patch](patches/0004-mkdebian-breaks.patch) | Gives the linux-image and linux-headers packages a `Breaks` field from the build. Only the packaging script changes. |
-| Breaks | `brcmfmac-nexmon-dkms (<< 6.12.5)` | Kali's nexmon Wi-Fi driver before 6.12.5 does not build for Linux 6.12.101 and later. DKMS builds it when the kernel is configured, and a failed build leaves the kernel installed but not configured. With the `Breaks` field, apt upgrades the driver first. |
-| Release name | `6.12.123-uconsole-rpi-v8` | raspi-firmware takes the flavour from the part after `-rpi-` |
+| Patch 0005 | [patches/0005-kbuild-compare-pahole-version-with-btf.patch](patches/0005-kbuild-compare-pahole-version-with-btf.patch) | Before an external module build, compares pahole's version with the kernel's only where modules get BTF, the one thing a module build runs pahole for. This kernel has no BTF and a uConsole has no pahole, so without the patch DKMS warns for every module about a program its build never runs. The kernel and its modules do not change. |
+| Breaks | `brcmfmac-nexmon-dkms (<< 6.12.5+uconsole1)` | Kali's nexmon Wi-Fi driver does not build for Linux 7.3; the uConsole's build of it, [../packages/brcmfmac-nexmon-dkms](../packages/brcmfmac-nexmon-dkms), does. DKMS builds it when the kernel is configured, and a failed build leaves the kernel installed but not configured. With the `Breaks` field, apt upgrades the driver first. |
+| Release name | `7.3.10-uconsole-rpi-v8` | raspi-firmware takes the flavour from the part after `-rpi-` |
 | Compiler | Kali rolling's GCC cross compiler for arm64 (GCC 16) | DKMS on the uConsole builds modules with Kali's gcc, so both use the same GCC major version |
 | Maintainer | `Gabor Somogyi <18561820+gaborgsomogyi@users.noreply.github.com>` | Every package names a maintainer, which apt only shows. The GitHub no-reply address keeps a personal mailbox out of the packages, and with the value set here the packages do not depend on who builds them. |
 
 ### The source branch
 
-`uconsole/rpi-6.12.y` is Raspberry Pi's
-[rpi-6.12.y](https://github.com/raspberrypi/linux/tree/rpi-6.12.y) at
-`d606a0f4` (Linux 6.12.123) with the uConsole series on top. The series
+`uconsole/rpi-7.3.y` is Raspberry Pi's
+[rpi-7.3.y](https://github.com/raspberrypi/linux/tree/rpi-7.3.y) at
+`5dbeae9b` (Linux 7.3.10) with the uConsole series on top. The series
 comes from Rex's [ak-rex/rpi-linux](https://github.com/ak-rex/rpi-linux)
-`rpi-6.12.y`, the tree ClockworkPi's own kernel is taken from; each of
+`rpi-7.3.y`, the tree ClockworkPi's own kernel is taken from; each of
 those commits names its original.
 
 | Commit | What it does |
 |---|---|
-| ClockworkPi Drivers | The uConsole and DevTerm panel drivers, the OCP8178 backlight driver, the AXP20x battery and charger changes, the device tree overlays and their defconfig entries |
-| fix overlays | Corrections to the uConsole, uConsole CM5 and DevTerm overlays |
-| power: supply: axp20x_battery: fix voltage_now cache assignment | The battery reports its voltage, so the power draw and the time left can be computed |
+| ClockworkPi Drivers | The uConsole and DevTerm panel drivers, the OCP8178 backlight driver, the device tree overlays and their defconfig entries |
 | backlight: ocp8178: only re-enter 1-wire mode on cold start | Brightness changes no longer blank the screen for a moment |
-| Added support for RPi CM4S for the uConsole | The `clockworkpi-uconsole-cm4` and `clockworkpi-uconsole-cm4s` overlays |
-| Fixed: CM4S overlay for the uConsole | A correction to the CM4S overlay |
-| drm/panel: cwu50: remove unused local variables | Removes five unused local variables the compiler warns about; no change in behaviour |
+| overlays: clockworkpi: keep the clockworkpi-uconsole overlay | The uConsole CM4 overlay also under the name `clockworkpi-uconsole`, which the config.txt of existing uConsole systems loads, as in Linux 6.12 |
 | overlays: clockworkpi: name the SPI4 chip-select group spi4_cs_pins | The uConsole, uConsole CM4 and DevTerm overlays named their SPI4 chip-select pin group after SPI0's. The firmware then merged it into SPI0's group and left SPI0 pointing at a node that no longer existed: the kernel reported `prop pinctrl-0 index 1 invalid phandle` and SPI0 had no driver |
+| power: supply: axp20x: uConsole battery and charger changes | The battery reports its energy, its power and the AXP228 fuel gauge calibration; the PMIC gets the battery's design capacity and the uConsole's settings at start; the charger switches the VBUS path off and on at each interrupt. Includes "fix voltage_now cache assignment", so the battery reports its voltage |
 
-Rex's branch has commits the series leaves out:
+Rex's branch has changes the series leaves out:
 
-- "mfd: axp20x: preserve CHGLED bit on power-off": Linux 6.12.y has the
-  same fix, for every AXP variant ("mfd: axp20x: Preserve other control
-  bits when powering off").
-- "Added: v4l2loopback driver": a virtual video device, not uConsole
-  hardware.
-- "update clockworkpi drivers" and "removed duplicate entries": the
-  second undoes the first.
+- In "ClockworkPi Drivers", the copies of `drivers/mfd/axp20x.c`,
+  `axp20x_ac_power.c` and `axp20x_battery.c`: they are older versions of
+  those files and would undo Linux 7.3 changes to them, among them AXP323
+  support, the AXP717 Type-C registers and thermistor switch, IIO scaling
+  and keeping the other power-off control bits. The series makes only the
+  uConsole changes to the battery and charger drivers, as their own
+  commit.
+- In "ClockworkPi Drivers", the v4l2loopback driver: a virtual video
+  device, not uConsole hardware.
+- "mfd: axp20x: preserve CHGLED bit on power-off" and "Update: axp20x
+  Drivers": Linux 7.3 has the same fix for every AXP variant ("mfd:
+  axp20x: Preserve other control bits when powering off"), and the second
+  adapts Rex's older copies to Linux 7.3.
+- "Added: Cardputer Zero Drivers" and the bq27220 changes: other devices.
 
 ### Configuration
 
@@ -98,6 +103,29 @@ build sets, and what the compiler reports about itself, that changed:
   on. Two options that were off no longer
   exist: Linux 6.12.y removed the `SATA_INIC162X` driver, which corrupts
   data, and the `WARN_ALL_UNSEEDED_RANDOM` debug option.
+
+`make olddefconfig` then carried that configuration to Linux 7.3.10, with
+`NETFILTER_XTABLES_LEGACY` on. Linux 7.3 builds the legacy iptables,
+ip6tables, arptables and ebtables modules only with that option, which
+is off by default; with it they stay modules, as in 6.12. Apart from
+that:
+
+- 117 options that were set no longer exist. Among them: the amateur
+  radio subsystem with AX.25 (`HAMRADIO`, `AX25`, `NETROM`, `ROSE`,
+  `MKISS`, `6PACK`, `BPQETHER`, `YAM`, `BAYCOM_SER_*`), which Linux 7.3
+  no longer has; ReiserFS and bcachefs; `PROC_SYSCTL`, which is no
+  longer an option; `SCHED_DEBUG`; and the arm64 crypto options, whose
+  code is now library code (`CRYPTO_LIB_*_ARCH`).
+- Some modules are now built in, because a built-in option selects them:
+  among them `IPV6`, `NETFILTER_NETLINK`, `FB_BACKLIGHT`, `MULTIPLEXER`
+  and the AES, SHA-1, SHA-512, CBC and CMAC crypto code.
+- Off because nothing selects them any more: the DRM TTM and VRAM
+  helpers and `LZ4HC_COMPRESS`; and `PINCTRL_BCM2712`, now part of the
+  Broadcom STB pin controllers, for the Raspberry Pi 5's SoC.
+- 152 new options are on, most of them symbols without a prompt and new
+  arm64 errata workarounds, each applied only on an affected core; the
+  new drivers are off. `VIDEO_V4L2_LOOPBACK`, in the source branch, is
+  off.
 
 ## Building
 
@@ -169,6 +197,9 @@ The build stops with an error when one of these fails:
 - An external module build accepts Kali's native gcc and a GCC 16 of
   another revision without a word about the compiler, and warns that the
   compiler differs for a GCC 15.
+- An external module build says nothing about pahole without one, as on a
+  uConsole, or with one of another version than the build's. For a kernel
+  whose modules get BTF it still warns that pahole's version differs.
 - The overlays apply as `OVERLAY_CHECKS` in [source.env](source.env) lists
   them: the uConsole CM4 as the image's config.txt sets it up, and each
   ClockworkPi overlay on the device tree it is made for. Each combination

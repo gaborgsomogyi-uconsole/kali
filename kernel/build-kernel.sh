@@ -384,6 +384,38 @@ verify_compiler_check() {
 	rm -rf "$tmp"
 }
 
+# Patch 0005: building an external module warns about pahole only where
+# modules get BTF, which is all a module build runs pahole for. Checked
+# without pahole, as on a uConsole, and with a stand-in that answers the
+# version query as pahole 9.99, which built no kernel. This kernel's
+# modules get no BTF; CONFIG_DEBUG_INFO_BTF_MODULES on make's command line
+# stands for a kernel whose modules do: for it the build objects to
+# pahole 9.99 and not to the pahole of this build. The make output stays
+# out of the build log, whose warnings are reviewed.
+verify_pahole_check() {
+	local tmp label pahole btf expected out got
+	tmp="$(mktemp -d)"
+	mkdir "$tmp/module"
+	printf '#!/bin/sh\necho v9.99\n' >"$tmp/pahole-9.99"
+	chmod +x "$tmp/pahole-9.99"
+	log "Checking which pahole an external module build objects to"
+	while IFS='|' read -r label pahole btf expected; do
+		out="$(make -s -C "$TREE" O="$OBJ" M="$tmp/module" PAHOLE="$pahole" \
+			${btf:+CONFIG_DEBUG_INFO_BTF_MODULES=y} prepare 2>&1 </dev/null)" ||
+			fail "make prepare for an external module with PAHOLE=$pahole failed"
+		if grep -q 'pahole version differs' <<<"$out"; then got=objects; else got=silent; fi
+		echo "  $label: $got"
+		[ "$got" = "$expected" ] ||
+			fail "an external module build with $label is $got about pahole; expected: $expected"
+	done <<-EOF
+		no pahole|$tmp/none||silent
+		pahole 9.99|$tmp/pahole-9.99||silent
+		pahole 9.99, for modules with BTF|$tmp/pahole-9.99|y|objects
+		the build's pahole, for modules with BTF|pahole|y|silent
+	EOF
+	rm -rf "$tmp"
+}
+
 # The overlays merged into the device trees with Raspberry Pi's dtmerge:
 # see check-overlays.sh and OVERLAY_CHECKS in source.env. dtmerge is built
 # in the volume and reused.
@@ -455,6 +487,7 @@ ls -l "$OUT"/*.deb
 
 verify_packages
 verify_compiler_check
+verify_pahole_check
 verify_overlays
 write_buildinfo
 

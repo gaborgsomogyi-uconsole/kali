@@ -172,7 +172,7 @@ breaks_check() { # no installed package may be in a range the new kernel package
 		fi
 	done
 }
-compiler_check() { # <kernel release>: no DKMS make.log of it may object to the compiler
+compiler_check() { # <kernel release>: no DKMS make.log of it may object to the compiler or to pahole
 	local make_log n=0
 	for make_log in "$R/var/lib/dkms/"*/*/"$1"/*/log/make.log; do
 		[ -f "$make_log" ] || continue
@@ -180,10 +180,14 @@ compiler_check() { # <kernel release>: no DKMS make.log of it may object to the 
 			grep -A2 'the compiler differs' "$make_log"
 			fail "DKMS built ${make_log#"$R"} with a compiler of another GCC major version than the kernel's"
 		fi
+		if grep -q 'pahole version differs' "$make_log"; then
+			grep -A2 'pahole version differs' "$make_log"
+			fail "DKMS built ${make_log#"$R"} with a warning about pahole, which its build does not run"
+		fi
 		n=$((n + 1))
 	done
 	[ "$n" -gt 0 ] || fail "no DKMS make.log for $1"
-	echo "$n DKMS make.log files for $1, none objects to the compiler"
+	echo "$n DKMS make.log files for $1, none objects to the compiler or to pahole"
 }
 
 echo "== The image as it is =="
