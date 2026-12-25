@@ -778,7 +778,7 @@ HEALTHY = {
     "packages.uconsole": "OK the uConsole packages are installed and up to date",
     "packages.repository": ("OK apt takes uConsole packages from https://gaborgsomogyi-uconsole.github.io/apt; "
                             "its key is valid until 2029-12-20"),
-    "network.ifupdown": "OK NetworkManager manages eth0; no wait for a cable",
+    "network.ifupdown": "OK ifupdown does not set up eth0; no wait for a cable",
     "system.disk": "OK /: 40.9 GiB free of 58.2 GiB; /boot/firmware: 194.4 MiB free of 251.0 MiB",
     "system.encryption": "OK the system is not encrypted",
     "system.clock": "OK the clock is synchronised over NTP; time zone Europe/Budapest",
@@ -1540,18 +1540,47 @@ def main():
                 system.commands[command] = ok(out)
         return change
 
-    wlan0_step = commands(**{"nmcli device disconnect wlan0": "Device 'wlan0' successfully disconnected.\n",
+    # wlan0's connection, as nmcli names it on a uConsole, and the command
+    # that brings it up again.
+    uuid = "267252a7-ed76-4a36-8f74-7934dac8fbb5"
+    connection_up = f"nmcli --wait 45 connection up uuid {uuid} ifname wlan0"
+    activated = ("Connection successfully activated (D-Bus active path: "
+                 "/org/freedesktop/NetworkManager/ActiveConnection/5)\n")
+    not_found = "Error: Connection activation failed: (53) The Wi-Fi network could not be found.\n"
+    wlan0_step = commands(**{"nmcli -g GENERAL.CON-UUID device show wlan0": uuid + "\n",
+                             "nmcli device disconnect wlan0": "Device 'wlan0' successfully disconnected.\n",
                              "iw phy phy0 interface add uccmon0 type monitor": "",
                              "ip link set uccmon0 up": "", "ip link set uccmon0 down": "", "iw dev uccmon0 del": "",
-                             "nmcli device connect wlan0": "Device 'wlan0' successfully activated.\n",
+                             connection_up: activated,
                              "nmcli -t -f DEVICE,STATE device": NM_STATES,
                              "journalctl -k --since * --no-pager":
                                  'Dec 23 13:13:15 kali-raspberrypi kernel: brcmfmac: brcmf_mon_add_vif: Adding vif '
                                  '"uccmon0"\n'})
     captured = set_file("/sys/class/net/uccmon0/statistics/rx_packets", "894\n")
+
+    def entry(command, **fields):
+        def change(system):
+            system.commands[command] = dict(ok(), **fields)
+        return change
+
+    # The connection comes up at the second try: the stand-in counts its runs.
+    second_try = entry(connection_up, out=activated, sh=(
+        'n=$(cat "$D/tries" 2>/dev/null || echo 0); echo $((n + 1)) >"$D/tries"; '
+        f'if [ "$n" -lt 1 ]; then echo {shell_quote(not_found.strip())} >&2; exit 4; fi'))
     for name, changes, want in (
             ("monitor mode with wlan0 disconnected", (wlan0_step, captured),
              ("OK", "monitor mode captured 894 frames in 5 s with wlan0 disconnected; Wi-Fi reconnected", None)),
+            ("the connection comes up at the second try", (wlan0_step, captured, second_try),
+             ("OK", "monitor mode captured 894 frames in 5 s with wlan0 disconnected; Wi-Fi reconnected at try 2",
+              None)),
+            ("the connection does not come up", (wlan0_step, captured, entry(connection_up, rc=4, err=not_found)),
+             ("PROBLEM", "monitor mode captured 894 frames; Wi-Fi did not reconnect",
+              "Wi-Fi: after the monitor mode test the Wi-Fi did not reconnect. Reconnect it from the network menu, "
+              f"or with: nmcli connection up uuid {uuid}")),
+            ("wlan0 was not connected", (wlan0_step, captured, entry("nmcli -g GENERAL.CON-UUID device show wlan0",
+                                                                    out="\n")),
+             ("OK", "monitor mode captured 894 frames in 5 s with wlan0 disconnected; Wi-Fi was not connected "
+                    "before it", None)),
             ("the firmware crashed", (wlan0_step, captured, commands(**{
                 "journalctl -k --since * --no-pager": f"Dec 23 13:12:49 {halted}"})),
              ("PROBLEM", "the Wi-Fi firmware crashed in monitor mode",
@@ -1576,14 +1605,20 @@ def main():
         finally:
             shutil.rmtree(where)
         expect(f"guided Wi-Fi step on wlan0: {name}", got == want, repr(got))
-        if name == "monitor mode with wlan0 disconnected":
-            # wlan0 is disconnected before the monitor interface comes up,
-            # and connected again after it is gone.
-            expect("guided Wi-Fi step on wlan0: the commands, in order", ran[:7] == [
-                "nmcli device disconnect wlan0", "iw phy phy0 interface add uccmon0 type monitor",
-                "ip link set uccmon0 up", "ip link set uccmon0 down", "iw dev uccmon0 del",
-                "nmcli device connect wlan0", "nmcli -t -f DEVICE,STATE device"]
-                and ran[-1].startswith("journalctl -k --since @"), repr(ran))
+        monitor = ["nmcli -g GENERAL.CON-UUID device show wlan0", "nmcli device disconnect wlan0",
+                   "iw phy phy0 interface add uccmon0 type monitor", "ip link set uccmon0 up",
+                   "ip link set uccmon0 down", "iw dev uccmon0 del"]
+        # wlan0 is disconnected before the monitor interface comes up; after
+        # it is gone the connection wlan0 had is brought up again, by its
+        # UUID, for as many tries as it takes, and three at most. Without
+        # a connection before the step there is none to bring up.
+        ups = {"monitor mode with wlan0 disconnected": 1, "the connection comes up at the second try": 2,
+               "the connection does not come up": 3, "wlan0 was not connected": 0}
+        if name in ups:
+            state = ["nmcli -t -f DEVICE,STATE device"] if ups[name] in (1, 2) else []
+            expect(f"guided Wi-Fi step on wlan0: the commands, in order: {name}",
+                   ran[:-1] == monitor + [connection_up] * ups[name] + state
+                   and ran[-1].startswith("journalctl -k --since @"), repr(ran))
 
     adapter_step = commands(**{"ip link set wlan1 down": "", "iw phy phy2 interface add uccmon1 type monitor": "",
                                "ip link set uccmon1 up": "", "iw dev uccmon1 set freq 5240": "",
@@ -1673,6 +1708,82 @@ modem.3gpp.registration-state                   : --
                got == ["$ nmcli device connect wlan0", "  Device 'wlan0' successfully activated."], repr(got))
     got = module.Command(["mmcli", "-m", "0"], 0, "  Status   |             state: \x1b[31mfailed\x1b[0m\n", "").describe()
     expect("colour codes out of the report", got == ["$ mmcli -m 0", "  Status   |             state: failed"], repr(got))
+
+    # What identifies the modem stays out of the report. The guided 4G step
+    # reads the modem's state with mmcli -m -K, which also names its IMEI,
+    # its device identifier, the SIM card's numbers and the mobile network's
+    # sign-in data. Here a stand-in for the guided steps runs that command
+    # and returns a step whose details repeat the IMEI; everything else is
+    # the program's own run on a terminal.
+    imei, device_id, number = "867584031234567", "0123456789abcdef0123456789abcdef01234567", "+36301234567"
+    mmcli_k = f"""modem.dbus-path                                 : /org/freedesktop/ModemManager1/Modem/0
+modem.generic.device-identifier                 : {device_id}
+modem.generic.manufacturer                      : SIMCOM INCORPORATED
+modem.generic.model                             : SIMCOM_SIM7600G-H
+modem.generic.revision                          : LE20B04SIM7600G22
+modem.generic.equipment-identifier              : {imei}
+modem.generic.own-numbers.length                : 1
+modem.generic.own-numbers.value[1]              : {number}
+modem.generic.state                             : registered
+modem.3gpp.imei                                 : {imei}
+modem.3gpp.eps.initial-bearer.settings.apn      : net
+modem.3gpp.eps.initial-bearer.settings.user     : web
+modem.3gpp.eps.initial-bearer.settings.password : --
+modem.cdma.meid                                 : --
+"""
+
+    class Terminal:
+        def isatty(self):
+            return True
+
+    def guided_steps(s):
+        s.run(["mmcli", "-m", "0", "-K"])
+        return [module.Result("ask.4g", "4G extension", module.OK, "the modem answered", details=[f"IMEI {imei}"])]
+
+    system = TestSystem()
+    system.commands["mmcli -m 0 -K"] = ok(mmcli_k)
+    where = tempfile.mkdtemp(prefix="uconsole-check-test-")
+    printed = io.StringIO()
+    real = module.interactive, sys.stdin
+    module.interactive, sys.stdin = guided_steps, Terminal()
+    try:
+        system.build(where)
+        with contextlib.redirect_stdout(printed):
+            module.main(["--test-system", where, "--interactive"])
+        with open(os.path.join(where, "reports", "latest.txt"), encoding="utf-8") as f:
+            report = f.read()
+    finally:
+        module.interactive, sys.stdin = real
+        shutil.rmtree(where)
+    printed = printed.getvalue()
+    for secret in (imei, device_id, number):
+        expect(f"the modem's {secret} is hidden in the output and the report",
+               secret not in printed and secret not in report, "found it")
+    got = [line.strip() for line in report.splitlines() if line.strip().startswith("modem.")]
+    expect("the modem's lines in the report", got == [
+        "modem.dbus-path                                 : /org/freedesktop/ModemManager1/Modem/0",
+        "modem.generic.device-identifier                 : <hidden>",
+        "modem.generic.manufacturer                      : SIMCOM INCORPORATED",
+        "modem.generic.model                             : SIMCOM_SIM7600G-H",
+        "modem.generic.revision                          : LE20B04SIM7600G22",
+        "modem.generic.equipment-identifier              : <hidden>",
+        "modem.generic.own-numbers.length                : 1",
+        "modem.generic.own-numbers.value[1]              : <hidden>",
+        "modem.generic.state                             : registered",
+        "modem.3gpp.imei                                 : <hidden>",
+        "modem.3gpp.eps.initial-bearer.settings.apn      : <hidden>",
+        "modem.3gpp.eps.initial-bearer.settings.user     : <hidden>",
+        "modem.3gpp.eps.initial-bearer.settings.password : --",
+        "modem.cdma.meid                                 : --"], repr(got))
+    # The IMEI is hidden wherever the report repeats it; the short sign-in
+    # values, which could be everyday words, only on mmcli's own lines.
+    expect("the IMEI is hidden in a step's details", "    IMEI <hidden>" in report.splitlines(), report[-600:])
+    expect("the report says what it hides, and hides no part of other words",
+           "(Wi-Fi network names, MAC addresses, serial numbers and the modem's identifiers hidden)" in printed,
+           printed[-400:])
+    got = module.modem_identifiers([module.Command(["mmcli", "-m", "0", "-K"], 0, mmcli_k, ""),
+                                    module.Command(["lsusb"], 0, f"modem.3gpp.imei : {imei[::-1]}\n", "")])
+    expect("the modem's identifiers come from mmcli's output", got == {imei, device_id, number}, repr(got))
 
     # A skipped step's summary names what was not tested.
     out = io.StringIO()

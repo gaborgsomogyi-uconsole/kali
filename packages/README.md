@@ -201,8 +201,9 @@ that broke on a uConsole so far, and prints:
 The full report, with the evidence of every check and the output of every
 command it ran, goes to `/var/log/uconsole-check/<time>.txt`
 (`latest.txt` links to the newest; the last 30 are kept). Wi-Fi network
-names, MAC addresses and serial numbers are hidden in it, so it can be
-shared to get help.
+names, MAC addresses, serial numbers and what identifies the 4G modem (its
+IMEI, the SIM card's numbers, the mobile network's sign-in data) are
+hidden in it, so it can be shared to get help.
 
 | Run | How |
 |---|---|

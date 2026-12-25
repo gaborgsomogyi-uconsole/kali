@@ -1,3 +1,18 @@
+uconsole-check (1.10) kali; urgency=medium
+
+  * The guided Wi-Fi step brings wlan0's connection up again by its UUID,
+    in up to three tries, and names that command when the Wi-Fi stays off.
+    "nmcli device connect wlan0" found no connection to use right after
+    the disconnect, with NetworkManager 1.58, and left the Wi-Fi off.
+  * The report hides what identifies the 4G modem: its IMEI and device
+    identifier, the SIM card's numbers and the mobile network's sign-in
+    data, which the guided 4G step's mmcli command prints.
+  * network.ifupdown says what it checks, that ifupdown does not set up
+    eth0. It said that NetworkManager manages eth0, which it does not
+    look at.
+
+ -- Gabor Somogyi <18561820+gaborgsomogyi@users.noreply.github.com>  Fri, 25 Dec 2026 12:30:00 +0000
+
 uconsole-check (1.9) kali; urgency=medium
 
   * system.encryption asks uconsole-encrypt --check-initramfs whether the

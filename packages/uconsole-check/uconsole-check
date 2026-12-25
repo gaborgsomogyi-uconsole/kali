@@ -25,7 +25,7 @@ import time
 import wave
 import xml.etree.ElementTree as ET
 
-VERSION = "1.9"
+VERSION = "1.10"
 
 REPO_URL = "https://gaborgsomogyi-uconsole.github.io/apt"
 SOURCES_FILE = "/etc/apt/sources.list.d/gaborgsomogyi-uconsole.sources"
@@ -1842,7 +1842,7 @@ def check_ifupdown(s):
         return Result("network.ifupdown", "Start", WARNING, "ifupdown sets up eth0",
                       "Start: each start waits up to 30 seconds for an Ethernet cable, because ifupdown sets up "
                       "eth0. Remove those lines (" + hits[0].split(":")[0] + ").", hits)
-    return Result("network.ifupdown", "Start", OK, "NetworkManager manages eth0; no wait for a cable")
+    return Result("network.ifupdown", "Start", OK, "ifupdown does not set up eth0; no wait for a cable")
 
 
 @check("system.disk", "Storage", static=True)
@@ -1996,6 +1996,24 @@ def snapshot(s):
 
 
 MAC = re.compile(r"\b[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}\b")
+# The lines of mmcli -K that identify the modem, its SIM card or its owner,
+# or hold the sign-in data of the mobile network: the field and its
+# separator, and the value, unless it is "--", which stands for none.
+MODEM_IDENTITY = re.compile(
+    r"^(\s*(?:modem\.3gpp\.imei"
+    r"|modem\.generic\.(?:equipment-identifier|device-identifier|own-numbers(?:\.value\[\d+\])?)"
+    r"|modem\.cdma\.(?:esn|meid)"
+    r"|modem\.3gpp\.eps\.initial-bearer\.settings\.(?:apn|user|password)"
+    r"|sim\.properties\.(?:imsi|iccid|eid|gid1|gid2))[ \t]*:[ \t]*)(?!--[ \t]*$)(\S.*?)[ \t]*$", re.M)
+
+
+def modem_identifiers(commands):
+    """What identifies the modem in the output of the mmcli commands run:
+    mask() hides it on mmcli's own lines, and with these values wherever
+    else the report shows them. A value shorter than 8 characters could be
+    an everyday word and is hidden on mmcli's lines only."""
+    return {value for c in commands if c.argv[:1] == ["mmcli"]
+            for _, value in MODEM_IDENTITY.findall(c.stdout) if len(value) >= 8}
 
 
 def secrets(s):
@@ -2018,6 +2036,7 @@ def secrets(s):
 
 def mask(text, hidden):
     text = MAC.sub("xx:xx:xx:xx:xx:xx", text)
+    text = MODEM_IDENTITY.sub(r"\1<hidden>", text)
     for h in hidden:
         if len(h) >= 2:
             text = text.replace(h, "<hidden>")
@@ -2071,7 +2090,8 @@ def render(s, results, steps, mode, report_path, tty):
             out.append(f"  [{r.cid}] {r.line}")
             out += ["    " + d for d in r.details]
     if report_path:
-        out += ["", f"Full report: {report_path} (Wi-Fi network names, MAC addresses and serial numbers hidden)"]
+        out += ["", f"Full report: {report_path} (Wi-Fi network names, MAC addresses, serial numbers and the modem's "
+                    "identifiers hidden)"]
     full = list(out)
     full += ["", "Details of every check"]
     for r in every:
@@ -2266,13 +2286,31 @@ def rx_packets(s, interface):
     return int(text) if text.isdigit() else None
 
 
+def reconnect_wlan0(s, uuid):
+    """Brings wlan0's connection up again, in at most three tries. The
+    connection is named by its UUID: right after a disconnect "nmcli device
+    connect wlan0" can find no connection to use and fails. Returns the
+    tries it took, or None, and the details."""
+    details = []
+    for attempt in (1, 2, 3):
+        c = s.run(["nmcli", "--wait", "45", "connection", "up", "uuid", uuid, "ifname", "wlan0"], timeout=60)
+        details += c.describe()
+        if c.ok:
+            return attempt, details
+        s.sleep(5)
+    return None, details
+
+
 def monitor_on_wlan0(s, phy):
     """Monitor mode on the uConsole's own Wi-Fi: wlan0 is disconnected first,
-    as Kali's nexmon firmware needs, and connected again at the end. Returns
-    status, line, summary and details."""
+    as Kali's nexmon firmware needs, and the connection it had is brought up
+    again at the end. Returns status, line, summary and details."""
     start = int(time.time())
-    details = s.run(["nmcli", "device", "disconnect", "wlan0"], timeout=30).describe()
-    packets = None
+    active = s.run(["nmcli", "-g", "GENERAL.CON-UUID", "device", "show", "wlan0"])
+    uuid = active.stdout.strip() if re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}",
+                                                 active.stdout.strip()) else None
+    details = active.describe() + s.run(["nmcli", "device", "disconnect", "wlan0"], timeout=30).describe()
+    packets, tries = None, None
     try:
         for argv in (["iw", "phy", phy, "interface", "add", "uccmon0", "type", "monitor"],
                      ["ip", "link", "set", "uccmon0", "up"]):
@@ -2283,8 +2321,10 @@ def monitor_on_wlan0(s, phy):
         if s.exists("/sys/class/net/uccmon0"):
             details += s.run(["ip", "link", "set", "uccmon0", "down"]).describe()
             details += s.run(["iw", "dev", "uccmon0", "del"]).describe()
-        details += s.run(["nmcli", "device", "connect", "wlan0"], timeout=60).describe()
-    back = wait_for(lambda: nm_device_states(s).get("wlan0"), "connected", 30)
+        if uuid:
+            tries, reconnecting = reconnect_wlan0(s, uuid)
+            details += reconnecting
+    back = wait_for(lambda: nm_device_states(s).get("wlan0"), "connected", 30) if tries else None
     log = s.run(["journalctl", "-k", "--since", f"@{start}", "--no-pager"])
     details += [line for line in log.stdout.splitlines() if "brcmf" in line][-20:]
     if "Firmware has halted or crashed" in log.stdout:
@@ -2297,14 +2337,18 @@ def monitor_on_wlan0(s, phy):
     if packets is None:
         return (PROBLEM, "no monitor interface",
                 "Wi-Fi: no monitor interface could be set up on the uConsole's Wi-Fi; the details show why.", details)
-    if back is None:
+    if uuid and back is None:
         return (PROBLEM, f"monitor mode captured {packets} frames; Wi-Fi did not reconnect",
-                "Wi-Fi: after the monitor mode test the Wi-Fi did not reconnect. Reconnect it: "
-                "nmcli device connect wlan0", details)
+                "Wi-Fi: after the monitor mode test the Wi-Fi did not reconnect. Reconnect it from the network "
+                f"menu, or with: nmcli connection up uuid {uuid}", details)
     if packets == 0:
         return (PROBLEM, "monitor mode captured nothing in 5 s",
                 "Wi-Fi: monitor mode captured no traffic in 5 seconds.", details)
-    return OK, f"monitor mode captured {packets} frames in 5 s with wlan0 disconnected; Wi-Fi reconnected", None, details
+    if not uuid:
+        after = "Wi-Fi was not connected before it"
+    else:
+        after = "Wi-Fi reconnected" + (f" at try {tries}" if tries > 1 else "")
+    return OK, f"monitor mode captured {packets} frames in 5 s with wlan0 disconnected; {after}", None, details
 
 
 def monitor_on_adapter(s, name, phy, link):
@@ -2760,6 +2804,9 @@ def main(argv=None):
     if not args.no_report and (s.euid == 0 or args.test_system):
         path = os.path.join(report_dir, report_name(s))
     out, full = render(s, results, steps, mode, path, tty)
+    # The guided steps' commands count as well: the 4G step's mmcli names
+    # the modem.
+    hidden = sorted(set(hidden) | modem_identifiers(s.commands), key=len, reverse=True)
     if path:
         try:
             save_report(mask(full, hidden), path)
