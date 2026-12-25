@@ -1785,14 +1785,30 @@ modem.cdma.meid                                 : --
                                     module.Command(["lsusb"], 0, f"modem.3gpp.imei : {imei[::-1]}\n", "")])
     expect("the modem's identifiers come from mmcli's output", got == {imei, device_id, number}, repr(got))
 
+    # The headphone jack step's outcome: the plug shows on GPIO 10, and the
+    # speaker's amplifier then goes off.
+    for name, args, want in (
+            ("plugged in, speaker off", (20.2, 0.6),
+             ("OK", "headphones seen after 20.2 s, speaker off 0.6 s later", None)),
+            ("nothing plugged in", (None, None),
+             ("PROBLEM", "no plug-in seen on GPIO 10 in 30 s",
+              "Speaker and headphones: plugging in headphones was not detected.")),
+            ("the speaker stays on", (3.0, None),
+             ("PROBLEM", "headphones seen after 3.0 s, but the speaker stayed on",
+              "Speaker and headphones: with headphones plugged in, the speaker stays on."))):
+        got = module.jack_result(*args)
+        expect(f"guided headphone jack step: {name}", got == want, repr(got))
+
     # A skipped step's summary names what was not tested.
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         got = [r.summary for r in (guide.skipped("ask.keyboard", "Keyboard and trackball"),
+                                   guide.skipped("ask.jack-in", "Speaker and headphones"),
                                    guide.skipped("ask.monitor.wlan1", "Wi-Fi"),
                                    guide.skipped("ask.4g", "4G extension", "it needs root"))]
     expect("skipped steps' summaries", got == [
         "Keyboard and trackball: the test of the keys was skipped.",
+        "Speaker and headphones: the test of the headphone jack was skipped.",
         "Wi-Fi: the test of monitor mode and packet injection on wlan1 was skipped.",
         "4G extension: the test of the 4G modem was not run: it needs root."], repr(got))
     expect("aireplay-ng stopped early",

@@ -2135,6 +2135,7 @@ def save_report(text, path):
 # What each guided step tests, for the summary when it is skipped.
 STEP_SUBJECTS = {"ask.screen": "the picture", "ask.backlight": "the brightness", "ask.keyboard": "the keys",
                  "ask.trackball": "the trackball or trackpad", "ask.speaker": "the speaker",
+                 "ask.jack-in": "the headphone jack",
                  "ask.headphones": "the headphones", "ask.charger": "the charger", "ask.bluetooth": "Bluetooth",
                  "ask.monitor": "monitor mode", "ask.4g": "the 4G modem"}
 
@@ -2399,6 +2400,19 @@ def monitor_on_adapter(s, name, phy, link):
     return OK, line + f"; injection works: {answered} of {sent} probe requests answered", None, details
 
 
+def jack_result(seen, off):
+    """Status, line and summary of the headphone jack step: seen and off are
+    the seconds until GPIO 10 showed the plug and until the speaker's
+    amplifier (GPIO 11) then went off, or None."""
+    if seen is None:
+        return (PROBLEM, "no plug-in seen on GPIO 10 in 30 s",
+                "Speaker and headphones: plugging in headphones was not detected.")
+    if off is None:
+        return (PROBLEM, f"headphones seen after {seen:.1f} s, but the speaker stayed on",
+                "Speaker and headphones: with headphones plugged in, the speaker stays on.")
+    return OK, f"headphones seen after {seen:.1f} s, speaker off {off:.1f} s later", None
+
+
 def modem_state(text):
     """The modem's state, and the reason when it failed, from mmcli -m -K:
     its key-value output, which has no colour codes; "--" stands for none."""
@@ -2596,20 +2610,13 @@ def interactive(s):
 
         say("")
         say("[6/11] Headphone jack")
-        say("  Plug in headphones (waiting up to 30 seconds)...")
-        t = wait_for(lambda: level(10), "hi", 30)
-        if t is None:
-            g.record("ask.jack-in", "Speaker and headphones", PROBLEM, "no plug-in seen on GPIO 10 in 30 s",
-                     "Speaker and headphones: plugging in headphones was not detected.")
+        if not g.start("Plug in headphones when asked. Start?"):
+            g.skipped("ask.jack-in", "Speaker and headphones")
         else:
-            off = wait_for(lambda: level(11), "lo", 3)
-            if off is None:
-                g.record("ask.jack-in", "Speaker and headphones", PROBLEM,
-                         f"headphones seen after {t:.1f} s, but the speaker stayed on",
-                         "Speaker and headphones: with headphones plugged in, the speaker stays on.")
-            else:
-                g.record("ask.jack-in", "Speaker and headphones", OK,
-                         f"headphones seen after {t:.1f} s, speaker off {off:.1f} s later")
+            say("  Plug in headphones (waiting up to 30 seconds)...")
+            t = wait_for(lambda: level(10), "hi", 30)
+            off = wait_for(lambda: level(11), "lo", 3) if t is not None else None
+            g.record("ask.jack-in", "Speaker and headphones", *jack_result(t, off))
 
         say("")
         say("[7/11] Headphones")

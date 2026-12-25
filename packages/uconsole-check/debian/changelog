@@ -10,6 +10,9 @@ uconsole-check (1.10) kali; urgency=medium
   * network.ifupdown says what it checks, that ifupdown does not set up
     eth0. It said that NetworkManager manages eth0, which it does not
     look at.
+  * The guided headphone jack step asks before it starts and can be
+    skipped, as the other steps: without headphones at hand it waited 30
+    seconds and reported a jack that does not work.
 
  -- Gabor Somogyi <18561820+gaborgsomogyi@users.noreply.github.com>  Fri, 25 Dec 2026 12:30:00 +0000
 
