@@ -5,9 +5,15 @@
 #  - the keyring package sets the image up for the repository, and apt
 #    accepts the repository's signature;
 #  - with the meta packages of an earlier release installed, apt upgrade
-#    brings the new kernel (simulated);
-#  - without them, installing the meta packages brings the new kernel, the
-#    way a uConsole moves over to the repository (carried out);
+#    brings the new kernel, and with it the repository's version of every
+#    package that the new kernel breaks (simulated). An image built from
+#    the repository has those meta packages; stand-ins give them to an
+#    image without;
+#  - installing the meta packages brings the new kernel, which upgrades
+#    them on an image built from the repository and moves another image
+#    over to it (carried out);
+#  - apt autoremove leaves the old kernel installed, to go back to
+#    (simulated);
 #  - the old kernel is purged and raspi-firmware reinstalled;
 #  - the support packages install from the repository.
 # After each kernel step /boot/firmware has to hold the new kernel, and
@@ -154,6 +160,27 @@ auto_kernel_packages() { # kernel and header packages apt marks as installed aut
 dkms_modules() { # <kernel release>: "<module>/<version>" of each DKMS module installed for it
 	chroot "$R" dkms status -k "$1" | sed -n -E "s#^([^,]+), $1, [^:]+: installed.*#\\1#p" | sort
 }
+breaks_entries() { # "<package> <relation> <version>" of each entry in the new kernel package's Breaks
+	dpkg-deb -f "$NEW_DEB" Breaks | tr ',' '\n' |
+		sed -n -E 's/^ *([^ ]+) *\((<<|<=|=|>=|>>) *([^ )]+)\).*/\1 \2 \3/p'
+}
+broken_upgrades() { # "Inst <package> <the repository's version>" for each installed package the new kernel breaks
+	local pkg op ver installed deb
+	while read -r pkg op ver; do
+		installed="$(chroot "$R" dpkg-query -W -f '${db:Status-Abbrev} ${Version}\n' "$pkg" 2>/dev/null | awk '$1 ~ /^.i/ {print $2}' || true)"
+		[ -n "$installed" ] && dpkg --compare-versions "$installed" "$op" "$ver" || continue
+		deb="$(ls "/site/pool/$REPO_COMPONENT/${pkg}"_*.deb 2>/dev/null | head -n 1 || true)"
+		[ -n "$deb" ] || fail "the new kernel breaks $pkg $installed, and the repository has no $pkg" >&2
+		echo "Inst $pkg $(dpkg-deb -f "$deb" Version)"
+	done < <(breaks_entries) | sort
+}
+breaks_actions() { # what the last simulated run does to the packages the new kernel breaks
+	local names
+	names="$(breaks_entries | cut -d' ' -f1 | sort -u)"
+	[ -n "$names" ] || return 0
+	sed -n -E -e 's/^Inst ([^ ]+) (\[[^]]*\] )?\(([^ ]+) .*/Inst \1 \3/p' -e 's/^Remv ([^ ]+) .*/Remv \1/p' <<<"$SIM" |
+		awk 'NR == FNR {b[$1]; next} $2 in b' <(echo "$names") - | sort
+}
 breaks_check() { # no installed package may be in a range the new kernel package breaks
 	local field entry pkg op ver installed
 	local -a entries
@@ -194,7 +221,19 @@ echo "== The image as it is =="
 OLD_PACKAGES="$(kernel_packages)"
 OLD_IMAGE_VERSION="$(chroot "$R" dpkg-query -W -f '${Version}' "linux-image-$OLD_KREL")"
 OLD_HEADERS_VERSION="$(chroot "$R" dpkg-query -W -f '${Version}' "linux-headers-$OLD_KREL")"
-expect "Kernel packages" "$(printf '%s\n' "linux-headers-$OLD_KREL $OLD_HEADERS_VERSION" "linux-image-$OLD_KREL $OLD_IMAGE_VERSION" | sort)" "$OLD_PACKAGES"
+OLD_KERNEL_PACKAGES="$(printf '%s\n' "linux-headers-$OLD_KREL $OLD_HEADERS_VERSION" "linux-image-$OLD_KREL $OLD_IMAGE_VERSION" | sort)"
+# An image built from the repository has the meta packages of its release,
+# in the version of its kernel packages.
+if awk -v p="linux-image-$FLAVOUR" '$1 == p {f = 1} END {exit !f}' <<<"$OLD_PACKAGES"; then
+	HAS_META=1
+	expect "Kernel packages, with the meta packages of the image's release" \
+		"$(printf '%s\n' "$OLD_KERNEL_PACKAGES" "linux-headers-$FLAVOUR $OLD_HEADERS_VERSION" "linux-image-$FLAVOUR $OLD_IMAGE_VERSION" | sort)" "$OLD_PACKAGES"
+else
+	HAS_META=0
+	expect "Kernel packages, without meta packages" "$OLD_KERNEL_PACKAGES" "$OLD_PACKAGES"
+fi
+OLD_AUTO="$(auto_kernel_packages)"
+echo "Installed automatically: $(tr '\n' ' ' <<<"${OLD_AUTO:-(none)}")"
 KREL="$OLD_KREL" check_boot_firmware || fail "/boot/firmware does not hold $OLD_KREL"
 OLD_DKMS="$(dkms_modules "$OLD_KREL")"
 [ -n "$OLD_DKMS" ] || fail "no DKMS module is installed for $OLD_KREL"
@@ -245,8 +284,9 @@ NEW_ACTIONS="$(printf 'Inst %s %s\n' \
 	"linux-image-$NEW_KREL" "$NEW_VERSION" "linux-image-$FLAVOUR" "$NEW_VERSION" | sort)"
 
 echo "== Upgrading from an earlier release's meta packages (simulated) =="
-# Stand-ins for the meta packages of an earlier release: the same names at
-# the old kernel's version, each depending on the old kernel package.
+# Stand-ins for the meta packages of an earlier release, for an image
+# without them: the same names at the old kernel's version, each depending
+# on the old kernel package.
 stand_in() { # <image|headers> <version>: builds the stand-in into $R/tmp
 	local d
 	d="$(mktemp -d)"
@@ -258,9 +298,12 @@ stand_in() { # <image|headers> <version>: builds the stand-in into $R/tmp
 	dpkg-deb --root-owner-group --build "$d" "$R/tmp/linux-$1-${FLAVOUR}_${2}_arm64.deb" >/dev/null
 	rm -rf "$d"
 }
-stand_in image "$OLD_IMAGE_VERSION"
-stand_in headers "$OLD_HEADERS_VERSION"
-chroot "$R" dpkg -i "/tmp/linux-image-${FLAVOUR}_${OLD_IMAGE_VERSION}_arm64.deb" "/tmp/linux-headers-${FLAVOUR}_${OLD_HEADERS_VERSION}_arm64.deb"
+if [ "$HAS_META" = 0 ]; then
+	stand_in image "$OLD_IMAGE_VERSION"
+	stand_in headers "$OLD_HEADERS_VERSION"
+	chroot "$R" dpkg -i "/tmp/linux-image-${FLAVOUR}_${OLD_IMAGE_VERSION}_arm64.deb" "/tmp/linux-headers-${FLAVOUR}_${OLD_HEADERS_VERSION}_arm64.deb"
+fi
+BROKEN_UPGRADES="$(broken_upgrades)"
 expect "The meta packages: installed version, candidate version" \
 	"$(printf '%s\n' "linux-headers-$FLAVOUR $OLD_HEADERS_VERSION $NEW_VERSION" "linux-image-$FLAVOUR $OLD_IMAGE_VERSION $NEW_VERSION")" \
 	"$(meta_versions)"
@@ -268,10 +311,14 @@ simulate apt-get -s upgrade
 expect "apt-get upgrade, which installs no new package, keeps the kernel back" "" "$(kernel_actions)"
 simulate apt -s upgrade
 expect "apt upgrade installs the new kernel" "$NEW_ACTIONS" "$(kernel_actions)"
+expect "apt upgrade, to the installed packages that the new kernel breaks" "$BROKEN_UPGRADES" "$(breaks_actions)"
 simulate apt-get -s full-upgrade
 expect "apt full-upgrade installs the new kernel" "$NEW_ACTIONS" "$(kernel_actions)"
-chroot "$R" dpkg --purge "linux-image-$FLAVOUR" "linux-headers-$FLAVOUR"
-expect "Kernel packages, as in the image again" "$OLD_PACKAGES" "$(kernel_packages)"
+expect "apt full-upgrade, to the installed packages that the new kernel breaks" "$BROKEN_UPGRADES" "$(breaks_actions)"
+if [ "$HAS_META" = 0 ]; then
+	chroot "$R" dpkg --purge "linux-image-$FLAVOUR" "linux-headers-$FLAVOUR"
+	expect "Kernel packages, as in the image again" "$OLD_PACKAGES" "$(kernel_packages)"
+fi
 
 echo "== Installing the meta packages =="
 # DKMS gets one compiler job per 512 MiB of memory, as in the image build:
@@ -289,9 +336,9 @@ apt_get install -y "linux-image-$FLAVOUR" "linux-headers-$FLAVOUR"
 NEW_PACKAGES="$(printf '%s %s\n' \
 	"linux-headers-$NEW_KREL" "$NEW_VERSION" "linux-headers-$FLAVOUR" "$NEW_VERSION" \
 	"linux-image-$NEW_KREL" "$NEW_VERSION" "linux-image-$FLAVOUR" "$NEW_VERSION" | sort)"
-expect "Kernel packages" "$(printf '%s\n' "$OLD_PACKAGES" "$NEW_PACKAGES" | sort)" "$(kernel_packages)"
-expect "Installed automatically, as dependencies of the meta packages" \
-	"$(printf '%s\n' "linux-headers-$NEW_KREL" "linux-image-$NEW_KREL" | sort)" "$(auto_kernel_packages)"
+expect "Kernel packages" "$(printf '%s\n' "$OLD_KERNEL_PACKAGES" "$NEW_PACKAGES" | sort)" "$(kernel_packages)"
+expect "Installed automatically: the new kernel, as a dependency of the meta packages, and what was before" \
+	"$(printf '%s\n' "$OLD_AUTO" "linux-headers-$NEW_KREL" "linux-image-$NEW_KREL" | sed '/^$/d' | sort)" "$(auto_kernel_packages)"
 echo "/boot: $(cd "$R/boot" && ls | tr '\n' ' ')"
 KREL="$NEW_KREL" check_boot_firmware || fail "/boot/firmware does not hold $NEW_KREL"
 breaks_check
@@ -300,6 +347,10 @@ expect "DKMS modules installed for $NEW_KREL, by name the same as for $OLD_KREL"
 echo "DKMS module versions for $NEW_KREL: $(tr '\n' ' ' <<<"$NEW_DKMS")"
 echo "DKMS module versions for $OLD_KREL: $(dkms_modules "$OLD_KREL" | tr '\n' ' ')"
 compiler_check "$NEW_KREL"
+# apt keeps the two newest kernels from autoremove, so the old kernel stays
+# to go back to.
+simulate apt-get -s autoremove
+expect "What apt autoremove does to the kernel packages" "" "$(kernel_actions)"
 
 echo "== Removing the old kernel =="
 apt_get purge -y "linux-image-$OLD_KREL" "linux-headers-$OLD_KREL"

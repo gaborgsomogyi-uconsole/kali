@@ -119,8 +119,10 @@ the build: a rebuild of a kernel version needs a new package revision
 (`KERNEL_PKG_REVISION` in [../kernel/source.env](../kernel/source.env)).
 
 `upgrade-test` needs a uConsole image as the image build makes it, with an
-older uConsole kernel. It attaches the image read-only and works in an
-overlay in the image build's Docker volume, so the image stays as it is.
+older uConsole kernel: a released image, which has the meta packages of
+its release, or an image from before the repository. It attaches the image
+read-only and works in an overlay in the image build's Docker volume, so
+the image stays as it is.
 
 Publishing replaces the `main` branch of the `apt` repository with one
 commit that holds `apt/out/site`, so the repository holds only what is
@@ -181,30 +183,35 @@ build kept from it, and checks that they are the published files.
 checks that apt accepts the repository and takes the meta packages from
 it. It then checks the kernel upgrade as a uConsole sees it: from the meta
 packages of an earlier release, `apt upgrade` and `apt full-upgrade`
-install the new kernel and `apt-get upgrade` keeps it back; installing the
-meta packages installs it without removing any package; DKMS builds every
-module for it without the compiler warning; and `/boot/firmware` holds the
-new kernel after the install, after the old kernel is purged and after
-raspi-firmware is reinstalled. Then it installs the support packages from
-the repository, without removing any package, and checks that
-`/usr/bin/pinctrl` belongs to the `pinctrl` package and that `systemctl`
-reports `uconsole-audio.service` as enabled. With `--published`, it gets
-the keyring package from the published repository, as a uConsole does,
-checks that it is the file of the copy that `--site` names, and installs
-the kernel from the published repository.
+install the new kernel, together with the repository's version of each
+installed package that the new kernel breaks, and `apt-get upgrade` keeps
+it back; installing the meta packages installs it without removing any
+package; DKMS builds every module for it without a warning about the
+compiler or pahole; `apt autoremove` leaves the old kernel installed; and
+`/boot/firmware` holds the new kernel after the install, after the old
+kernel is purged and after raspi-firmware is reinstalled. A released image
+has the meta packages of its release; on an image without them, stand-ins
+take their place for the `apt upgrade` checks. Then it installs the
+support packages from the repository, without removing any package, and
+checks that `/usr/bin/pinctrl` belongs to the `pinctrl` package and that
+`systemctl` reports `uconsole-audio.service` as enabled. With
+`--published`, it gets the keyring package from the published repository,
+as a uConsole does, checks that it is the file of the copy that `--site`
+names, and installs the kernel from the published repository.
 
-Two messages in the `upgrade-test` log come from the test, not from the
+These messages in the `upgrade-test` log come from the test, not from the
 packages:
 
-- `cryptsetup: ERROR: Couldn't resolve device overlay`, while the
+- `cryptsetup: ERROR: Couldn't resolve device overlay` and
+  `cryptsetup: WARNING: Couldn't determine root device`, while the
   initramfs is written: the chroot's root is an overlay, which
   cryptsetup's initramfs hook cannot trace to a disk. On the uConsole, and
   in the image build, the root is a partition, and the hook is silent.
 - `dpkg: warning: ... directory '/lib/modules/6.12.62-uconsole-rpi-v8' not
-  empty`, when the old kernel is purged: the 6.12.62 package was built
-  with an older kmod and lacks the `modules.weakdep` file that depmod on
-  Kali writes, so that file stays. The packages from 6.12.123 on include
-  it.
+  empty`, when the old kernel of an image from before the repository is
+  purged: the 6.12.62 package was built with an older kmod and lacks the
+  `modules.weakdep` file that depmod on Kali writes, so that file stays.
+  The packages from 6.12.123 on include it.
 
 ## Open work
 
