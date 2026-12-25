@@ -187,7 +187,9 @@ prompts() {
 }
 
 echo "== encrypting in place"
-make_disk 300
+# Large enough that the encryption lasts several of the half-second
+# intervals at which cryptsetup draws its progress, also on a fast disk.
+make_disk 2048
 write_request
 : >"$WORK/crypttab"
 run_script "first secret" "first secret"
