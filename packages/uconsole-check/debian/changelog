@@ -1,3 +1,15 @@
+uconsole-check (1.11) kali; urgency=medium
+
+  * kernel.running compares the running kernel's version line, from
+    /proc/version, with the one in the installed kernel image,
+    /boot/vmlinuz-<release>, and says to restart when they differ. A
+    package upgrade that keeps the kernel's release, as from 7.3.10-1 to
+    7.3.10-3, replaces the image under the running kernel; the check
+    named the new package as the running one and did not ask for a
+    restart, as kernel.installed does only for another release.
+
+ -- Gabor Somogyi <18561820+gaborgsomogyi@users.noreply.github.com>  Fri, 25 Dec 2026 22:30:00 +0000
+
 uconsole-check (1.10) kali; urgency=medium
 
   * The guided Wi-Fi step brings wlan0's connection up again by its UUID,

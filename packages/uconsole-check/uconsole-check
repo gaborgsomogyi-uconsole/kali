@@ -11,6 +11,7 @@
 
 import argparse
 import datetime
+import gzip
 import math
 import os
 import re
@@ -24,8 +25,9 @@ import tempfile
 import time
 import wave
 import xml.etree.ElementTree as ET
+import zlib
 
-VERSION = "1.10"
+VERSION = "1.11"
 
 REPO_URL = "https://gaborgsomogyi-uconsole.github.io/apt"
 SOURCES_FILE = "/etc/apt/sources.list.d/gaborgsomogyi-uconsole.sources"
@@ -441,6 +443,31 @@ def running_kernel(s):
     return s.cached("uname", lambda: s.run(["uname", "-r"]).stdout.strip())
 
 
+def installed_kernel_line(s, release):
+    """(the version line inside /boot/vmlinuz-<release>, None), or (None,
+    why it could not be read). The file is the kernel image that the
+    package installed, gzip-compressed; the line in it is what the kernel
+    shows as /proc/version once it runs, with its build number and date."""
+    path = f"/boot/vmlinuz-{release}"
+    data = s.read_bytes(path)
+    if data is None:
+        return None, f"{path} cannot be read"
+    try:
+        image = gzip.decompress(data)
+    except (OSError, EOFError, zlib.error):
+        return None, f"{path} cannot be unpacked as a gzip file"
+    m = re.search(rb"Linux version " + re.escape(release.encode()) + rb" [^\n\x00]+", image)
+    if not m:
+        return None, f"{path} holds no version line of {release}"
+    return m.group(0).decode(errors="replace").strip(), None
+
+
+def kernel_build(line):
+    """The build in a kernel's version line: its build number and date."""
+    m = re.search(r"\) (#\S+ .+)$", line)
+    return m.group(1) if m else line
+
+
 def pinctrl_get(s, pins):
     """{pin: dict(fsel, pull, level, name, function)} from pinctrl get."""
     c = s.run(["pinctrl", "get", pins])
@@ -586,6 +613,27 @@ def check_kernel_running(s):
         return Result("kernel.running", "Kernel", PROBLEM, f"running {release}, but its package is not installed",
                       f"Kernel: the running kernel {release} has no installed package, so it gets no updates.",
                       details)
+    # A package upgrade that keeps the kernel's release replaces its
+    # files under the running kernel: what runs is then the build that was
+    # there at the start, until the next one.
+    running_line = (s.read("/proc/version") or "").strip()
+    installed_line, why = installed_kernel_line(s, release)
+    details += [f"/proc/version: {running_line or '(not readable)'}",
+                f"/boot/vmlinuz-{release}: {installed_line or why}"]
+    if not running_line or installed_line is None:
+        return Result("kernel.running", "Kernel", NOT_CHECKED,
+                      f"running {release}; not compared with the build of its package {pkg[0]}",
+                      f"Kernel: whether the running kernel {release} is the build that its package {pkg[0]} "
+                      f"installed was not checked: {why or '/proc/version cannot be read'}.", details)
+    if running_line != installed_line:
+        there, here = kernel_build(installed_line), kernel_build(running_line)
+        if there == here:
+            # The lines differ before the build number, in the compiler.
+            there, here = installed_line, running_line
+        return Result("kernel.running", "Kernel", WARNING,
+                      f"the running {release} is not the build that its package {pkg[0]} installed",
+                      f"Kernel: restart the uConsole to start the installed kernel {release} (package {pkg[0]}). "
+                      f"It is the build {there}; {here} is running now.", details)
     return Result("kernel.running", "Kernel", OK, f"running the uConsole kernel {release} (package {pkg[0]})",
                   details=details)
 

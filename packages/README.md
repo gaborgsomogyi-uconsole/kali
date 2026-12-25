@@ -223,9 +223,10 @@ hidden in it, so it can be shared to get help.
 | With a person at the uConsole | `sudo uconsole-check -i` (`--interactive`): after the checks it guides through the tests that need eyes, ears and hands (picture, brightness, keys, trackball or trackpad, speaker, headphones and the jack, charger, Bluetooth search, Wi-Fi monitor mode, with wlan0 disconnected as Kali's nexmon firmware needs, and monitor mode and packet injection on every other Wi-Fi adapter, the 4G modem). Kali's nexmon driver allows monitor mode on the uConsole's own Wi-Fi once per start, so that step asks first and, once it is used, says that a restart is needed, measures what it can, asks about the rest, and puts the answers into the report |
 | On an image, not running | `uconsole-check --static`: only the installed files and packages, as the image build does |
 
-What it checks: the kernel (the uConsole's, its package, whether a newer
-one waits for a restart or is available, no Kali kernel, the pin that
-keeps them away),
+What it checks: the kernel (the uConsole's, its package, whether the
+build that runs is the one the package installed, whether a newer one
+waits for a restart or is available, no Kali kernel, the pin that keeps
+them away),
 the boot partition (its files match the kernel package, raspi-firmware's
 hooks are there), the hardware setup (config.txt's uConsole lines, no
 SPI0, the overlays it loads exist; in the running device tree the

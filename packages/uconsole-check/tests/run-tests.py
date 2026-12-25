@@ -13,6 +13,7 @@ check list has to change, and to what. uconsole-check runs with
 Usage: run-tests.py <uconsole-check program>
 """
 
+import gzip
 import os
 import re
 import shutil
@@ -30,6 +31,11 @@ with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "debian
 NOW = 1798020000  # 2026-12-23T10:00:00Z
 RELEASE = "6.12.123-uconsole-rpi-v8"
 PKGVER = "6.12.123-3"
+# The kernel's version line, as /proc/version shows it and as the kernel
+# image of the package 6.12.123-3 holds it.
+BUILD = "#3 SMP PREEMPT Tue Dec 22 21:27:09 UTC 2026"
+VERSION_LINE = (f"Linux version {RELEASE} (builder@uconsole-kernel) (aarch64-linux-gnu-gcc (Debian 16.2.0-8) "
+                f"16.2.0, GNU ld (GNU Binutils for Debian) 2.47.50.20261212) {BUILD}")
 SSID = "HomeNet-5G"
 KEYBOARD_SERIAL = "0123456789ABCDEF"
 BT_MAC = "D8:3A:DD:12:34:56"
@@ -573,8 +579,15 @@ def healthy_devicetree():
     }
 
 
+def kernel_image(version_line):
+    """A stand-in for /boot/vmlinuz-<release>: gzip-compressed, with the
+    version line among other bytes, as in the kernel image."""
+    return gzip.compress(b"\0" * 56 + b"ARMd" + b"kernel image " * 100 + version_line.encode() + b"\n\0"
+                         + b"more kernel image " * 100, mtime=0)
+
+
 def healthy_files():
-    kernel = b"kernel image " * 100
+    kernel = kernel_image(VERSION_LINE)
     initrd = b"initramfs " * 100
     dtb = b"cm4 device tree " * 50
     overlay = b"uconsole overlay " * 20
@@ -588,6 +601,7 @@ def healthy_files():
                         "nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin\n"),
         "/boot/firmware/config.txt": CONFIG_TXT,
         "/boot/firmware/cmdline.txt": CMDLINE_TXT,
+        "/proc/version": VERSION_LINE + "\n",
         f"/boot/vmlinuz-{RELEASE}": kernel,
         "/boot/firmware/kernel8.img": kernel,
         f"/boot/initrd.img-{RELEASE}": initrd,
@@ -954,6 +968,48 @@ def main():
     case("the running kernel is not the uConsole kernel", set_cmd("uname -r", "6.12.34+rpt-rpi-v8\n"),
          {"kernel.running": "PROBLEM running 6.12.34+rpt-rpi-v8, not a uConsole kernel",
           "wifi.dkms": "PROBLEM not built: brcmfmac-nexmon for 6.12.34+rpt-rpi-v8"}, exit_code=1)
+
+    # The kernel package upgraded to another build of the release that
+    # runs: the image on the disk is the new build, the old one runs on.
+    earlier = "#2 SMP PREEMPT Mon Dec 21 09:15:42 UTC 2026"
+    case("the installed kernel is another build of the release that runs",
+         set_file("/proc/version", VERSION_LINE.replace(BUILD, earlier) + "\n"),
+         {"kernel.running": f"WARNING the running {RELEASE} is not the build that its package {PKGVER} installed"},
+         f"WARNING     Kernel: restart the uConsole to start the installed kernel {RELEASE} (package {PKGVER}). "
+         f"It is the build {BUILD}; {earlier} is running now.", exit_code=0)
+    other_compiler = VERSION_LINE.replace("(Debian 16.2.0-8) 16.2.0", "(Debian 16.2.0-9) 16.2.0")
+    case("a kernel of the same build number from another compiler is another build",
+         set_file("/proc/version", other_compiler + "\n"),
+         {"kernel.running": f"WARNING the running {RELEASE} is not the build that its package {PKGVER} installed"},
+         f"WARNING     Kernel: restart the uConsole to start the installed kernel {RELEASE} (package {PKGVER}). "
+         f"It is the build {VERSION_LINE}; {other_compiler} is running now.", exit_code=0)
+
+    def set_kernel_image(data):
+        return all_of(set_file(f"/boot/vmlinuz-{RELEASE}", data), set_file("/boot/firmware/kernel8.img", data))
+
+    def not_compared(why):
+        return ({"kernel.running": f"NOT CHECKED running {RELEASE}; not compared with the build of its package "
+                                   f"{PKGVER}"},
+                f"NOT CHECKED Kernel: whether the running kernel {RELEASE} is the build that its package {PKGVER} "
+                f"installed was not checked: {why}.")
+
+    lines, summary = not_compared(f"/boot/vmlinuz-{RELEASE} cannot be unpacked as a gzip file")
+    case("the kernel image is not a gzip file", set_kernel_image(b"kernel image " * 100), lines, summary,
+         exit_code=0)
+    case("the kernel image is a gzip file cut short", set_kernel_image(kernel_image(VERSION_LINE)[:200]), lines,
+         summary, exit_code=0)
+    case("the kernel image is a gzip file with broken data",
+         set_kernel_image(kernel_image(VERSION_LINE)[:40] + b"\xff" * 60 + kernel_image(VERSION_LINE)[100:]), lines,
+         summary, exit_code=0)
+    lines, summary = not_compared(f"/boot/vmlinuz-{RELEASE} holds no version line of {RELEASE}")
+    case("the kernel image holds the version line of another release",
+         set_kernel_image(kernel_image(VERSION_LINE.replace(RELEASE, "6.12.99-uconsole-rpi-v8"))), lines, summary,
+         exit_code=0)
+    lines, summary = not_compared("/proc/version cannot be read")
+    case("/proc/version cannot be read", drop_file("/proc/version"), lines, summary, exit_code=0)
+    lines, summary = not_compared(f"/boot/vmlinuz-{RELEASE} cannot be read")
+    lines["kernel.boot-files"] = "PROBLEM 1 of 8 boot files differ from the kernel package"
+    case("the kernel image is missing", drop_file(f"/boot/vmlinuz-{RELEASE}"), lines, summary, exit_code=1)
 
     def new_kernel(system):
         new, newver = "6.12.124-uconsole-rpi-v8", "6.12.124-1"
