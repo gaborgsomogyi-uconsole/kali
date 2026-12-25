@@ -211,6 +211,11 @@ packages:
   initramfs is written: the chroot's root is an overlay, which
   cryptsetup's initramfs hook cannot trace to a disk. On the uConsole, and
   in the image build, the root is a partition, and the hook is silent.
+- `W: plymouth: not including drm modules since MODULES=list`, while the
+  test builds an initramfs with only the modules that the hooks ask for:
+  with that setting plymouth's hook adds no display driver.
+  uconsole-encrypt's hook adds the uConsole's display driver, panel and
+  backlight itself.
 - `dpkg: warning: ... directory '/lib/modules/6.12.62-uconsole-rpi-v8' not
   empty`, when the old kernel of an image from before the repository is
   purged: the 6.12.62 package was built with an older kmod and lacks the
