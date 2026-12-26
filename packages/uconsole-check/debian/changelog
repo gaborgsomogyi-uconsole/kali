@@ -1,3 +1,17 @@
+uconsole-check (1.12) kali; urgency=medium
+
+  * system.startup judges an encrypted system's start by the part after
+    the passphrase prompt. systemd counts the initramfs, where the prompt
+    waits, into the kernel's part of the start, so the 19 seconds a
+    passphrase took to type made a start of 8 seconds one of 32, over the
+    limit of 30, with a warning that named the slowest service. The same
+    holds for a start that uconsole-encrypt's script asked a new
+    passphrase at. The start that encrypts the system, or finishes an
+    encryption, is told as that, without a warning: it took 55 minutes
+    for a 59 GB card.
+
+ -- Gabor Somogyi <18561820+gaborgsomogyi@users.noreply.github.com>  Fri, 25 Dec 2026 23:40:00 +0000
+
 uconsole-check (1.11) kali; urgency=medium
 
   * kernel.running compares the running kernel's version line, from

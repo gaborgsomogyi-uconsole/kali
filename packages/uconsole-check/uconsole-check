@@ -27,7 +27,7 @@ import wave
 import xml.etree.ElementTree as ET
 import zlib
 
-VERSION = "1.11"
+VERSION = "1.12"
 
 REPO_URL = "https://gaborgsomogyi-uconsole.github.io/apt"
 SOURCES_FILE = "/etc/apt/sources.list.d/gaborgsomogyi-uconsole.sources"
@@ -441,6 +441,30 @@ def meta_kernel(s):
 
 def running_kernel(s):
     return s.cached("uname", lambda: s.run(["uname", "-r"]).stdout.strip())
+
+
+def root_filesystem(s):
+    """({SOURCE, FSTYPE, UUID} of the mounted root filesystem, findmnt's run)."""
+
+    def find():
+        c = s.run(["findmnt", "-n", "-P", "-o", "SOURCE,FSTYPE,UUID", "--target", "/"])
+        try:
+            return dict(item.split("=", 1) for item in shlex.split(c.stdout.strip())), c
+        except ValueError:
+            return {}, c
+
+    return s.cached("root_filesystem", find)
+
+
+def encrypt_start_result(s):
+    """What uconsole-encrypt's initramfs script did at this start, from the
+    last "result:" line of its log: (kind, text), or (None, None) when it
+    had nothing to do."""
+    lines = [l[len("result: "):] for l in (s.read(ENCRYPT_START_LOG) or "").splitlines() if l.startswith("result: ")]
+    if not lines:
+        return None, None
+    kind, _, text = lines[-1].partition(": ")
+    return kind, text
 
 
 def installed_kernel_line(s, release):
@@ -1526,19 +1550,35 @@ def seconds(text):
 @check("system.startup", "Start")
 def check_startup(s):
     c = s.run(["systemd-analyze"])
-    m = re.search(r"= ([\dminms. ]+?)\s*$", c.stdout.splitlines()[0] if c.stdout else "")
-    if not c.ok or not m:
+    first = c.stdout.splitlines()[0] if c.stdout else ""
+    m = re.search(r"= ([\dminms. ]+?)\s*$", first)
+    u = re.search(r"([\dminms. ]+?) \(userspace\)", first)
+    if not c.ok or not m or not u:
         return Result("system.startup", "Start", NOT_CHECKED, "systemd-analyze gave no start time",
                       "Start: the start time was not checked (the start may not be finished yet).", c.describe())
-    total = seconds(m.group(1))
+    total, after = seconds(m.group(1)), seconds(u.group(1))
     blame = s.run(["systemd-analyze", "blame", "--no-pager"])
     slowest = blame.stdout.strip().splitlines()[:8]
     details = c.describe() + ["slowest units:"] + ["  " + line.strip() for line in slowest]
-    if total > 30:
-        return Result("system.startup", "Start", WARNING, f"the start took {total:.1f} s",
-                      f"Start: the last start took {total:.0f} seconds; the slowest step was "
-                      f"{slowest[0].split()[-1] if slowest else '?'}.", details)
-    return Result("system.startup", "Start", OK, f"the last start took {total:.1f} s", details=details)
+    # The initramfs runs in what systemd counts as the kernel's part of the
+    # start. On an encrypted system that part waits for the passphrase, and
+    # at a start that uconsole-encrypt's script had work at, for a new
+    # passphrase or for the encryption itself; how long a person takes to
+    # type says nothing of the uConsole, so the part after it is judged.
+    kind, _ = encrypt_start_result(s)
+    if kind in ("encrypted", "resumed"):
+        return Result("system.startup", "Start", OK,
+                      f"the last start finished the encryption of the system and took {total:.0f} s", details=details)
+    prompted = kind is not None or root_filesystem(s)[0].get("SOURCE", "").startswith("/dev/mapper/")
+    judged = after if prompted else total
+    told = f"{after:.1f} s after the passphrase prompt" if prompted else f"{total:.1f} s"
+    if judged > 30:
+        return Result("system.startup", "Start", WARNING, f"the start took {told}",
+                      f"Start: the last start took {judged:.0f} seconds" + (" after the passphrase prompt" if prompted
+                                                                             else "")
+                      + f"; the slowest step was {slowest[0].split()[-1] if slowest else '?'}.", details)
+    return Result("system.startup", "Start", OK,
+                  f"the last start took {total:.1f} s" + (f"; {told}" if prompted else ""), details=details)
 
 
 @check("system.failed-units", "Services")
@@ -1929,12 +1969,8 @@ ENCRYPT_COMMAND = "/usr/sbin/uconsole-encrypt"
 
 @check("system.encryption", "Encryption")
 def check_encryption(s):
-    c = s.run(["findmnt", "-n", "-P", "-o", "SOURCE,FSTYPE,UUID", "--target", "/"])
+    fs, c = root_filesystem(s)
     details = c.describe()
-    try:
-        fs = dict(item.split("=", 1) for item in shlex.split(c.stdout.strip()))
-    except ValueError:
-        fs = {}
     source = fs.get("SOURCE", "")
     if not c.ok or not source:
         return Result("system.encryption", "Encryption", NOT_CHECKED, "findmnt did not name the root filesystem",
@@ -1960,14 +1996,13 @@ def check_encryption(s):
                           "Encryption: the encryption of the system is not finished; restart the uConsole, with the "
                           "charger connected, and it continues.", details)
     else:
-        results = [l[len("result: "):] for l in (s.read(ENCRYPT_START_LOG) or "").splitlines()
-                   if l.startswith("result: ")]
-        if results:
-            details.append(f"{ENCRYPT_START_LOG}: result: {results[-1]}")
-        if results and results[-1].startswith("failed: "):
+        kind, text = encrypt_start_result(s)
+        if kind:
+            details.append(f"{ENCRYPT_START_LOG}: result: {kind}: {text}")
+        if kind == "failed":
             return Result("system.encryption", "Encryption", PROBLEM, "this start could not encrypt the system",
-                          "Encryption: this start could not encrypt the system: " + results[-1][len("failed: "):]
-                          + f" The next start tries again; the messages are in {ENCRYPT_START_LOG}.", details)
+                          f"Encryption: this start could not encrypt the system: {text}"
+                          f" The next start tries again; the messages are in {ENCRYPT_START_LOG}.", details)
     # What the next start can do with the initramfs is uconsole-encrypt's
     # own check, the one update-initramfs runs after each build too.
     if not s.exists(ENCRYPT_COMMAND):

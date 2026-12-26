@@ -1407,6 +1407,14 @@ def main():
                       set_file("/boot/firmware/cmdline.txt", CMDLINE_ENCRYPTED),
                       next_start("ok", "the next start unlocks the system"), *more)
 
+    # On an encrypted system, and at a start that uconsole-encrypt's script
+    # had work at, the kernel's part of the start waits for a person, and
+    # the start is judged by the part after it.
+    prompted_start = "OK the last start took 12.9 s; 8.0 s after the passphrase prompt"
+
+    def prompted_case(name, change, expected, *more, **options):
+        case(name, change, dict({"system.startup": prompted_start}, **expected), *more, **options)
+
     case("uconsole-encrypt --start set up the encryption for the next start", pending,
          {"system.encryption": "WARNING the system is encrypted at the next start"},
          "WARNING     Encryption: the system is encrypted at the next start, which reads and writes the whole "
@@ -1419,18 +1427,18 @@ def main():
          "PROBLEM     Encryption: the next start cannot encrypt the system: /boot/firmware/initramfs8 lacks the request "
          "of uconsole-encrypt --start. Do not restart before that is cleared up. Set it up again: sudo uconsole-encrypt "
          "--cancel, then sudo uconsole-encrypt --start.", exit_code=1)
-    case("a start could not encrypt the system", all_of(pending, set_file(
+    prompted_case("a start could not encrypt the system", all_of(pending, set_file(
             "/run/initramfs/uconsole-encrypt.log", "checking the filesystem\n"
             "result: failed: resize2fs failed; nothing encrypted.\n")),
          {"system.encryption": "PROBLEM this start could not encrypt the system"},
          "PROBLEM     Encryption: this start could not encrypt the system: resize2fs failed; nothing encrypted. The next "
          "start tries again; the messages are in /run/initramfs/uconsole-encrypt.log.", exit_code=1)
-    case("a start left without a passphrase",
+    prompted_case("a start left without a passphrase",
          all_of(pending, set_file("/run/initramfs/uconsole-encrypt.log", "result: skipped: no passphrase given.\n")),
          {"system.encryption": "WARNING the system is encrypted at the next start"}, exit_code=0)
-    case("the encrypted system", encrypted(),
+    prompted_case("the encrypted system", encrypted(),
          {"system.encryption": "OK the system is encrypted (LUKS2, xchacha12,aes-adiantum-plain64)"}, exit_code=0)
-    case("the encrypted system, opened by uconsole-encrypt's own script",
+    prompted_case("the encrypted system, opened by uconsole-encrypt's own script",
          encrypted(next_start("warning", "uconsole-encrypt's own script opens root_crypt, as cryptroot has no entry "
                               "for it yet")),
          {"system.encryption": "WARNING the system is encrypted (LUKS2, xchacha12,aes-adiantum-plain64); its setup "
@@ -1438,22 +1446,22 @@ def main():
          "WARNING     Encryption: the system is encrypted, and uconsole-encrypt's own script in the initramfs opens "
          "it, as uconsole-encrypt.service has not finished setting it up for cryptroot; its log says why: "
          "journalctl -b -u uconsole-encrypt.service", exit_code=0)
-    case("uconsole-encrypt finds that the next start could not unlock the system",
+    prompted_case("uconsole-encrypt finds that the next start could not unlock the system",
          encrypted(next_start("problem", "the next start cannot unlock the system: /boot/firmware/initramfs8 lacks "
                               "the panel driver panel-cwu50", 1)),
          {"system.encryption": "PROBLEM the next start cannot unlock the system"},
          "PROBLEM     Encryption: the next start cannot unlock the system: /boot/firmware/initramfs8 lacks the panel "
          "driver panel-cwu50. Do not restart before that is cleared up. Rebuild the initramfs: sudo update-initramfs "
          "-u -k all; then run uconsole-check again.", exit_code=1)
-    case("uconsole-encrypt gives no answer about the initramfs",
+    prompted_case("uconsole-encrypt gives no answer about the initramfs",
          encrypted(next_start("", "", 1)),
          {"system.encryption": "NOT CHECKED uconsole-encrypt could not check the initramfs"}, exit_code=0)
-    case("the encrypted system without uconsole-encrypt",
+    prompted_case("the encrypted system without uconsole-encrypt",
          encrypted(drop_file("/usr/sbin/uconsole-encrypt")),
          {"system.encryption": "NOT CHECKED uconsole-encrypt is not installed"},
          "NOT CHECKED Encryption: whether the next start can unlock the system was not checked: uconsole-encrypt, "
          "which checks it, is not installed.", exit_code=0)
-    case("the encryption is not finished",
+    prompted_case("the encryption is not finished",
          encrypted(set_cmd("cryptsetup luksDump /dev/mmcblk0p2", LUKS_DUMP + "Requirements:\tonline-reencrypt-v2 \n")),
          {"system.encryption": "PROBLEM the encryption is not finished"},
          "PROBLEM     Encryption: the encryption of the system is not finished; restart the uConsole, with the "
@@ -1467,12 +1475,71 @@ def main():
           "audio.lines": "NOT CHECKED needs root to read the GPIO lines",
           "gpio.lines": "NOT CHECKED needs root to read the GPIO lines"},
          "NOT CHECKED Speaker and headphones: not checked, it needs root. Run: sudo uconsole-check", exit_code=0)
-    case("the encrypted system, without root", all_of(encrypted(), not_root),
+    prompted_case("the encrypted system, without root", all_of(encrypted(), not_root),
          {"boot.firmware-log": "NOT CHECKED needs root to read the firmware's log",
           "audio.lines": "NOT CHECKED needs root to read the GPIO lines",
           "gpio.lines": "NOT CHECKED needs root to read the GPIO lines",
           "system.encryption": "NOT CHECKED needs root to read the encryption's state"},
          "NOT CHECKED Encryption: not checked, it needs root. Run: sudo uconsole-check", exit_code=0)
+
+    # The start time, with the numbers of a uConsole whose 59 GB card was
+    # encrypted in place and then started twice.
+    def start_took(first_line, blame=None):
+        changes = [set_cmd("systemd-analyze", first_line + " \ngraphical.target reached after 8.001s in userspace.\n")]
+        if blame:
+            changes.append(set_cmd("systemd-analyze blame --no-pager", blame))
+        return all_of(*changes)
+
+    case("an encrypted system whose passphrase took 19 seconds to type",
+         encrypted(start_took("Startup finished in 23.678s (kernel) + 8.003s (userspace) = 31.682s")),
+         {"system.encryption": "OK the system is encrypted (LUKS2, xchacha12,aes-adiantum-plain64)",
+          "system.startup": "OK the last start took 31.7 s; 8.0 s after the passphrase prompt"}, exit_code=0)
+    case("an encrypted system that took long after its passphrase prompt",
+         encrypted(start_took("Startup finished in 23.678s (kernel) + 36.111s (userspace) = 59.789s")),
+         {"system.encryption": "OK the system is encrypted (LUKS2, xchacha12,aes-adiantum-plain64)",
+          "system.startup": "WARNING the start took 36.1 s after the passphrase prompt"},
+         "WARNING     Start: the last start took 36 seconds after the passphrase prompt; the slowest step was "
+         "dev-mmcblk0p2.device.", exit_code=0)
+    encrypting = "Startup finished in 54min 3.350s (kernel) + 43.713s (userspace) = 54min 47.063s"
+    finish_first = "37.807s uconsole-encrypt.service\n2.391s phpsessionclean.service\n"
+    case("the start that encrypted the system",
+         encrypted(start_took(encrypting, finish_first), set_file(
+             "/run/initramfs/uconsole-encrypt.log", "encrypting /dev/mmcblk0p2 in sectors of 512 bytes\n"
+             "result: encrypted: encrypted, and opened as root_crypt.\n")),
+         {"system.encryption": "OK the system is encrypted (LUKS2, xchacha12,aes-adiantum-plain64)",
+          "system.startup": "OK the last start finished the encryption of the system and took 3287 s"}, exit_code=0)
+    case("the start that finished an encryption a power cut had stopped",
+         encrypted(start_took(encrypting, finish_first), set_file(
+             "/run/initramfs/uconsole-encrypt.log",
+             "result: resumed: the encryption finished; /dev/mmcblk0p2 is open as root_crypt.\n")),
+         {"system.encryption": "OK the system is encrypted (LUKS2, xchacha12,aes-adiantum-plain64)",
+          "system.startup": "OK the last start finished the encryption of the system and took 3287 s"}, exit_code=0)
+    case("the last result line of the start's log tells what the start did",
+         encrypted(start_took(encrypting, finish_first), set_file(
+             "/run/initramfs/uconsole-encrypt.log",
+             "result: failed: cryptsetup could not open /dev/mmcblk0p2 (exit code 2); its message is above.\n"
+             "result: encrypted: encrypted, and opened as root_crypt after asking for the passphrase.\n")),
+         {"system.encryption": "OK the system is encrypted (LUKS2, xchacha12,aes-adiantum-plain64)",
+          "system.startup": "OK the last start finished the encryption of the system and took 3287 s"}, exit_code=0)
+    case("a start that waited five minutes for a new passphrase that did not come",
+         all_of(pending, start_took("Startup finished in 5min 4.900s (kernel) + 8.020s (userspace) = 5min 12.920s"),
+                set_file("/run/initramfs/uconsole-encrypt.log", "result: skipped: no answer in time: the uConsole "
+                         "starts without encrypting, and asks again at the next start.\n")),
+         {"system.encryption": "WARNING the system is encrypted at the next start",
+          "system.startup": "OK the last start took 312.9 s; 8.0 s after the passphrase prompt"}, exit_code=0)
+    case("a start whose kernel part took long without a passphrase prompt",
+         start_took("Startup finished in 25.000s (kernel) + 8.020s (userspace) = 33.020s"),
+         {"system.startup": "WARNING the start took 33.0 s"},
+         "WARNING     Start: the last start took 33 seconds; the slowest step was dev-mmcblk0p2.device.", exit_code=0)
+    case("systemd-analyze before the start is finished",
+         set_cmd("systemd-analyze", "", rc=1, err="Bootup is not yet finished "
+                 "(org.freedesktop.systemd1.Manager.FinishTimestampMonotonic=0).\n"),
+         {"system.startup": "NOT CHECKED systemd-analyze gave no start time"},
+         "NOT CHECKED Start: the start time was not checked (the start may not be finished yet).", exit_code=0)
+    case("systemd-analyze without the part after the kernel's",
+         set_cmd("systemd-analyze", "Startup finished in 12.880s (kernel) = 12.880s \n"),
+         {"system.startup": "NOT CHECKED systemd-analyze gave no start time"},
+         "NOT CHECKED Start: the start time was not checked (the start may not be finished yet).", exit_code=0)
 
     # --static checks installed files only.
     rc, out, err, _, _ = run(TestSystem(), "--static")

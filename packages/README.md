@@ -239,8 +239,10 @@ sound service, the jack and amplifier lines and the sound card, the GPIO
 lines of SPI4, backlight and sound, which pinctrl services run, Wi-Fi
 (driver, nexmon firmware, crashes and those that monitor mode caused,
 connection, monitor mode and whether it was used up since the driver
-loaded, other Wi-Fi adapters, the DKMS driver for every kernel), Bluetooth, the 4G modem, the start time, failed
-services, the kernel log (known harmless messages are named as such),
+loaded, other Wi-Fi adapters, the DKMS driver for every kernel),
+Bluetooth, the 4G modem, the start time (on an encrypted system the part
+after the passphrase prompt), failed services, the kernel log (known
+harmless messages are named as such),
 under-voltage and throttling, the previous shutdown, the window manager
 (XPresent vsync, running, and whether Mesa offers the GLX extension that
 GLX vsync needs), whether the desktop reads the uConsole's defaults, the
