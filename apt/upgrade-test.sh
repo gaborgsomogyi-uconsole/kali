@@ -18,7 +18,10 @@
 #    modules that the hooks ask for (MODULES=list) lets each installed
 #    kernel load what it needs for Adiantum, uconsole-encrypt's cipher;
 #  - the old kernel is purged and raspi-firmware reinstalled;
-#  - the support packages install from the repository.
+#  - the support packages install from the repository;
+#  - where uconsole-encrypt can unlock with a security key, the initramfs
+#    that its hook builds for a system with one lets cryptsetup load
+#    systemd's plugin for the key's token, and libfido2 through it.
 # After each kernel step /boot/firmware has to hold the new kernel, and
 # DKMS has to have built every module for it. The image stays as it is:
 # it is attached read-only, and every change goes into an overlay on the
@@ -418,6 +421,71 @@ expect "Each support package: installed version, candidate version, where it com
 expect "The package of /usr/bin/pinctrl" "pinctrl: /usr/bin/pinctrl" "$(chroot "$R" dpkg -S /usr/bin/pinctrl)"
 expect "uconsole-audio.service, as systemctl sees it" "enabled" \
 	"$(chroot "$R" systemctl --root=/ is-enabled uconsole-audio.service 2>&1 || true)"
+
+echo "== A security key's parts in an initramfs =="
+# Where an encrypted system has a security key, uconsole-encrypt's hook
+# adds what a start needs to unlock with one: fido2-token, systemd's
+# cryptsetup plugin for the key's token, and libfido2, which the plugin
+# loads by itself, so that ldd does not show it. No system here is
+# encrypted: a stand-in for uconsole-encrypt tells the hook of a key. The
+# hook, mkinitramfs, cryptsetup, the plugin and the libraries are the
+# image's, in Kali's versions of the day. In the unpacked initramfs
+# fido2-token has to run, and cryptsetup, asked to open a LUKS2 volume
+# with a security key's token, has to get as far as finding no key
+# plugged in.
+ENCRYPT_VERSION="$(chroot "$R" dpkg-query -W -f '${db:Status-Abbrev} ${Version}' uconsole-encrypt 2>/dev/null | sed -n 's/^ii  *//p' || true)"
+if [ -n "$ENCRYPT_VERSION" ] && dpkg --compare-versions "$ENCRYPT_VERSION" ge 1.7; then
+	# uconsole-encrypt recommends the packages of a security key, which
+	# apt installs with it unless it is told not to.
+	expect "The packages of a security key, installed with uconsole-encrypt" \
+		"$(printf '%s\n' "ii fido2-tools" "ii systemd-cryptsetup")" \
+		"$(chroot "$R" dpkg-query -W -f '${db:Status-Abbrev}${Package}\n' fido2-tools systemd-cryptsetup 2>&1 | sort)"
+	KEY_SETUP="$(printf '%s\n' DEVICE=/dev/mmcblk0p2 SOURCE=PARTUUID=31a490c7-02 NAME=root_crypt)"
+	printf '#!/bin/sh\n[ "$*" = --key-setup ] || exit 1\ncat <<SETUP\n%s\nSETUP\n' "$KEY_SETUP" >"$R/tmp/key-setup"
+	chmod +x "$R/tmp/key-setup"
+	chroot "$R" env UCONSOLE_ENCRYPT_COMMAND=/tmp/key-setup mkinitramfs -o /tmp/initramfs-key.img "$NEW_KREL" ||
+		fail "mkinitramfs failed for $NEW_KREL with a security key"
+	chroot "$R" unmkinitramfs /tmp/initramfs-key.img /tmp/initramfs-key
+	I="$R/tmp/initramfs-key"
+	[ ! -d "$I/main" ] || I="$I/main"
+	expect "With uconsole-encrypt $ENCRYPT_VERSION, the security key's setup in the initramfs of $NEW_KREL" \
+		"$KEY_SETUP" "$(cat "$I/etc/uconsole-encrypt/key")"
+	# A LUKS2 volume with a key slot and a token as systemd-cryptenroll
+	# writes them for a security key whose PIN and touch open the slot.
+	truncate -s 32M "$I/volume"
+	printf 'the passphrase' >"$R/tmp/key-volume-passphrase"
+	printf 'd2hhdCBhIHNlY3VyaXR5IGtleSB3b3VsZCBnaXZl' >"$R/tmp/key-volume-secret"
+	chroot "$R" cryptsetup luksFormat --batch-mode --type luks2 --pbkdf pbkdf2 --pbkdf-force-iterations 1000 \
+		--key-file /tmp/key-volume-passphrase "${I#"$R"}/volume"
+	chroot "$R" cryptsetup luksAddKey --batch-mode --pbkdf pbkdf2 --pbkdf-force-iterations 1000 \
+		--key-file /tmp/key-volume-passphrase --new-key-slot 1 "${I#"$R"}/volume" /tmp/key-volume-secret
+	printf '%s' '{"type":"systemd-fido2","keyslots":["1"],"fido2-credential":"dGhlIGNyZWRlbnRpYWwgb2YgYSBzZWN1cml0eSBrZXkgdGhhdCBpcyBub3QgcGx1Z2dlZCBpbg==","fido2-salt":"MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=","fido2-rp":"io.systemd.cryptsetup","fido2-clientPin-required":true,"fido2-up-required":true,"fido2-uv-required":false}' |
+		chroot "$R" cryptsetup token import --json-file - "${I#"$R"}/volume"
+	for d in dev proc sys; do
+		mkdir -p "$I/$d"
+		mount --bind "/$d" "$I/$d"
+	done
+	expect "fido2-token in the initramfs, listing the security keys that are plugged in" "exit 0" \
+		"$(chroot "$I" /usr/bin/fido2-token -L 2>&1; echo "exit $?")"
+	# The PIN goes nowhere: no key is plugged in.
+	expect "cryptsetup in the initramfs, opening the volume with a security key and a PIN" \
+		"$(printf '%s\n' "Token (type systemd-fido2) requires PIN." \
+			"Token (type systemd-fido2) requires additional missing resource." \
+			"Command failed with code -1 (wrong or missing parameters)." "exit 1")" \
+		"$(printf '000000' | chroot "$I" /usr/sbin/cryptsetup open --test-passphrase --token-only \
+			--token-type systemd-fido2 /volume 2>&1; echo "exit $?")"
+	expect "cryptsetup in the initramfs, opening the volume with its passphrase" "exit 0" \
+		"$(chroot "$I" /usr/sbin/cryptsetup open --test-passphrase --key-file=- /volume \
+			<"$R/tmp/key-volume-passphrase" >/dev/null 2>&1; echo "exit $?")"
+	for d in sys proc dev; do
+		umount "$I/$d"
+	done
+	rm -rf "$R/tmp/initramfs-key" "$R/tmp/initramfs-key.img" "$R/tmp/key-setup" "$R/tmp"/key-volume-*
+elif [ -n "$ENCRYPT_VERSION" ]; then
+	echo "uconsole-encrypt $ENCRYPT_VERSION does not unlock with a security key: nothing to check"
+else
+	echo "uconsole-encrypt is not installed: nothing to check"
+fi
 
 echo "== Nothing left to do for the kernel and the support packages =="
 simulate apt-get -s full-upgrade
