@@ -199,6 +199,19 @@ passphrase.
 [uconsole-encrypt/tests/run-tests.py](uconsole-encrypt/tests/run-tests.py)
 runs the command against test systems with stand-in commands.
 
+A FIDO2 security key needs a person at the uConsole, with the key's PIN
+and a finger, and the build's containers have no USB device to stand in
+for it, so [uconsole-encrypt/tests/fido2-key-trial.sh](uconsole-encrypt/tests/fido2-key-trial.sh)
+is run by hand: `sudo bash fido2-key-trial.sh`, with `systemd-cryptsetup`
+and `fido2-tools` installed. It enrolls the key for a scratch LUKS2
+volume, a 64 MiB file with the cipher of an encrypted uConsole, opens the
+volume with the key in the ways a start would, with the PIN at
+cryptsetup's prompt and on its standard input, tries one wrong PIN when
+asked to, opens without the key and with the passphrase, and removes the
+key again. It sends no PIN to a key with fewer than 5 PIN tries left, and
+writes what happened, without the PIN, to `fido2-key-trial-report.txt`
+next to itself.
+
 ## uconsole-check
 
 `uconsole-check` looks at everything this project sets up and everything
