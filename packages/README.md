@@ -8,10 +8,10 @@ repository ([`../apt`](../apt)) publishes them, and the image build
 | Package | What it does | Built from |
 |---|---|---|
 | `pinctrl` | Shows and switches the GPIO lines of a Raspberry Pi. The uConsole switches its speaker amplifier and the power of its 4G extension through GPIO lines, and ClockworkPi's helper for the 4G extension (`uconsole-4g-cm4`) calls `pinctrl`. | Raspberry Pi's [utils](https://github.com/raspberrypi/utils) at the commit in [pinctrl/source.env](pinctrl/source.env), packaged by [pinctrl/debian](pinctrl/debian) |
-| `brcmfmac-nexmon-dkms` | Kali's nexmon Wi-Fi driver for the uConsole's own Wi-Fi, which gives it monitor mode and packet injection, in a version that also builds for Linux 7.3. DKMS builds it for each kernel. It is newer than Kali's version, so apt takes it in place of that one; see [brcmfmac-nexmon-dkms](#brcmfmac-nexmon-dkms). | Kali's [packaging of it](https://gitlab.com/kalilinux/packages/brcmfmac-nexmon-dkms) at the commit in [brcmfmac-nexmon-dkms/source.env](brcmfmac-nexmon-dkms/source.env), with the patches in [brcmfmac-nexmon-dkms/patches](brcmfmac-nexmon-dkms/patches) |
+| `brcmfmac-nexmon-dkms` | Kali's nexmon Wi-Fi driver for the uConsole's own Wi-Fi, which gives it monitor mode and packet injection, in a version that also builds for Linux 7.3. DKMS builds it for each kernel. It takes the place of Kali's own package, whose later versions `uconsole-defaults` keeps away; see [brcmfmac-nexmon-dkms](#brcmfmac-nexmon-dkms). | Kali's [packaging of it](https://gitlab.com/kalilinux/packages/brcmfmac-nexmon-dkms) at the commit in [brcmfmac-nexmon-dkms/source.env](brcmfmac-nexmon-dkms/source.env), with the patches in [brcmfmac-nexmon-dkms/patches](brcmfmac-nexmon-dkms/patches) |
 | `uconsole-audio` | A service that switches the sound between the speaker and the headphone jack: GPIO 10 reads the jack (high with headphones plugged in), GPIO 11 switches the speaker amplifier. It checks the jack every second; when it stops, as at shutdown, it switches the amplifier off, which keeps the speaker from popping. | [uconsole-audio/uconsole-audio](uconsole-audio/uconsole-audio), with the GPIO lines of ClockworkPi's `clockworkpi-audio` |
 | `uconsole-check` | Checks that the uConsole works and says in plain words what does not, and how to fix it; see [uconsole-check](#uconsole-check). | [uconsole-check/uconsole-check](uconsole-check/uconsole-check) |
-| `uconsole-defaults` | The desktop's default settings for the uConsole: the window manager's vsync method is XPresent, the screen saver does not start by itself, and the screen does not go dark or dim. NetworkManager leaves USB Wi-Fi adapters alone, for monitor mode and packet injection; see [uconsole-defaults](#uconsole-defaults). | [uconsole-defaults](uconsole-defaults) |
+| `uconsole-defaults` | The desktop's default settings for the uConsole: the window manager's vsync method is XPresent, the screen saver does not start by itself, and the screen does not go dark or dim. NetworkManager leaves USB Wi-Fi adapters alone, for monitor mode and packet injection, and apt leaves Kali's own nexmon driver package alone; see [uconsole-defaults](#uconsole-defaults). | [uconsole-defaults](uconsole-defaults) |
 | `uconsole-encrypt` | Encrypts the uConsole's system in place, at the next start, with a passphrase it then asks for at every start, so that a lost or stolen uConsole gives nothing away while it is switched off. A FIDO2 security key, with its PIN and a touch, can unlock it as well; see [uconsole-encrypt](#uconsole-encrypt). | [uconsole-encrypt](uconsole-encrypt) |
 
 Kali starts a newly installed service only if a systemd preset enables
@@ -48,6 +48,24 @@ Kali's 6.12.5:
 The uConsole kernel's packages name older versions in their `Breaks`
 field, so apt upgrades the driver before it installs a kernel it would not
 build for.
+
+Kali goes on with its own package, for its own kernel. Sooner or later
+its version is higher than this one's, and apt would take it, whether or
+not it builds for the uConsole kernel. An apt preference of
+[uconsole-defaults](#uconsole-defaults) refuses it, so Kali's changes to
+the driver reach a uConsole only through this package. `uconsole-check`
+tells when Kali has a newer version (`wifi.driver-package`). To follow it:
+
+1. Set `NEXMON_COMMIT` in [source.env](brcmfmac-nexmon-dkms/source.env)
+   to the commit of Kali's new tag. The package's version is Kali's new
+   one with `+uconsole1`: the second patch sets it, and
+   [build-packages.sh](build-packages.sh) names the one it expects.
+2. Build it without the first patch, by leaving its name out of
+   `NEXMON_PATCHES`. When the driver builds for Linux 7.3, Kali's source
+   does not need the patch: delete it. Otherwise make the patch anew for
+   the new source.
+3. Release it as every package, through the candidates' list; see
+   [`../apt`](../apt/README.md#releasing-a-package).
 
 ## uconsole-defaults
 
@@ -86,6 +104,16 @@ connection. The package's postinst applies the rule to adapters plugged
 in already. A file of the same name in `/etc/udev/rules.d` replaces the
 rule. `uconsole-check` lists the adapters and whether NetworkManager
 leaves them alone (`wifi.adapters`).
+
+Its apt preference, `/etc/apt/preferences.d/uconsole-nexmon`, gives Kali's
+own `brcmfmac-nexmon-dkms` the priority -1, with which apt never installs
+a version by itself, whatever its number: the uConsole repository's
+package is the one for the uConsole kernel. The image has the same kind
+of preference for Kali's kernels. `apt install
+brcmfmac-nexmon-dkms=<version>` still installs a version of Kali's that
+is asked for by its number. The file is a configuration file too: dpkg
+does not bring it back once it is deleted, unless it is told to
+(`--force-confmiss`).
 
 ## uconsole-encrypt
 
@@ -395,7 +423,9 @@ sound service, the jack and amplifier lines and the sound card, the GPIO
 lines of SPI4, backlight and sound, which pinctrl services run, Wi-Fi
 (driver, nexmon firmware, crashes and those that monitor mode caused,
 connection, monitor mode and whether it was used up since the driver
-loaded, other Wi-Fi adapters, the DKMS driver for every kernel),
+loaded, other Wi-Fi adapters, the DKMS driver for every kernel, whether
+its package is the uConsole repository's and whether Kali has a newer
+one),
 Bluetooth, the 4G modem, the start time (on an encrypted system the part
 after the unlock prompt), failed services, the kernel log (known
 harmless messages are named as such),
@@ -460,8 +490,9 @@ give the same package byte for byte. Then:
   file by file, its DKMS version is the package version, and it depends on
   dkms. The driver is then built from the package for the builder's own
   Kali kernel headers (Linux 7.3): it must compile without an error and
-  give a `brcmfmac.ko` for that kernel. Without the first patch it does
-  not compile there. Symbols the module leaves unresolved are reported
+  give a `brcmfmac.ko` for that kernel. Kali's 6.12.5 without the first
+  patch does not compile there; the build does not try that. Symbols the
+  module leaves unresolved are reported
   only, as they depend on the kernel's configuration; the image build
   builds it for the uConsole kernel with DKMS.
 - **The pinctrl binary:** an arm64 executable that loads only libc6's
@@ -493,6 +524,9 @@ give the same package byte for byte. Then:
   in `/etc/xdg`, keeps what only `/etc/xdg` sets, and puts a user's own
   setting first, and without the script gives `/etc/xdg`'s values; the
   udev rule is the one in the folder and `udevadm verify` accepts it; the
+  apt preference is the one in the folder, and what it does to apt is
+  tried on an image, by the apt repository's
+  [upgrade test](../apt/README.md#what-the-tests-check); the
   postinst changes nothing without a running udev; and purging removes
   the files.
 - **uconsole-encrypt:** its control fields, dependencies and files, which

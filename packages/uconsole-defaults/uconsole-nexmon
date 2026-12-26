@@ -1,0 +1,5 @@
+# The nexmon Wi-Fi driver for the uConsole kernel comes from the uConsole
+# repository: never install Kali's own package of it.
+Package: brcmfmac-nexmon-dkms
+Pin: release o=Kali
+Pin-Priority: -1

@@ -93,6 +93,13 @@ were tried.
   copy, whose zone systemd cannot name. The fix belongs in Kali;
   `uconsole-check` warns about such a copy and gives the command that
   sets the zone again.
+- An image build does not keep Kali's own nexmon driver package away: it
+  upgrades Kali's packages before it installs `uconsole-defaults`, whose
+  apt preference does that. An image built while Kali's version is higher
+  than the uConsole repository's would get Kali's. The build has to write
+  the preference before the upgrade, as it writes the one for Kali's
+  kernels, and to check that the installed driver package is the
+  repository's.
 - ClockworkPi's 4G helper reports that the modem is off before it is.
 - While an encrypted uConsole waits for its passphrase or a security
   key's PIN for more than about 10 seconds, the kernel logs

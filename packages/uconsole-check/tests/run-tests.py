@@ -447,6 +447,27 @@ def policy(*packages):
     return out
 
 
+NEXMON_POLICY = "apt-cache policy brcmfmac-nexmon-dkms"
+# The lines apt-cache policy prints under a version for where it comes
+# from: the uConsole repository's released list and its candidates' list,
+# Kali's archive, and the installed packages.
+FROM_UCONSOLE = "        500 https://gaborgsomogyi-uconsole.github.io/apt kali/main arm64 Packages\n"
+FROM_CANDIDATES = "          1 https://gaborgsomogyi-uconsole.github.io/apt kali-proposed/main arm64 Packages\n"
+FROM_KALI = "        500 http://http.kali.org/kali kali-rolling/contrib arm64 Packages\n"
+INSTALLED = "        100 /var/lib/dpkg/status\n"
+
+
+def nexmon_policy(installed, candidate, *versions):
+    """apt-cache policy's output for the nexmon driver package, as apt
+    3.3.6 prints it: its versions from the newest down, each as (version,
+    priority, the lines for where it comes from). A version that apt's
+    preferences refuse has the priority -1."""
+    out = f"brcmfmac-nexmon-dkms:\n  Installed: {installed}\n  Candidate: {candidate}\n  Version table:\n"
+    for version, priority, sources in versions:
+        out += (" *** " if version == installed else "     ") + f"{version} {priority}\n" + sources
+    return out
+
+
 FS_UUID = "79e77285-c1a0-4ef5-a977-69766f63cb99"
 FINDMNT = "findmnt -n -P -o SOURCE,FSTYPE,UUID --target /"
 CMDLINE_TXT = ("console=serial0,115200 console=tty1 root=PARTUUID=31a490c7-02 rootfstype=ext4 fsck.repair=yes "
@@ -532,6 +553,9 @@ def healthy_commands():
             ("pinctrl", "20261215-1", "20261215-1"), ("uconsole-audio", "1.0", "1.0"),
             ("uconsole-check", "1.1", "1.1"), ("uconsole-defaults", "1.0", "1.0"),
             ("gaborgsomogyi-uconsole-archive-keyring", "2026.12.21", "2026.12.21"))),
+        NEXMON_POLICY: ok(nexmon_policy("6.12.5+uconsole1", "6.12.5+uconsole1",
+                                        ("6.12.5+uconsole1", 500, FROM_UCONSOLE + INSTALLED),
+                                        ("6.12.5", 500, FROM_KALI))),
         "uname -a": ok(f"Linux kali-raspberrypi {RELEASE} #3 SMP PREEMPT Tue Dec 22 21:30:00 UTC 2026 aarch64 GNU/Linux\n"),
         "lsmod": ok("Module                  Size  Used by\npanel_cwu50            16384  1\nocp8178_bl             12288  0\n"),
         "ip -br link": ok(f"lo               UNKNOWN        00:00:00:00:00:00 <LOOPBACK,UP,LOWER_UP>\n"
@@ -778,6 +802,7 @@ HEALTHY = {
     "wifi.monitor": "OK the Wi-Fi driver offers monitor mode; use it with wlan0 disconnected",
     "wifi.adapters": "OK no other Wi-Fi adapter",
     "wifi.dkms": f"OK brcmfmac-nexmon built for {RELEASE}",
+    "wifi.driver-package": "OK the uConsole repository has the newest nexmon driver package (6.12.5+uconsole1)",
     "bluetooth.adapter": "OK the Bluetooth adapter is on",
     "fourg.modem": "OK the modem is switched off (switch it on with: sudo uconsole-4g enable)",
     "system.startup": "OK the last start took 12.9 s",
@@ -1213,6 +1238,69 @@ def main():
     case("the nexmon driver is not built for the kernel",
          set_cmd("dkms status", f"brcmfmac-nexmon/6.12.5, {RELEASE}, aarch64: built\n"),
          {"wifi.dkms": f"PROBLEM not built: brcmfmac-nexmon for {RELEASE}"}, exit_code=1)
+    # The nexmon driver's package, in each state that apt 3.3.6 was seen to
+    # report with the uConsole repository's 6.12.5+uconsole1 and Kali's own.
+    case("Kali has a newer nexmon driver package, which apt's preference refuses",
+         set_cmd(NEXMON_POLICY, nexmon_policy(
+             "6.12.5+uconsole1", "6.12.5+uconsole1", ("6.12.6", -1, FROM_KALI),
+             ("6.12.5+uconsole1", 500, FROM_UCONSOLE + INSTALLED), ("6.12.5", -1, FROM_KALI))),
+         {"wifi.driver-package": "WARNING Kali has 6.12.6, the uConsole repository 6.12.5+uconsole1"},
+         "WARNING     Wi-Fi: Kali has a newer nexmon driver package (6.12.6) than the uConsole repository "
+         "(6.12.5+uconsole1). The uConsole keeps the repository's, which is built for its kernel, until the "
+         "repository follows. Nothing to do here.", exit_code=0)
+    case("Kali has a newer nexmon driver package, and nothing keeps it away",
+         set_cmd(NEXMON_POLICY, nexmon_policy(
+             "6.12.5+uconsole1", "6.12.6", ("6.12.6", 500, FROM_KALI),
+             ("6.12.5+uconsole1", 500, FROM_UCONSOLE + INSTALLED), ("6.12.5", 500, FROM_KALI))),
+         {"wifi.driver-package": "WARNING apt would install 6.12.6, not the uConsole repository's 6.12.5+uconsole1"},
+         "WARNING     Wi-Fi: at the next upgrade apt would install the nexmon driver package 6.12.6 in place of the "
+         "uConsole repository's (6.12.5+uconsole1), and it may not build for the uConsole kernel. The apt preference "
+         "that keeps Kali's own away, /etc/apt/preferences.d/uconsole-nexmon, is missing or does not apply. Put a "
+         "missing one back: sudo apt install --reinstall -o Dpkg::Options::=--force-confmiss uconsole-defaults",
+         exit_code=0)
+    case("Kali's newer nexmon driver package is installed",
+         set_cmd(NEXMON_POLICY, nexmon_policy(
+             "6.12.6", "(none)", ("6.12.6", -1, FROM_KALI + INSTALLED), ("6.12.5+uconsole1", 500, FROM_UCONSOLE))),
+         {"wifi.driver-package": "WARNING 6.12.6 is installed, not the uConsole repository's 6.12.5+uconsole1"},
+         "WARNING     Wi-Fi: the nexmon driver package 6.12.6 is installed, not the uConsole repository's "
+         "(6.12.5+uconsole1), which is built for the uConsole kernel. Go back to that one: "
+         "sudo apt install brcmfmac-nexmon-dkms=6.12.5+uconsole1", exit_code=0)
+    case("the uConsole repository has a newer nexmon driver package than Kali's newer one",
+         set_cmd(NEXMON_POLICY, nexmon_policy(
+             "6.12.5+uconsole1", "6.12.6+uconsole1", ("6.12.6+uconsole1", 500, FROM_UCONSOLE),
+             ("6.12.6", -1, FROM_KALI), ("6.12.5+uconsole1", 100, INSTALLED))),
+         {"wifi.driver-package": "OK the uConsole repository has the newest nexmon driver package (6.12.6+uconsole1)"},
+         exit_code=0)
+    case("Kali has a newer nexmon driver package than the uConsole repository's candidate",
+         set_cmd(NEXMON_POLICY, nexmon_policy(
+             "6.12.5+uconsole1", "6.12.5+uconsole1", ("6.12.6", -1, FROM_KALI),
+             ("6.12.5+uconsole2", 1, FROM_CANDIDATES), ("6.12.5+uconsole1", 500, FROM_UCONSOLE + INSTALLED),
+             ("6.12.5", -1, FROM_KALI))),
+         {"wifi.driver-package": "WARNING Kali has 6.12.6, the uConsole repository 6.12.5+uconsole2"},
+         "WARNING     Wi-Fi: Kali has a newer nexmon driver package (6.12.6) than the uConsole repository "
+         "(6.12.5+uconsole2). The uConsole keeps the repository's, which is built for its kernel, until the "
+         "repository follows. Nothing to do here.", exit_code=0)
+    case("the uConsole repository's candidate is newer than Kali's newer nexmon driver package",
+         set_cmd(NEXMON_POLICY, nexmon_policy(
+             "6.12.5+uconsole1", "6.12.5+uconsole1", ("6.12.6+uconsole1", 1, FROM_CANDIDATES),
+             ("6.12.6", -1, FROM_KALI), ("6.12.5+uconsole1", 500, FROM_UCONSOLE + INSTALLED),
+             ("6.12.5", -1, FROM_KALI))),
+         {"wifi.driver-package": "OK the uConsole repository has the newest nexmon driver package (6.12.6+uconsole1)"},
+         exit_code=0)
+    case("Kali's older nexmon driver package is installed, as in Kali's own image",
+         set_cmd(NEXMON_POLICY, nexmon_policy(
+             "6.12.5", "6.12.5+uconsole1", ("6.12.5+uconsole1", 500, FROM_UCONSOLE),
+             ("6.12.5", -1, FROM_KALI + INSTALLED))),
+         {}, exit_code=0)
+    case("no nexmon driver package is installed",
+         set_cmd(NEXMON_POLICY, nexmon_policy(
+             "(none)", "6.12.5+uconsole1", ("6.12.5+uconsole1", 500, FROM_UCONSOLE), ("6.12.5", -1, FROM_KALI))),
+         {}, exit_code=0)
+    case("apt knows the nexmon driver package from Kali alone",
+         set_cmd(NEXMON_POLICY, nexmon_policy("6.12.5", "6.12.5", ("6.12.5", 500, FROM_KALI + INSTALLED))),
+         {"wifi.driver-package": "OK apt knows no nexmon driver package of the uConsole repository"}, exit_code=0)
+    case("apt knows no nexmon driver package", set_cmd(NEXMON_POLICY, ""),
+         {"wifi.driver-package": "OK apt knows no nexmon driver package of the uConsole repository"}, exit_code=0)
     case("Bluetooth is switched off", set_cmd("bluetoothctl show", BLUETOOTH_SHOW.replace("Powered: yes", "Powered: no")),
          {"bluetooth.adapter": "WARNING the adapter is off"}, exit_code=0)
     case("the 4G modem is on", set_cmd("lsusb", "Bus 001 Device 004: ID 1e0e:9001 Qualcomm / Option SimTech, Incorporated\n"),

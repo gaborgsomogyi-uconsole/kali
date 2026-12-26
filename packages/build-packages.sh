@@ -286,10 +286,11 @@ expect "The DKMS module's version" "PACKAGE_VERSION=\"$NEXMON_VERSION\"" "$(grep
 	LC_ALL=C sort | xargs sha256sum) >"$X/expected.sums"
 (cd "$NEXMON_SRC" && sha256sum -c --quiet "$X/expected.sums") || fail "the packaged nexmon source differs from the patched one"
 echo "The packaged source is the patched one: $(wc -l <"$X/expected.sums") files"
-# The driver builds for the builder's Kali kernel, Linux 7.3: without the
-# first patch it does not compile there. Unresolved symbols are reported
-# as warnings only, as they depend on the kernel's configuration (the
-# debug helpers come with CONFIG_BRCMDBG), not on the driver's code.
+# The driver has to build for the builder's Kali kernel, Linux 7.3.
+# Kali's 6.12.5 without the first patch does not compile there, which is
+# not tried here. Unresolved symbols are reported as warnings only, as
+# they depend on the kernel's configuration (the debug helpers come with
+# CONFIG_BRCMDBG), not on the driver's code.
 # On a non-arm64 host the compiler runs under emulation and needs up to
 # about 380 MiB per job for this driver, so the build runs one job per
 # 512 MiB of available memory, at most one per CPU.
@@ -458,6 +459,9 @@ drwxr-xr-x root/root ./etc/
 drwxr-xr-x root/root ./etc/X11/
 drwxr-xr-x root/root ./etc/X11/Xsession.d/
 -rw-r--r-- root/root ./etc/X11/Xsession.d/45uconsole-defaults
+drwxr-xr-x root/root ./etc/apt/
+drwxr-xr-x root/root ./etc/apt/preferences.d/
+-rw-r--r-- root/root ./etc/apt/preferences.d/uconsole-nexmon
 drwxr-xr-x root/root ./etc/uconsole/
 drwxr-xr-x root/root ./etc/uconsole/xdg/
 drwxr-xr-x root/root ./etc/uconsole/xdg/xfce4/
@@ -482,10 +486,15 @@ X="$(mktemp -d)"
 dpkg-deb -x "$DEFAULTS_DEB" "$X"
 dpkg-deb -e "$DEFAULTS_DEB" "$X/DEBIAN"
 expect "uconsole-defaults' configuration files" "$(printf '%s\n' /etc/X11/Xsession.d/45uconsole-defaults \
+	/etc/apt/preferences.d/uconsole-nexmon \
 	"/etc/uconsole/xdg/$XFCONF_FILES/xfce4-power-manager.xml" "/etc/uconsole/xdg/$XFCONF_FILES/xfce4-screensaver.xml" \
 	"/etc/uconsole/xdg/$XFCONF_FILES/xfwm4.xml")" "$(LC_ALL=C sort "$X/DEBIAN/conffiles")"
 expect "The X session script in the package" "$(cat "$SRC/uconsole-defaults/45uconsole-defaults")" \
 	"$(cat "$X/etc/X11/Xsession.d/45uconsole-defaults")"
+# What the preference does to apt shows in an image, where apt knows
+# Kali's archive: the apt repository's upgrade test tries it there.
+expect "The apt preference in the package" "$(cat "$SRC/uconsole-defaults/uconsole-nexmon")" \
+	"$(cat "$X/etc/apt/preferences.d/uconsole-nexmon")"
 for f in xfce4-power-manager.xml xfce4-screensaver.xml xfwm4.xml; do
 	expect "$f in the package" "$(cat "$SRC/uconsole-defaults/xdg/$XFCONF_FILES/$f")" \
 		"$(cat "$X/etc/uconsole/xdg/$XFCONF_FILES/$f")"

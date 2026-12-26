@@ -27,7 +27,7 @@ import wave
 import xml.etree.ElementTree as ET
 import zlib
 
-VERSION = "1.14"
+VERSION = "1.15"
 
 REPO_URL = "https://gaborgsomogyi-uconsole.github.io/apt"
 SOURCES_FILE = "/etc/apt/sources.list.d/gaborgsomogyi-uconsole.sources"
@@ -66,6 +66,12 @@ KALI_KERNEL_PIN_LINES = (
     "Pin: release o=Kali",
     "Pin-Priority: -1",
 )
+# Kali's nexmon Wi-Fi driver, which DKMS builds for each kernel. Kali's own
+# package of it follows Kali's kernel; the uConsole repository has the
+# build for the uConsole kernel, and uconsole-defaults' apt preference
+# keeps Kali's own away.
+NEXMON_PACKAGE = "brcmfmac-nexmon-dkms"
+NEXMON_RULE = "/etc/apt/preferences.d/uconsole-nexmon"
 RASPI_FIRMWARE_HOOKS = (
     "/etc/kernel/postinst.d/z50-raspi-firmware",
     "/etc/kernel/postrm.d/z50-raspi-firmware",
@@ -416,6 +422,22 @@ def apt_policy(s, names):
             inst, cand = found.get(current, (None, None))
             found[current] = (m.group(2), cand) if m.group(1) == "Installed" else (inst, m.group(2))
     return found, c
+
+
+def version_table(policy_output):
+    """The versions in the version table of apt-cache policy's output for
+    one package, which lists them from the newest down: (version, whether
+    it is the installed one, the URLs of the repositories that have it)."""
+    table = []
+    for line in policy_output.splitlines():
+        m = re.match(r"^ (\*\*\*|   ) (\S+) -?\d+$", line)
+        if m:
+            table.append((m.group(2), m.group(1) == "***", []))
+            continue
+        m = re.match(r"^ +-?\d+ (\S+) \S+ \S+ Packages$", line)
+        if m and table:
+            table[-1][2].append(m.group(1))
+    return table
 
 
 def updates(policy):
@@ -1493,6 +1515,40 @@ def check_dkms(s):
                       "sudo dkms autoinstall", c.describe())
     return Result("wifi.dkms", "Wi-Fi", OK, ", ".join(sorted(modules)) + " built for " + ", ".join(kernels),
                   details=c.describe())
+
+
+@check("wifi.driver-package", "Wi-Fi")
+def check_driver_package(s):
+    policy, c = apt_policy(s, [NEXMON_PACKAGE])
+    table = version_table(c.stdout)
+    ours = [version for version, _, urls in table if REPO_URL in urls]
+    if not ours:
+        return Result("wifi.driver-package", "Wi-Fi", OK,
+                      "apt knows no nexmon driver package of the uConsole repository", details=c.describe())
+    newest, installed, _ = table[0]
+    if newest == ours[0]:
+        return Result("wifi.driver-package", "Wi-Fi", OK,
+                      f"the uConsole repository has the newest nexmon driver package ({newest})",
+                      details=c.describe())
+    if installed:
+        return Result("wifi.driver-package", "Wi-Fi", WARNING,
+                      f"{newest} is installed, not the uConsole repository's {ours[0]}",
+                      f"Wi-Fi: the nexmon driver package {newest} is installed, not the uConsole repository's "
+                      f"({ours[0]}), which is built for the uConsole kernel. Go back to that one: "
+                      f"sudo apt install {NEXMON_PACKAGE}={ours[0]}", c.describe())
+    if policy.get(NEXMON_PACKAGE, (None, None))[1] == newest:
+        return Result("wifi.driver-package", "Wi-Fi", WARNING,
+                      f"apt would install {newest}, not the uConsole repository's {ours[0]}",
+                      f"Wi-Fi: at the next upgrade apt would install the nexmon driver package {newest} in place "
+                      f"of the uConsole repository's ({ours[0]}), and it may not build for the uConsole kernel. "
+                      f"The apt preference that keeps Kali's own away, {NEXMON_RULE}, is missing or does not "
+                      "apply. Put a missing one back: sudo apt install --reinstall "
+                      "-o Dpkg::Options::=--force-confmiss uconsole-defaults", c.describe())
+    return Result("wifi.driver-package", "Wi-Fi", WARNING,
+                  f"Kali has {newest}, the uConsole repository {ours[0]}",
+                  f"Wi-Fi: Kali has a newer nexmon driver package ({newest}) than the uConsole repository "
+                  f"({ours[0]}). The uConsole keeps the repository's, which is built for its kernel, until the "
+                  "repository follows. Nothing to do here.", c.describe())
 
 
 @check("bluetooth.adapter", "Bluetooth")

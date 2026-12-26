@@ -10,7 +10,7 @@ Rules-Requires-Root: no
 Package: uconsole-defaults
 Architecture: all
 Depends: ${misc:Depends}
-Description: desktop and network defaults for the ClockworkPi uConsole
+Description: desktop, network and apt defaults for the ClockworkPi uConsole
  Default settings of the Xfce desktop on the uConsole; a user's own
  settings still come first:
   - the window manager draws with XPresent, as Mesa 26.3 does not offer
@@ -23,3 +23,7 @@ Description: desktop and network defaults for the ClockworkPi uConsole
  A udev rule tells NetworkManager to leave USB Wi-Fi adapters alone, so
  that they stay free for monitor mode and packet injection, while the
  uConsole's own Wi-Fi keeps the network connection.
+ .
+ An apt preference keeps Kali's own package of the nexmon Wi-Fi driver
+ away: Kali builds it for its own kernel, and the uConsole repository
+ has the build for the uConsole kernel.

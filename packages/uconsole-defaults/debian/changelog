@@ -1,3 +1,12 @@
+uconsole-defaults (1.2) kali; urgency=medium
+
+  * An apt preference keeps Kali's own brcmfmac-nexmon-dkms away. Kali
+    builds the nexmon Wi-Fi driver for its own kernel, and a version of
+    it that is higher than the uConsole repository's would take that
+    one's place, although it may not build for the uConsole kernel.
+
+ -- Gabor Somogyi <18561820+gaborgsomogyi@users.noreply.github.com>  Sat, 26 Dec 2026 20:50:00 +0000
+
 uconsole-defaults (1.1) kali; urgency=medium
 
   * A udev rule tells NetworkManager to leave USB Wi-Fi adapters alone,
