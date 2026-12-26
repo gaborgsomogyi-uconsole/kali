@@ -74,8 +74,9 @@ When the candidate is released, the uConsole has nothing to do: the
 released file is the one that it has. When the candidate is withdrawn, the
 uConsole keeps it until it is told otherwise:
 `sudo apt install <package>=<released version>`, for every candidate in
-one command, goes back. `sudo apt purge gaborgsomogyi-uconsole-proposed`
-switches the list off.
+one command, goes back. That is the way back for the support packages; a
+kernel candidate has none that is tested, see [Open work](#open-work).
+`sudo apt purge gaborgsomogyi-uconsole-proposed` switches the list off.
 
 ## What the repository holds
 
@@ -387,10 +388,13 @@ packages:
 ## Open work
 
 - Publishing has no command of its own: it is the git commands above.
-- `upgrade-test` goes through the candidates' list with packages that are
-  no kernel. A kernel candidate does not fit it yet: after the install
-  `/boot/firmware` holds the candidate's kernel, which the test does not
-  expect, and going back means purging that kernel as well.
+- A kernel has no tested way through the candidates' list yet.
+  `upgrade-test` goes through the list with packages that are no kernel:
+  after a kernel candidate's install `/boot/firmware` holds that kernel,
+  which the test does not expect. And going back from a kernel takes more
+  than the older version of a package: raspi-firmware's hook puts a kernel
+  on the boot partition when it is installed, and puts none back when a
+  newer one is removed.
 - Extending the key before it expires, and replacing it if it is lost or
   leaked, have no command yet. Extending means a new expiry on the key and
   the subkey, the public key exported again into `keyring/signing-key.asc`,
