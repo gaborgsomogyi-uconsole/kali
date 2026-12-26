@@ -358,7 +358,15 @@ installs the package that switches their list on, and checks that
 `apt install -t kali-proposed` installs the candidates and removes no
 package, that going back to the released versions works, and that the
 candidates install once more; `/boot/firmware` has to hold the new kernel
-after each step. Where uconsole-encrypt can unlock with a security key, it builds
+after each step. Where uconsole-defaults has the apt preference that keeps
+Kali's own nexmon Wi-Fi driver package away, it gives apt a local archive
+with the Release fields of Kali's, which holds a stand-in with a higher
+version than the repository's package. With the preference apt refuses
+that version and those of Kali's real archive, and nothing else, and
+`apt full-upgrade` leaves the package alone; without it `apt full-upgrade`
+installs the stand-in; and `uconsole-check` names the higher version in
+both cases.
+Where uconsole-encrypt can unlock with a security key, it builds
 the initramfs of a system with one, for which a stand-in tells
 uconsole-encrypt's hook of a key, and checks in the unpacked initramfs
 that `fido2-token` runs, and that cryptsetup, asked to open a LUKS2

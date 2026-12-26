@@ -23,6 +23,9 @@
 #    itself with their list switched on, installs them when it is asked
 #    for them by the list's name, without removing a package, goes back to
 #    the released versions, and installs them again;
+#  - apt keeps the repository's nexmon Wi-Fi driver package also when
+#    Kali's archive has a higher version of it, which a stand-in archive
+#    shows, and uconsole-check tells of that version;
 #  - where uconsole-encrypt can unlock with a security key, the initramfs
 #    that its hook builds for a system with one lets cryptsetup load
 #    systemd's plugin for the key's token, and libfido2 through it.
@@ -513,6 +516,76 @@ else
 		"$(candidate_versions)"
 	simulate apt-get -s full-upgrade
 	expect "What apt full-upgrade does to those packages with the candidates installed" "" "$(candidate_actions)"
+fi
+
+echo "== A higher version of the Wi-Fi driver's package in Kali's archive =="
+# Kali has a package of the nexmon Wi-Fi driver of its own, for its own
+# kernel. uconsole-defaults' apt preference keeps it away, so that a
+# higher version of it does not take the place of the repository's. A
+# local archive with the Release fields of Kali's holds a stand-in for
+# such a version. With the preference, apt refuses that version and those
+# of the real archive, and nothing else, and full-upgrade leaves the
+# package alone; without it, full-upgrade installs the stand-in.
+# uconsole-check, as installed, has to tell the one from the other.
+DRIVER=brcmfmac-nexmon-dkms
+DRIVER_RULE=/etc/apt/preferences.d/uconsole-nexmon
+DRIVER_VERSION="$(installed_version "$DRIVER")"
+DEFAULTS_VERSION="$(installed_version uconsole-defaults)"
+if dpkg --compare-versions "$DEFAULTS_VERSION" ge 1.2; then
+	HIGHER=99
+	ARCHIVE=/tmp/kali-archive
+	d="$(mktemp -d)"
+	mkdir -p "$d/DEBIAN" "$R$ARCHIVE/pool" "$R$ARCHIVE/dists/kali-rolling/contrib/binary-arm64"
+	printf '%s\n' "Package: $DRIVER" "Version: $HIGHER" "Architecture: all" "Maintainer: Test <test@localhost>" \
+		"Description: stand-in for a later version of Kali's package" >"$d/DEBIAN/control"
+	chmod 0755 "$d"
+	dpkg-deb --root-owner-group --build "$d" "$R$ARCHIVE/pool/${DRIVER}_${HIGHER}_all.deb" >/dev/null
+	(cd "$R$ARCHIVE" && apt-ftparchive packages pool) >"$R$ARCHIVE/dists/kali-rolling/contrib/binary-arm64/Packages"
+	apt-ftparchive -o APT::FTPArchive::Release::Origin=Kali -o APT::FTPArchive::Release::Suite=kali-rolling \
+		-o APT::FTPArchive::Release::Codename=kali-rolling -o APT::FTPArchive::Release::Architectures=arm64 \
+		-o APT::FTPArchive::Release::Components=contrib release "$R$ARCHIVE/dists/kali-rolling" >"$d/Release"
+	mv "$d/Release" "$R$ARCHIVE/dists/kali-rolling/Release"
+	rm -rf "$d"
+	printf '%s\n' "Types: deb" "URIs: file:$ARCHIVE" "Suites: kali-rolling" "Components: contrib" \
+		"Architectures: arm64" "Trusted: yes" >"$R/etc/apt/sources.list.d/kali-archive.sources"
+	out="$(apt_get update 2>&1)" || { echo "$out"; fail "apt-get update failed with the stand-in archive"; }
+
+	driver_actions() { # what the last simulated run does to the driver's package
+		sed -n -E -e "s/^Inst ($DRIVER) (\\[[^]]*\\] )?\\(([^ ]+) .*/Inst \\1 \\3/p" -e "s/^(Remv|Purg) ($DRIVER) .*/\\1 \\2/p" <<<"$SIM"
+	}
+	# uconsole-check knows the repository by its address, which here is the
+	# local server's unless the test runs on the published repository.
+	sed "s#$REPO_URL#$REPO#" "$R/usr/bin/uconsole-check" >"$R/tmp/uconsole-check"
+	driver_check() { # uconsole-check's line about the driver's package
+		chroot "$R" python3 /tmp/uconsole-check --no-report |
+			sed -n -E 's/^  (.*[^ ]) +wifi\.driver-package +(.*)$/\1 \2/p' || true
+	}
+	priorities() { # of every archive, and of every version that a preference names
+		chroot "$R" env LC_ALL=C apt-cache policy | sed 's/^ *//'
+	}
+	chroot "$R" env LC_ALL=C apt-cache policy "$DRIVER"
+	# apt-cache madison lists a package's versions whatever the preferences say.
+	KALI_VERSIONS="$(chroot "$R" env LC_ALL=C apt-cache madison "$DRIVER" |
+		awk -F ' *[|] *' -v repo="$REPO " 'index($3, repo) != 1 {split($3, s, " "); print $2, s[1]}' | sort -u)"
+	grep -q -x -F "$HIGHER file:$ARCHIVE" <<<"$KALI_VERSIONS" && grep -q 'kali\.org' <<<"$KALI_VERSIONS" ||
+		fail "apt does not know both the stand-in and a version in Kali's own archive: $KALI_VERSIONS"
+	WITH="$(priorities)"
+	simulate apt-get -s full-upgrade
+	expect "What apt full-upgrade does to $DRIVER $DRIVER_VERSION" "" "$(driver_actions)"
+	expect "What uconsole-check says" "WARNING Kali has $HIGHER, the uConsole repository $DRIVER_VERSION" "$(driver_check)"
+	mv "$R$DRIVER_RULE" "$R/tmp/driver-rule"
+	expect "What the preference changes in apt's priorities" \
+		"$(awk -v p="$DRIVER" '{print "> " p " -> " $1 " with priority -1"}' <<<"$KALI_VERSIONS" | sort -u)" \
+		"$(diff <(priorities) <(echo "$WITH") | grep '^[<>]' | sort -u)"
+	simulate apt-get -s full-upgrade
+	expect "What apt full-upgrade does to it without the preference" "Inst $DRIVER $HIGHER" "$(driver_actions)"
+	expect "What uconsole-check says without the preference" \
+		"WARNING apt would install $HIGHER, not the uConsole repository's $DRIVER_VERSION" "$(driver_check)"
+	mv "$R/tmp/driver-rule" "$R$DRIVER_RULE"
+	rm -rf "$R/etc/apt/sources.list.d/kali-archive.sources" "${R:?}$ARCHIVE" "$R/tmp/uconsole-check"
+	apt_get update >/dev/null 2>&1 || fail "apt-get update failed without the stand-in archive"
+else
+	echo "uconsole-defaults $DEFAULTS_VERSION does not keep Kali's package away: nothing to check"
 fi
 
 echo "== A security key's parts in an initramfs =="
