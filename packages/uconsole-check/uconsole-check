@@ -27,7 +27,7 @@ import wave
 import xml.etree.ElementTree as ET
 import zlib
 
-VERSION = "1.13"
+VERSION = "1.14"
 
 REPO_URL = "https://gaborgsomogyi-uconsole.github.io/apt"
 SOURCES_FILE = "/etc/apt/sources.list.d/gaborgsomogyi-uconsole.sources"

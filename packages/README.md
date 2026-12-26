@@ -488,7 +488,7 @@ give the same package byte for byte. Then:
 - **uconsole-encrypt:** its control fields, dependencies and files, which
   are the ones in [uconsole-encrypt](uconsole-encrypt), that it recommends
   the two packages of a security key, and that it breaks a uconsole-check
-  from before 1.13; installing it rebuilds the
+  from before 1.14; installing it rebuilds the
   initramfs (its trigger), and its postinst runs the step that gives an
   encrypted system's entry in `/etc/crypttab` the option
   `x-initrd.attach`, which changes nothing on a system that is not

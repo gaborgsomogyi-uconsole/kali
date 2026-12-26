@@ -616,9 +616,9 @@ expect "uconsole-encrypt's dependencies" \
 # with the package, and the encryption itself works without it, whatever
 # version of systemd the system has, which systemd-cryptsetup is tied to.
 expect "The packages uconsole-encrypt recommends" "fido2-tools, systemd-cryptsetup" "$(dpkg-deb -f "$ENCRYPT_DEB" Recommends)"
-# uconsole-check before 1.13 takes every warning of uconsole-encrypt for an
+# uconsole-check before 1.14 takes every warning of uconsole-encrypt for an
 # unfinished setup, and this version warns of a second thing.
-expect "The packages uconsole-encrypt breaks" "uconsole-check (<< 1.13)" "$(dpkg-deb -f "$ENCRYPT_DEB" Breaks)"
+expect "The packages uconsole-encrypt breaks" "uconsole-check (<< 1.14)" "$(dpkg-deb -f "$ENCRYPT_DEB" Breaks)"
 expect "uconsole-encrypt's files" "$(cat <<'EOF'
 drwxr-xr-x root/root ./
 drwxr-xr-x root/root ./etc/

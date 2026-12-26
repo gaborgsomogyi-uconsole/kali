@@ -1,4 +1,4 @@
-uconsole-encrypt (1.7) kali; urgency=medium
+uconsole-encrypt (1.8) kali; urgency=medium
 
   * A FIDO2 security key can unlock the encrypted system, next to the
     passphrase. "uconsole-encrypt --add-key NAME" adds the key that is
@@ -35,7 +35,7 @@ uconsole-encrypt (1.7) kali; urgency=medium
     the end of an encryption, and for an entry that is there, when the
     package is installed.
 
- -- Gabor Somogyi <18561820+gaborgsomogyi@users.noreply.github.com>  Sat, 26 Dec 2026 02:30:00 +0000
+ -- Gabor Somogyi <18561820+gaborgsomogyi@users.noreply.github.com>  Sat, 26 Dec 2026 12:00:00 +0000
 
 uconsole-encrypt (1.6) kali; urgency=medium
 

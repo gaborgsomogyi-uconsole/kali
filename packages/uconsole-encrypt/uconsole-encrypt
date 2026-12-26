@@ -57,7 +57,7 @@ import subprocess
 import sys
 import tempfile
 
-VERSION = "1.7"
+VERSION = "1.8"
 
 REQUEST = "/etc/uconsole-encrypt/request"
 CMDLINE_BEFORE = "/etc/uconsole-encrypt/cmdline.txt.before"

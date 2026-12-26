@@ -11,7 +11,7 @@ Package: uconsole-encrypt
 Architecture: all
 Depends: cryptsetup-bin, cryptsetup-initramfs, e2fsprogs, initramfs-tools, python3, ${misc:Depends}
 Recommends: fido2-tools, systemd-cryptsetup
-Breaks: uconsole-check (<< 1.13)
+Breaks: uconsole-check (<< 1.14)
 Description: encrypts the ClockworkPi uConsole's system in place
  "uconsole-encrypt --start" sets up the encryption of the uConsole's root
  filesystem for the next start. At that start, before the system is

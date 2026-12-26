@@ -434,7 +434,7 @@ echo "== A security key's parts in an initramfs =="
 # with a security key's token, has to get as far as finding no key
 # plugged in.
 ENCRYPT_VERSION="$(chroot "$R" dpkg-query -W -f '${db:Status-Abbrev} ${Version}' uconsole-encrypt 2>/dev/null | sed -n 's/^ii  *//p' || true)"
-if [ -n "$ENCRYPT_VERSION" ] && dpkg --compare-versions "$ENCRYPT_VERSION" ge 1.7; then
+if [ -n "$ENCRYPT_VERSION" ] && dpkg --compare-versions "$ENCRYPT_VERSION" ge 1.8; then
 	# uconsole-encrypt recommends the packages of a security key, which
 	# apt installs with it unless it is told not to.
 	expect "The packages of a security key, installed with uconsole-encrypt" \
