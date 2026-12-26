@@ -61,13 +61,17 @@ resolve_device() {
 wait_for_udev() { :; }
 EOF
 # askpass: answers each prompt with the next line of $WORK/answers, and
-# notes the device it asks for and the prompt in $WORK/prompts. While
+# notes the device it asks for and the prompt in $WORK/prompts. As
+# cryptsetup's askpass does on a console, it shows the prompt on standard
+# error without ending the line, and ends the line when it has the answer
+# (console_prepare and console_finish in Debian's askpass.c). While
 # $WORK/plug-at-question names a security key, the key is plugged in at
 # the next question. A question that the case has no answer for ends the
 # script, which would ask on and on.
 cat >"$WORK/askpass" <<EOF
 #!/bin/sh
 echo "\$CRYPTTAB_NAME \$CRYPTTAB_SOURCE: \$1" >>"$WORK/prompts"
+printf '%s' "\$1" >&2
 if [ ! -s "$WORK/answers" ]; then
 	echo "no answer left" >>"$WORK/prompts"
 	pkill -f "busybox sh $SCRIPT"
@@ -79,6 +83,7 @@ if [ -e "$WORK/plug-at-question" ]; then
 fi
 answer="\$(head -n 1 "$WORK/answers")"
 sed -i 1d "$WORK/answers"
+echo >&2
 printf '%s' "\$answer"
 EOF
 chmod +x "$WORK/askpass"
@@ -192,19 +197,30 @@ SECTOR_SIZE=4096
 EOF
 }
 
+# What initramfs-tools has written on the console's line when a local-top
+# script starts: the two messages that init and local_top begin before the
+# scripts and end after them (log_begin_msg in its scripts/functions).
+BEGUN="Begin: Mounting root file system ... Begin: Running /scripts/local-top ... "
+
 # The script starts in a directory it cannot write to, which it has to
 # leave: cryptsetup writes a temporary file in the working directory.
 # Its standard input stands for the console: $STDIN, Enter by default.
+# $WORK/out is what the console shows: the messages that initramfs-tools
+# has begun, and then what the script writes. With QUIET=y the script runs
+# as with "quiet" on the kernel command line, where initramfs-tools writes
+# no such message and init passes quiet=y on.
 start_script() {
 	rm -f "$WORK/log"
 	[ -n "${STDIN:-}" ] || printf '\n' >"$WORK/enter"
-	(cd /proc && PATH="$WORK/bin:$PATH" UCONSOLE_ENCRYPT_REQUEST="$WORK/request" \
+	: >"$WORK/out"
+	[ "${QUIET:-n}" = y ] || printf '%s' "$BEGUN" >"$WORK/out"
+	(cd /proc && PATH="$WORK/bin:$PATH" quiet="${QUIET:-n}" UCONSOLE_ENCRYPT_REQUEST="$WORK/request" \
 		UCONSOLE_ENCRYPT_FUNCTIONS="$WORK/functions" UCONSOLE_ENCRYPT_ASKPASS="$WORK/askpass" \
 		UCONSOLE_ENCRYPT_CRYPTTAB="$WORK/crypttab" UCONSOLE_ENCRYPT_LOG="$WORK/log" \
 		UCONSOLE_ENCRYPT_KEY="$WORK/key" \
 		UCONSOLE_ENCRYPT_ANSWER_SECONDS="${ANSWER_SECONDS:-300}" FAKETIME_DONT_FAKE_MONOTONIC=1 \
 		timeout --foreground 600 faketime -f '@1970-01-01 00:02:00' busybox sh "$SCRIPT" \
-		>"$WORK/out" 2>&1 <"${STDIN:-$WORK/enter}")
+		>>"$WORK/out" 2>&1 <"${STDIN:-$WORK/enter}")
 }
 
 result_line() { # the script's last result in its log
@@ -277,6 +293,8 @@ run_script "first secret" "first secret"
 check_encrypted
 expect "questions asked" 2 "$(prompts)"
 expect "the result" "result: encrypted: encrypted, and opened as $NAME." "$(result_line)"
+expect "the console's first lines" "$(printf '%s\n' "$BEGUN" "" \
+	"The uConsole's system is encrypted now, as \"uconsole-encrypt --start\" set up.")" "$(head -n 3 "$WORK/out")"
 grep -q 'shrinks by 32 MiB' "$WORK/log" || fail "the log does not tell the shrinking: $(cat "$WORK/log")"
 grep -q -F "$(printf '\033[9;0]')" "$WORK/out" || fail "the console is not kept lit while encrypting"
 check_progress
@@ -409,7 +427,8 @@ interrupt() { # <signal>: starts an encryption, stops cryptsetup with the signal
 	wait "$pid" || true
 	cryptsetup luksDump "$PART" | grep -q 'online-reencrypt' || fail "the encryption finished before the $1"
 	run_script "wrong" "third secret"
-	grep -q 'was interrupted' "$WORK/out" || fail "no resume; output: $(cat "$WORK/out")"
+	expect "the console's first lines" "$(printf '%s\n' "$BEGUN" \
+		"uconsole-encrypt: the encryption of $PART was interrupted, and continues now.")" "$(head -n 2 "$WORK/out")"
 	check_progress
 	check_encrypted
 	expect "questions asked when resuming" 2 "$(prompts)"
@@ -476,7 +495,8 @@ sed -i "s|^DEVICE=.*|DEVICE=${LOOP}p1|" "$WORK/request"
 run_script "secret" "secret"
 expect "the partition's type" ext4 "$(fs_type)"
 expect "questions asked" 0 "$(prompts)"
-grep -q "${LOOP}p1 is not the partition PARTUUID=$PARTUUID" "$WORK/out" || fail "no message; output: $(cat "$WORK/out")"
+expect "the console" "$(printf '%s\n' "$BEGUN" "uconsole-encrypt: ${LOOP}p1 is not the partition PARTUUID=$PARTUUID." \
+	"uconsole-encrypt: the partition PARTUUID=$PARTUUID was not found; nothing done.")" "$(cat "$WORK/out")"
 echo "PASS"
 
 echo "== an encryption stopped with SIGINT continues at the next start"
@@ -548,10 +568,20 @@ question() { # <n>: the n-th question of the run
 	sed -n "${1}p" "$WORK/prompts"
 }
 pin_question() { # <tries>
-	echo "$NAME $PART: PIN of the security key ($1 tries left; leave empty to type the passphrase instead): "
+	echo "$NAME $PART: PIN of the security key ($1 tries left): "
 }
 passphrase_question() {
-	echo "$NAME $PART: Passphrase of the uConsole's disk ($NAME; leave empty to use the security key): "
+	echo "$NAME $PART: Passphrase of the uConsole's disk ($NAME): "
+}
+# What the console shows of a start that the key opens at the first try,
+# and of one that the passphrase opens with no key plugged in.
+shown_with_key() {
+	printf '%s\n' "Leave the PIN empty to type the passphrase instead." "PIN of the security key (8 tries left): " \
+		"Touch the security key when it blinks." "uconsole-encrypt: $PART is open as $NAME, with the security key."
+}
+shown_with_passphrase() {
+	printf '%s\n' "Leave the passphrase empty to use the security key." "Passphrase of the uConsole's disk ($NAME): " \
+		"uconsole-encrypt: $PART is open as $NAME."
 }
 said() { # <text>: the script's output has the text
 	grep -q -F -- "$1" "$WORK/out" || fail "the output lacks [$1]: $(cat "$WORK/out")"
@@ -595,6 +625,20 @@ grep -q -E '^[0-9]+\.[0-9]+ s after the kernel started, security keys plugged in
 	fail "the log does not tell the key it found: $(cat "$WORK/log")"
 echo "PASS"
 
+echo "== what the script shows starts on a line of its own, after the messages that initramfs-tools has begun"
+reset_keys
+run_script "pin-secret-1"
+check_opened "$opened_with_key"
+expect "the console" "$(printf '%s\n' "$BEGUN" "$(shown_with_key)")" "$(cat "$WORK/out")"
+echo "PASS"
+
+echo "== with \"quiet\" on the kernel command line no line is open, and the script adds none"
+reset_keys
+QUIET=y run_script "pin-secret-1"
+check_opened "$opened_with_key"
+expect "the console" "$(shown_with_key)" "$(cat "$WORK/out")"
+echo "PASS"
+
 echo "== a device that is open already is left as it is"
 run_script "pin-secret-1"
 [ -b "/dev/mapper/$NAME" ] || fail "closed; output: $(cat "$WORK/out")"
@@ -634,6 +678,7 @@ expect "questions asked" 1 "$(prompts)"
 expect "the question" "$(passphrase_question)" "$(question 1)"
 expect "PINs that reached the key" 0 "$(attempts a)"
 not_said "no security key is plugged in"
+expect "the console" "$(printf '%s\n' "$BEGUN" "$(shown_with_passphrase)")" "$(cat "$WORK/out")"
 echo "PASS"
 
 echo "== a key that comes up a moment after the script starts gets the first question"

@@ -175,9 +175,12 @@ who holds the card can read, tell that security keys are added, and how
 many, and nothing of which keys they are: a key gives no serial number to
 the FIDO2 tools, and its name stays out of both.
 
-At a start, an empty answer changes between the PIN and the passphrase:
-Enter at the PIN question asks for the passphrase, and Enter at the
-passphrase question looks for a key again, for one plugged in meanwhile.
+At a start, an empty answer changes between the PIN and the passphrase,
+as a line before each question says: Enter at the PIN question asks for
+the passphrase, and Enter at the passphrase question looks for a key
+again, for one plugged in meanwhile. Neither the PIN nor the passphrase
+shows while it is typed, not as asterisks either: cryptsetup's askpass
+asks for both, as it asks for the passphrase of a system without a key.
 
 A security key locks its PIN for good after 8 wrong ones in a row, and
 only a reset that erases every login on the key makes it usable again. A
@@ -290,6 +293,10 @@ How it works:
   other token gets the PIN. Kali's `cryptroot`, which runs next, leaves a
   device alone that is open already, and asks for the passphrase as
   before where the script could not ask.
+- What the script shows starts on a line of its own. initramfs-tools
+  leaves the line of its `Begin: ...` messages open while the scripts
+  run, unless the kernel command line says `quiet`; those messages take
+  75 of the 160 columns of the uConsole's console.
 - `--check-initramfs` warns when a system with a key has an initramfs
   without what the key needs: the next start then asks for the
   passphrase. The update-initramfs hook says so as well.
@@ -330,7 +337,10 @@ out to a key with 2 tries left or with a second key plugged in, that a
 second key that is added but not plugged in gets no PIN, that a key
 opens the device whose token comes after one that was removed, that an
 empty answer changes between the PIN and the passphrase, and that the
-passphrase opens the device throughout.
+passphrase opens the device throughout. It compares what the console
+shows with what is expected, line for line: after the messages that
+initramfs-tools has begun on the console's line, what the script shows
+starts on a line of its own, and with `quiet` it adds no line.
 
 With a real key, [uconsole-encrypt/tests/fido2-key-trial.sh](uconsole-encrypt/tests/fido2-key-trial.sh)
 is run by hand: `sudo bash fido2-key-trial.sh`, with `systemd-cryptsetup`

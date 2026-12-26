@@ -1,3 +1,17 @@
+uconsole-encrypt (1.9) kali; urgency=medium
+
+  * At a start, what uconsole-encrypt's script shows begins on a line of
+    its own. initramfs-tools leaves the line of its "Begin: ..." messages
+    open while the scripts run, unless the kernel command line says
+    "quiet", and the question for a security key's PIN came at the end of
+    that line, which was then 159 characters long on the uConsole's
+    console of 160 columns.
+  * The questions for a security key's PIN and for the passphrase of a
+    system with a security key are short, and a line before each says
+    what an empty answer does.
+
+ -- Gabor Somogyi <18561820+gaborgsomogyi@users.noreply.github.com>  Sat, 26 Dec 2026 15:45:00 +0000
+
 uconsole-encrypt (1.8) kali; urgency=medium
 
   * A FIDO2 security key can unlock the encrypted system, next to the

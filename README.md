@@ -94,3 +94,12 @@ were tried.
   `uconsole-check` warns about such a copy and gives the command that
   sets the zone again.
 - ClockworkPi's 4G helper reports that the modem is off before it is.
+- While an encrypted uConsole waits for its passphrase or a security
+  key's PIN for more than about 10 seconds, the kernel logs
+  `axp20x-battery-power-supply: deferred probe pending`. The battery's
+  driver needs the power chip's ADC driver, `axp20x_adc`, and names no
+  dependency on it, so the initramfs holds the first without the second.
+  The battery and the charger work once the system is up, and the message
+  stays off the screen, as cryptsetup's askpass switches the kernel's
+  console messages off while it asks. The fix belongs in the kernel: a
+  soft dependency in the battery's driver.

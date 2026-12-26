@@ -31,6 +31,12 @@ REQUEST="${UCONSOLE_ENCRYPT_REQUEST:-/etc/uconsole-encrypt/request}"
 KEY="${UCONSOLE_ENCRYPT_KEY:-/etc/uconsole-encrypt/key}"
 [ -r "$REQUEST" ] || [ -r "$KEY" ] || exit 0
 
+# What this script shows starts on a line of its own. initramfs-tools
+# leaves the line of its "Begin: ..." messages open while the scripts run
+# (log_begin_msg in its scripts/functions), unless the kernel command line
+# says "quiet", which init passes on as $quiet.
+[ "${quiet:-n}" = y ] || echo >&2
+
 # log_*_msg, wait_for_udev, resolve_device
 . "${UCONSOLE_ENCRYPT_FUNCTIONS:-/scripts/functions}"
 
@@ -425,7 +431,8 @@ unlock_with_key() {
 			echo "$(cut -d ' ' -f 1 /proc/uptime) s after the kernel started, security keys plugged in: $count${tries:+, with $tries PIN tries left}" >>"$LOG"
 			if [ -n "$tries" ] && [ "$tries" -gt "$FEW_PIN_TRIES" ]; then
 				looked=1
-				answer="$("$ASKPASS" "PIN of the security key ($tries tries left; leave empty to type the passphrase instead): ")"
+				echo "Leave the PIN empty to type the passphrase instead." >&2
+				answer="$("$ASKPASS" "PIN of the security key ($tries tries left): ")"
 				if [ -z "$answer" ]; then
 					ask=passphrase
 					continue
@@ -474,7 +481,8 @@ unlock_with_key() {
 			looked=1
 			ask=passphrase
 		else
-			answer="$("$ASKPASS" "Passphrase of the uConsole's disk ($NAME; leave empty to use the security key): ")"
+			echo "Leave the passphrase empty to use the security key." >&2
+			answer="$("$ASKPASS" "Passphrase of the uConsole's disk ($NAME): ")"
 			if [ -z "$answer" ]; then
 				ask=key
 				continue
