@@ -2,10 +2,11 @@
 # own platform, as the encryption happens in the kernel, with device-mapper
 # on loop devices, and cryptsetup, e2fsprogs and the other tools are
 # Kali's, as on the uConsole. faketime sets the clock to 1970 for the
-# script, and busybox's sh runs it, as in the uConsole's initramfs. The
-# wrappers run it with --privileged, for the loop devices and
-# device-mapper, with the packages folder at /src and the output folder at
-# /out, where the test's log goes.
+# script, and busybox's sh runs it, as in the uConsole's initramfs. gcc
+# and cryptsetup's headers build the test's stand-in for cryptsetup's
+# plugin of a security key. The wrappers run it with --privileged, for the
+# loop devices and device-mapper, with the packages folder at /src and the
+# output folder at /out, where the test's log goes.
 FROM kalilinux/kali-rolling@sha256:cfd1eff8ffa42665ba7f0d3aa34669f9d9e76cecddc8b01ab0c1117c8f6c6a30
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -17,6 +18,9 @@ RUN apt-get update \
 		e2fsprogs \
 		faketime \
 		fdisk \
+		gcc \
+		libc6-dev \
+		libcryptsetup-dev \
 		procps \
 		util-linux \
 	&& rm -rf /var/lib/apt/lists/*

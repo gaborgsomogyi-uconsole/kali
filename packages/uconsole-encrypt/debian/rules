@@ -6,7 +6,7 @@
 # a systemd preset that enables the service to
 # /usr/lib/systemd/system-preset. dh_installsystemd installs
 # debian/uconsole-encrypt.service, and its postinst enables the service as
-# the presets say.
+# the presets say; debian/uconsole-encrypt.postinst comes before that.
 
 %:
 	dh $@

@@ -20,8 +20,9 @@
 # uconsole-defaults with xfconf's own settings service, and
 # uconsole-encrypt's command against the test systems of its tests and its
 # initramfs hook against stand-in hook functions. The encryption itself,
-# which needs loop devices and device-mapper, is tested by the wrappers in
-# a privileged container of its own (uconsole-encrypt/tests).
+# and the unlocking with a security key, which need loop devices and
+# device-mapper, are tested by the wrappers in a privileged container of
+# their own (uconsole-encrypt/tests).
 set -euo pipefail
 
 SRC=/src
@@ -611,6 +612,13 @@ expect "uconsole-encrypt's control fields" \
 expect "uconsole-encrypt's dependencies" \
 	"$(printf '%s\n' cryptsetup-bin cryptsetup-initramfs e2fsprogs initramfs-tools python3)" \
 	"$(dependencies "$ENCRYPT_DEB")"
+# What a security key needs is recommended, not required: apt installs it
+# with the package, and the encryption itself works without it, whatever
+# version of systemd the system has, which systemd-cryptsetup is tied to.
+expect "The packages uconsole-encrypt recommends" "fido2-tools, systemd-cryptsetup" "$(dpkg-deb -f "$ENCRYPT_DEB" Recommends)"
+# uconsole-check before 1.13 takes every warning of uconsole-encrypt for an
+# unfinished setup, and this version warns of a second thing.
+expect "The packages uconsole-encrypt breaks" "uconsole-check (<< 1.13)" "$(dpkg-deb -f "$ENCRYPT_DEB" Breaks)"
 expect "uconsole-encrypt's files" "$(cat <<'EOF'
 drwxr-xr-x root/root ./
 drwxr-xr-x root/root ./etc/
@@ -658,6 +666,16 @@ done
 expect "uconsole-encrypt's triggers" "activate-noawait update-initramfs" "$(grep -v '^#' "$X/DEBIAN/triggers")"
 expect "uconsole-encrypt's configuration files" "/etc/initramfs/post-update.d/uconsole-encrypt" \
 	"$(cat "$X/DEBIAN/conffiles" 2>/dev/null)"
+# The postinst brings an encrypted system's entry in /etc/crypttab to what
+# this version writes; in the build container, whose system is not
+# encrypted, that step changes nothing and says nothing.
+expect "The postinst's own step" \
+	"$(printf '%s\n' 'if [ "$1" = configure ]; then' '	/usr/sbin/uconsole-encrypt --upgrade || true' 'fi')" \
+	"$(sed -n '/^if \[ "\$1" = configure \]; then$/,/^fi$/p' "$X/DEBIAN/postinst")"
+BEFORE="$(sha256sum /etc/crypttab 2>/dev/null || echo none)"
+expect "The upgrade step on a system that is not encrypted" "exit 0" \
+	"$(python3 "$X/usr/sbin/uconsole-encrypt" --upgrade 2>&1; echo "exit $?")"
+expect "/etc/crypttab after it" "$BEFORE" "$(sha256sum /etc/crypttab 2>/dev/null || echo none)"
 # The check after update-initramfs, left behind without its program, does
 # nothing and does not fail.
 expect "The post-update check without uconsole-encrypt" "exit 0" \
@@ -666,7 +684,9 @@ sh -n "$X/$LOCAL_TOP" || fail "sh finds a syntax error in /$LOCAL_TOP"
 expect "The local-top script's prerequisites" "" "$("$X/$LOCAL_TOP" prereqs)"
 expect "The hook's prerequisites" "" "$("$X/$HOOK" prereqs)"
 # The hook, run with stand-in hook functions that log each call: it adds
-# the tools and modules, and the request of --start only when there is one.
+# the tools and modules, the request of --start only when there is one,
+# and what a start with a security key needs only where uconsole-encrypt
+# tells of one.
 STUB="$(mktemp -d)"
 cat >"$STUB/hook-functions" <<'EOF'
 copy_exec() { echo "copy_exec $*" >>"$STUB_DIR/calls"; }
@@ -676,7 +696,10 @@ sed "s|/usr/share/initramfs-tools/hook-functions|$STUB/hook-functions|" "$X/$HOO
 run_hook() { # prints the calls of the hook, then the files it put into the initramfs
 	rm -rf "$STUB/initramfs" "$STUB/calls"
 	mkdir "$STUB/initramfs"
-	STUB_DIR="$STUB" DESTDIR="$STUB/initramfs" sh "$STUB/hook" || fail "the hook failed"
+	# The hook runs with a umask that would keep its files to root, so
+	# that the modes below are the ones it sets.
+	(umask 077 && STUB_DIR="$STUB" DESTDIR="$STUB/initramfs" UCONSOLE_ENCRYPT_COMMAND="$STUB/uconsole-encrypt" \
+		PATH="$STUB/bin:$PATH" sh "$STUB/hook") || fail "the hook failed"
 	cat "$STUB/calls"
 	(cd "$STUB/initramfs" && find . -type f -printf '%m %p\n' | sort)
 }
@@ -700,7 +723,69 @@ chmod 0600 /etc/uconsole-encrypt/request
 expect "The hook with a request" "$HOOK_CALLS
 600 ./etc/uconsole-encrypt/request" "$(run_hook)"
 expect "The request in the initramfs" "SOURCE=PARTUUID=31a490c7-02" "$(cat "$STUB/initramfs/etc/uconsole-encrypt/request")"
-rm -rf /etc/uconsole-encrypt "$STUB"
+rm -rf /etc/uconsole-encrypt
+# A security key. Stand-ins answer the hook's questions: uconsole-encrypt
+# tells of a key on the encrypted system, cryptsetup names its plugin
+# folder as cryptsetup 2.8.9 does, and the plugin carries the notes of
+# systemd 262's for the libraries that it loads by itself.
+mkdir -p "$STUB/bin" "$STUB/lib/cryptsetup"
+KEY_SETUP="$(printf '%s\n' DEVICE=/dev/mmcblk0p2 SOURCE=PARTUUID=31a490c7-02 NAME=root_crypt)"
+cat >"$STUB/uconsole-encrypt" <<EOF
+#!/bin/sh
+[ "\$*" = --key-setup ] || exit 1
+[ ! -e "$STUB/no-key" ] || exit 0
+cat <<SETUP
+$KEY_SETUP
+SETUP
+EOF
+cat >"$STUB/bin/cryptsetup" <<EOF
+#!/bin/sh
+[ "\$*" = --help ] && [ "\$LC_ALL" = C ] || exit 1
+printf '%s\n' 'cryptsetup 2.8.9 flags: UDEV BLKID KEYRING KERNEL_CAPI HW_OPAL' '' \
+	'Default compiled-in metadata format is LUKS2 (for luksFormat action).' '' \
+	'LUKS2 external token plugin support is enabled.' 'LUKS2 external token plugin path: $STUB/lib/cryptsetup.' ''
+EOF
+chmod +x "$STUB/uconsole-encrypt" "$STUB/bin/cryptsetup"
+PLUGIN="$STUB/lib/cryptsetup/libcryptsetup-token-systemd-fido2.so"
+printf '%s\0|@FDO\0%s\0' \
+	'[{"feature":"cryptsetup","description":"Support for disk encryption, integrity, and authentication","priority":"required","soname":["libcryptsetup.so.12"]}]' \
+	'[{"feature":"fido2","description":"Support fido2 for encryption and authentication","priority":"suggested","soname":["libfido2.so.1"]}]' >"$PLUGIN"
+: >"$STUB/lib/libfido2.so.1"
+KEY_CALLS="$(cat <<EOF
+manual_add_modules usbhid hid_generic
+copy_exec /usr/bin/fido2-token
+copy_exec $PLUGIN
+EOF
+)"
+expect "The hook where the system has a security key" "$HOOK_CALLS
+$KEY_CALLS
+copy_exec $STUB/lib/libfido2.so.1
+644 ./etc/uconsole-encrypt/key" "$(run_hook)"
+expect "The security key's setup in the initramfs" "$KEY_SETUP" "$(cat "$STUB/initramfs/etc/uconsole-encrypt/key")"
+# The library goes in by the name in the plugin's note, where it is there
+# under that name.
+sed -i 's/libfido2\.so\.1/libfido2.so.2/' "$PLUGIN"
+expect "The hook with a plugin that names a library that is not there" "$HOOK_CALLS
+$KEY_CALLS
+644 ./etc/uconsole-encrypt/key" "$(run_hook)"
+: >"$STUB/lib/libfido2.so.2"
+expect "The hook with a plugin that names another library" "$HOOK_CALLS
+$KEY_CALLS
+copy_exec $STUB/lib/libfido2.so.2
+644 ./etc/uconsole-encrypt/key" "$(run_hook)"
+: >"$STUB/no-key"
+expect "The hook where uconsole-encrypt tells of no security key" "$HOOK_CALLS" "$(run_hook)"
+# A part of a key that cannot be added does not fail the hook, as the
+# passphrase unlocks the system without it.
+rm "$STUB/no-key"
+cat >>"$STUB/hook-functions" <<'EOF'
+copy_exec() { echo "copy_exec $*" >>"$STUB_DIR/calls"; return 1; }
+EOF
+expect "The hook where nothing of a security key can be copied" "$HOOK_CALLS
+$KEY_CALLS
+copy_exec $STUB/lib/libfido2.so.2
+644 ./etc/uconsole-encrypt/key" "$(run_hook)"
+rm -rf "$STUB"
 log "Running uconsole-encrypt's tests on the packaged program"
 python3 "$SRC/uconsole-encrypt/tests/run-tests.py" "$X/usr/sbin/uconsole-encrypt" ||
 	fail "uconsole-encrypt's tests failed, listed above"

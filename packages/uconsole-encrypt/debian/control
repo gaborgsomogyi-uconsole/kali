@@ -10,6 +10,8 @@ Rules-Requires-Root: no
 Package: uconsole-encrypt
 Architecture: all
 Depends: cryptsetup-bin, cryptsetup-initramfs, e2fsprogs, initramfs-tools, python3, ${misc:Depends}
+Recommends: fido2-tools, systemd-cryptsetup
+Breaks: uconsole-check (<< 1.13)
 Description: encrypts the ClockworkPi uConsole's system in place
  "uconsole-encrypt --start" sets up the encryption of the uConsole's root
  filesystem for the next start. At that start, before the system is
@@ -19,6 +21,10 @@ Description: encrypts the ClockworkPi uConsole's system in place
  Adiantum cipher, which the uConsole's CM4, without AES instructions,
  runs faster than AES. An encryption that a power cut stops continues at
  the next start. From then on the passphrase is asked at every start.
+ .
+ "uconsole-encrypt --add-key" adds a FIDO2 security key to the encrypted
+ system. A start with the key plugged in then asks for the key's PIN and
+ a touch of the key; a start without it asks for the passphrase.
  .
  The boot partition, with the kernel and the firmware, stays unencrypted:
  the Raspberry Pi firmware cannot read an encrypted one.

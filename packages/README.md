@@ -12,7 +12,7 @@ repository ([`../apt`](../apt)) publishes them, and the image build
 | `uconsole-audio` | A service that switches the sound between the speaker and the headphone jack: GPIO 10 reads the jack (high with headphones plugged in), GPIO 11 switches the speaker amplifier. It checks the jack every second; when it stops, as at shutdown, it switches the amplifier off, which keeps the speaker from popping. | [uconsole-audio/uconsole-audio](uconsole-audio/uconsole-audio), with the GPIO lines of ClockworkPi's `clockworkpi-audio` |
 | `uconsole-check` | Checks that the uConsole works and says in plain words what does not, and how to fix it; see [uconsole-check](#uconsole-check). | [uconsole-check/uconsole-check](uconsole-check/uconsole-check) |
 | `uconsole-defaults` | The desktop's default settings for the uConsole: the window manager's vsync method is XPresent, the screen saver does not start by itself, and the screen does not go dark or dim. NetworkManager leaves USB Wi-Fi adapters alone, for monitor mode and packet injection; see [uconsole-defaults](#uconsole-defaults). | [uconsole-defaults](uconsole-defaults) |
-| `uconsole-encrypt` | Encrypts the uConsole's system in place, at the next start, with a passphrase it then asks for at every start, so that a lost or stolen uConsole gives nothing away while it is switched off; see [uconsole-encrypt](#uconsole-encrypt). | [uconsole-encrypt](uconsole-encrypt) |
+| `uconsole-encrypt` | Encrypts the uConsole's system in place, at the next start, with a passphrase it then asks for at every start, so that a lost or stolen uConsole gives nothing away while it is switched off. A FIDO2 security key, with its PIN and a touch, can unlock it as well; see [uconsole-encrypt](#uconsole-encrypt). | [uconsole-encrypt](uconsole-encrypt) |
 
 Kali starts a newly installed service only if a systemd preset enables
 it: its `base-files` package disables every other one
@@ -94,10 +94,13 @@ switched off, everything on its system partition can only be read with
 the passphrase. While the uConsole is on, the system is open, and only
 the screen lock protects it.
 
-    sudo uconsole-encrypt --start     sets it up for the next start
-    sudo reboot                       encrypts it, at that start
-    sudo uconsole-encrypt             tells whether the system is encrypted
-    sudo uconsole-encrypt --cancel    undoes --start before that start
+    sudo uconsole-encrypt --start       sets it up for the next start
+    sudo reboot                         encrypts it, at that start
+    sudo uconsole-encrypt               tells whether the system is encrypted
+    sudo uconsole-encrypt --cancel      undoes --start before that start
+    sudo uconsole-encrypt --add-key     adds the security key that is plugged in
+    sudo uconsole-encrypt --test-key    tries whether that key unlocks the system
+    sudo uconsole-encrypt --remove-key  removes every security key
 
 `--start` needs the charger connected, the battery at 50% or more, and
 1 GiB free. It shows what happens and asks for a "yes". At the next start,
@@ -124,6 +127,51 @@ protects against losing the uConsole, not against getting it back
 changed. Encrypting in place also leaves old data in the SD card's spare
 flash blocks, out of reach of the card's normal reads; a new card with a
 fresh system has none.
+
+### Unlocking with a security key
+
+A FIDO2 security key, a YubiKey for one, can unlock the encrypted system
+next to the passphrase. A start with the key plugged in asks for the
+key's PIN, which is shorter than a good passphrase, and for a touch of
+the key; a start without the key asks for the passphrase, which keeps
+working. Whoever has the uConsole needs the key and its PIN, or the
+passphrase: the key is a second, quicker way in, and adds no protection
+beyond the passphrase's, which has to be as good as without a key. The
+key needs FIDO2's hmac-secret extension and a PIN; a key without a PIN
+gets one with `sudo fido2-token -S <device>`, which `--add-key` names.
+
+`sudo uconsole-encrypt --add-key`, in a terminal on the uConsole, adds the
+key that is plugged in. It asks for the system's passphrase, for the
+key's PIN and for two touches of the key, then opens the system's lock
+with the key as a trial, for which the PIN and a touch are asked once
+more, and rebuilds the initramfs. A second key is added the same way.
+`--test-key` makes the same trial at any time, and `--remove-key` removes
+every key; it needs no key, so a lost one can be removed. Keep the
+passphrase: it is the only way in without a key.
+
+At a start, an empty answer changes between the PIN and the passphrase:
+Enter at the PIN question asks for the passphrase, and Enter at the
+passphrase question looks for a key again, for one plugged in meanwhile.
+
+A security key locks its PIN for good after 8 wrong ones in a row, and
+only a reset that erases every login on the key makes it usable again. A
+start therefore tells how many tries the key has left, asks for the PIN
+only while more than 2 are left, and only with one key plugged in, so
+that the PIN goes to that key alone. A wrong PIN costs one try, also
+where the same key is added twice: the PIN goes to one token at a time,
+and to none after a try that the key lost. The right PIN sets the tries
+back to 8: `--test-key` does that for a key that a start no longer asks.
+
+The PIN is typed by the person at the uConsole only: `--add-key` and
+`--test-key` refuse to run without a terminal. When a key is added,
+systemd-cryptenroll and cryptsetup ask for the passphrase and the PIN
+themselves; `--test-key` and a start ask for the PIN and hand it to
+cryptsetup on its standard input. No PIN or passphrase gets into a file,
+a log or a command line.
+
+Kali's nuke password (`cryptsetup-nuke-password`), where one is set,
+works at both questions of a start, and erases the key slots of the
+security keys with the passphrase's: it must not be the key's PIN.
 
 How it works:
 
@@ -185,6 +233,44 @@ How it works:
   into the kernel count as there.
 - `uconsole-check` reports the encryption (`system.encryption`) with the
   same check, after every apt run too.
+- A security key is added by `systemd-cryptenroll`, as a LUKS2 token and
+  a key slot of its own; the passphrase's key slot stays as it is, and the
+  volume key does not change. uconsole-encrypt adds no code that handles
+  keys: `cryptsetup` opens the key slot through systemd's plugin for such
+  tokens (`libcryptsetup-token-systemd-fido2.so`), and `fido2-token` tells
+  whether a key is plugged in and how many PIN tries it has left. They
+  come with the packages `systemd-cryptsetup` and `fido2-tools`, which
+  the package recommends: apt installs them with it, the encryption
+  itself works without them, and the commands of a key name them when
+  they are missing. `systemd-cryptsetup` is tied to the system's version
+  of systemd, which a requirement would tie the package to as well. A
+  token that would open without the PIN or without a touch is removed
+  again.
+- Where the LUKS2 header holds a key's token, the initramfs hook adds
+  `fido2-token`, the plugin and libfido2, about 140 KB, and a file that
+  names the device for the script. The plugin loads libfido2 by itself,
+  which `ldd` does not show: the hook reads the library's name from the
+  note that the plugin carries for it. The USB and HID drivers that a key
+  needs are built into the uConsole's kernels. Without a key the
+  initramfs holds none of this.
+- At a start, uconsole-encrypt's script asks for the PIN and hands it to
+  `cryptsetup open --token-only --token-id`, for one token after the
+  other; cryptsetup makes one attempt with it, at the key of that token. A
+  key that has a try less afterwards tells a wrong PIN from any other
+  failure, such as a key that was not touched or a token of another key:
+  cryptsetup's exit code is the same for all of them. After a lost try no
+  other token gets the PIN. Kali's `cryptroot`, which runs next, leaves a
+  device alone that is open already, and asks for the passphrase as
+  before where the script could not ask.
+- `--check-initramfs` warns when a system with a key has an initramfs
+  without what the key needs: the next start then asks for the
+  passphrase. The update-initramfs hook says so as well.
+- With `systemd-cryptsetup` installed, systemd makes a unit of every entry
+  in `/etc/crypttab`, and stops it at a shutdown, which tries to close the
+  system's device while the system is on it. The system's entry has the
+  option `x-initrd.attach`, which systemd's crypttab(5) asks for on a
+  device that the initramfs opens, and which Kali's `cryptroot` ignores.
+  An entry without the option gets it when the package is installed.
 
 Its tests: [uconsole-encrypt/tests/conversion-test.sh](uconsole-encrypt/tests/conversion-test.sh)
 runs the initramfs script with cryptsetup on loop devices, with the clock
@@ -197,11 +283,26 @@ same identifiers alone, checks every file against its SHA-256 from
 before, and checks the result in its log, which never holds a
 passphrase.
 [uconsole-encrypt/tests/run-tests.py](uconsole-encrypt/tests/run-tests.py)
-runs the command against test systems with stand-in commands.
+runs the command against test systems with stand-in commands, which
+answer as the real ones do on a uConsole: for a security key,
+`fido2-token`, `systemd-cryptenroll` and cryptsetup's trial opening.
 
 A FIDO2 security key needs a person at the uConsole, with the key's PIN
 and a finger, and the build's containers have no USB device to stand in
-for it, so [uconsole-encrypt/tests/fido2-key-trial.sh](uconsole-encrypt/tests/fido2-key-trial.sh)
+for it. In the conversion test,
+[uconsole-encrypt/tests/key-plugin.c](uconsole-encrypt/tests/key-plugin.c)
+stands in for systemd's plugin and for the keys: cryptsetup loads it for
+a key's token and calls it as it calls systemd's, and it answers with
+systemd's error codes. cryptsetup, the LUKS2 header with its key slots
+and tokens, and the script are the real ones. The test checks that the
+key's PIN opens the device, that a wrong PIN reaches the key once and
+costs it one try, also where the key is added twice, that no PIN goes
+out to a key with 2 tries left or with a second key plugged in, that a
+second key that is added but not plugged in gets no PIN, that an empty
+answer changes between the PIN and the passphrase, and that the
+passphrase opens the device throughout.
+
+With a real key, [uconsole-encrypt/tests/fido2-key-trial.sh](uconsole-encrypt/tests/fido2-key-trial.sh)
 is run by hand: `sudo bash fido2-key-trial.sh`, with `systemd-cryptsetup`
 and `fido2-tools` installed. It enrolls the key for a scratch LUKS2
 volume, a 64 MiB file with the cipher of an encrypted uConsole, opens the
@@ -261,8 +362,9 @@ under-voltage and throttling, the previous shutdown, the window manager
 GLX vsync needs), whether the desktop reads the uConsole's defaults, the
 uConsole packages and their updates, the repository
 and its key's expiry, eth0's ifupdown setup, free space, the encryption
-of the system and whether the next start can encrypt or unlock it, and
-the clock and its time zone.
+of the system, whether the next start can encrypt or unlock it and
+whether it can use a security key that is added, and the clock and its
+time zone.
 config.txt may load `clockworkpi-uconsole-cm4`, the kernel's other
 uConsole overlay for a CM4, instead of `clockworkpi-uconsole`; a
 hand-made copy works too, but gets a warning, as kernel updates do not
@@ -283,7 +385,8 @@ every other test changes one thing and states the line that has to change.
 
 The packages, `BUILDINFO`, `SHA256SUMS`, dpkg's `.buildinfo` files and
 `build.log` go to `packages/out` (`--out` names another folder). After the
-packages, the wrapper tests uconsole-encrypt's encryption in a second
+packages, the wrapper tests uconsole-encrypt's encryption, and its
+unlocking with a security key, in a second
 container, privileged, as it needs loop devices and device-mapper; its
 log is `uconsole-encrypt-conversion-test.log` in the same folder. The build
 runs in a container of Kali rolling for arm64; on an x86 host Docker runs
@@ -351,13 +454,20 @@ give the same package byte for byte. Then:
   postinst changes nothing without a running udev; and purging removes
   the files.
 - **uconsole-encrypt:** its control fields, dependencies and files, which
-  are the ones in [uconsole-encrypt](uconsole-encrypt); installing it
-  rebuilds the initramfs (its trigger); the initramfs hook, run with
-  stand-in hook functions, adds the tools, the modules and Adiantum's
-  algorithms by name, and the request of `--start` only when there is
-  one; the command's tests pass, run on the program as the package
-  installs it. The encryption itself is tested in the privileged
-  container (see [Building](#building)).
+  are the ones in [uconsole-encrypt](uconsole-encrypt), that it recommends
+  the two packages of a security key, and that it breaks a uconsole-check
+  from before 1.13; installing it rebuilds the
+  initramfs (its trigger), and its postinst runs the step that gives an
+  encrypted system's entry in `/etc/crypttab` the option
+  `x-initrd.attach`, which changes nothing on a system that is not
+  encrypted; the initramfs hook, run with stand-in hook functions, adds
+  the tools, the modules and Adiantum's algorithms by name, the request of
+  `--start` only when there is one, and what a security key needs only
+  where uconsole-encrypt tells of one, with the library that the plugin's
+  note names, and does not fail where a part of that cannot be copied;
+  the command's tests pass, run on the program as the package installs
+  it. The encryption itself and the unlocking with a security key are
+  tested in the privileged container (see [Building](#building)).
 
 The image build checks the installed result: `/usr/bin/pinctrl` comes
 from the `pinctrl` package, `systemctl` reports `uconsole-audio.service`
@@ -367,7 +477,9 @@ modules of its cipher, and `uconsole-check --static` finds no problem.
 The apt repository's `upgrade-test` installs the packages on an existing
 image from the repository and checks the same; it also builds an
 initramfs with only the modules that the hooks ask for, for the old and
-the new kernel, and checks the cipher's modules in each.
+the new kernel, and checks the cipher's modules in each, and builds the
+initramfs of a system with a security key and checks that, in it,
+`fido2-token` runs and cryptsetup loads systemd's plugin and libfido2.
 
 The build log's warning lines are listed in `warnings.txt` in the output
 folder. pinctrl's build has one kind, about the build environment rather

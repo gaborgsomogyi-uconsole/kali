@@ -22,7 +22,8 @@ speaker and the headphone jack; `uconsole-check`, which checks that the
 uConsole works and says in plain words what does not, by itself after
 every apt run; `uconsole-defaults`, the desktop's default settings for
 the uConsole; `uconsole-encrypt`, which encrypts the system in place
-against loss or theft; and `brcmfmac-nexmon-dkms`, Kali's nexmon Wi-Fi
+against loss or theft, and can unlock it with a FIDO2 security key as
+well as with the passphrase; and `brcmfmac-nexmon-dkms`, Kali's nexmon Wi-Fi
 driver, for monitor mode and packet injection on the uConsole's own
 Wi-Fi, in a version that builds for the kernel. All of them are published in a signed apt repository, from
 which the image gets them and the uConsole later gets new versions.

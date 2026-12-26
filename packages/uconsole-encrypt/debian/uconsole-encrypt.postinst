@@ -1,0 +1,12 @@
+#!/bin/sh
+set -e
+
+# On an encrypted system, the entry in /etc/crypttab that an earlier
+# version wrote gets the option that this version writes. A failure there
+# is told and does not fail the installation: the system starts and stops
+# with the entry as it was.
+if [ "$1" = configure ]; then
+	/usr/sbin/uconsole-encrypt --upgrade || true
+fi
+
+#DEBHELPER#

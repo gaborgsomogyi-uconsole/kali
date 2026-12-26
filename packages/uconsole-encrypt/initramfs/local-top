@@ -5,10 +5,13 @@
 # typed here, and opens it. It also resumes an encryption that a power cut
 # or a crash interrupted, and opens the encrypted root while the
 # initramfs's own cryptroot script has no entry for it, which it gets from
-# the first start after the encryption on.
+# the first start after the encryption on. Where the encrypted system has
+# a security key ("uconsole-encrypt --add-key"), it opens the root with
+# the key that is plugged in, its PIN and a touch, or with the passphrase.
 #
 # cryptroot runs last in local-top (it lists every other local-top script
-# as its prerequisite), so this script runs before it.
+# as its prerequisite), so this script runs before it; cryptroot leaves a
+# device alone that is open already.
 
 PREREQ=""
 prereqs() {
@@ -22,14 +25,23 @@ prereqs)
 esac
 
 REQUEST="${UCONSOLE_ENCRYPT_REQUEST:-/etc/uconsole-encrypt/request}"
-[ -r "$REQUEST" ] || exit 0
+# What the initramfs hook wrote where the encrypted system has a security
+# key: DEVICE and SOURCE (PARTUUID=...), the device to open and the
+# partition it has to hold, and NAME, to open it as.
+KEY="${UCONSOLE_ENCRYPT_KEY:-/etc/uconsole-encrypt/key}"
+[ -r "$REQUEST" ] || [ -r "$KEY" ] || exit 0
 
 # log_*_msg, wait_for_udev, resolve_device
 . "${UCONSOLE_ENCRYPT_FUNCTIONS:-/scripts/functions}"
 
 # What "uconsole-encrypt --start" wrote: DEVICE, SOURCE (PARTUUID=...),
-# FS_UUID, NAME, CIPHER, KEY_SIZE, SECTOR_SIZE.
-. "$REQUEST"
+# FS_UUID, NAME, CIPHER, KEY_SIZE, SECTOR_SIZE; it names the device for a
+# security key as well.
+if [ -r "$REQUEST" ]; then
+	. "$REQUEST"
+else
+	. "$KEY"
+fi
 
 # Encrypting in place, cryptsetup keeps a temporary header file in the
 # working directory.
@@ -52,6 +64,13 @@ ERRORS="$LOG.errors"
 # starts without encrypting, so that a screen or keyboard that does not
 # work in the initramfs cannot keep it from starting.
 ANSWER_SECONDS="${UCONSOLE_ENCRYPT_ANSWER_SECONDS:-300}"
+# A security key locks its PIN for good after 8 wrong ones in a row. The
+# PIN is asked for only while the key has more tries left than this.
+FEW_PIN_TRIES=2
+# USB devices come up while the initramfs runs, and a security key that is
+# plugged in may show up a moment after this script starts: the first look
+# for one waits up to this many fifths of a second.
+KEY_WAIT_FIFTHS=5
 
 say() {
 	echo "uconsole-encrypt: $*" >&2
@@ -342,6 +361,142 @@ ask_and_open() {
 	done
 }
 
+# The FIDO2 security keys that are plugged in, a device a line.
+plugged_keys() {
+	fido2-token -L 2>/dev/null | sed -n 's/^\([^ :]*\): vendor=.*/\1/p'
+}
+
+# The tokens of security keys in the device's header, a number a line.
+key_tokens() {
+	cryptsetup luksDump "$DEV" 2>/dev/null | sed -n 's/^ *\([0-9][0-9]*\): systemd-fido2$/\1/p'
+}
+
+# The PIN tries that a security key has left; nothing when it does not say.
+pin_tries() { # <device>
+	fido2-token -I "$1" 2>/dev/null | sed -n 's/^pin retries: \([0-9][0-9]*\)$/\1/p'
+}
+
+# Opens the device with what standard input gives: the passphrase, or,
+# with cryptsetup's token options, the PIN of a security key. cryptsetup's
+# messages go to $ERRORS, for the caller: with a security key's token in
+# the header cryptsetup loads systemd's plugin for it, and then reports
+# every step, not only what failed.
+open_with_input() { # <cryptsetup option>...
+	cryptsetup open --type luks2 "$@" "$DEV" "$NAME" 2>"$ERRORS"
+}
+
+# Where the system has a security key: asks for the PIN of the key that is
+# plugged in, and for the passphrase where none is, until one of them
+# opens the device; an empty answer changes between the two.
+#
+# A wrong PIN costs a key one of its tries, and cryptsetup offers the PIN
+# to the key of every token it is asked to try. The PIN is asked for only
+# with exactly one key plugged in, and only while that key has more than
+# FEW_PIN_TRIES left; one token at a time gets it, and none after a try
+# that the key lost, so that a wrong PIN costs one try also where a key is
+# added twice. A try that the key lost tells a wrong PIN from every other
+# failure, which cryptsetup's exit code does not.
+#
+# Leaves the device closed, for cryptroot's own question or the one below,
+# where its header has no token of a security key, and where cryptsetup
+# fails for another reason than a wrong passphrase.
+unlock_with_key() {
+	local ask=key looked="" waited=0 keys count tries left answer rc token
+	[ -b "/dev/mapper/$NAME" ] && return 0
+	command -v fido2-token >/dev/null 2>&1 || return 0
+	[ -n "$(key_tokens)" ] || return 0
+	use_console
+	while :; do
+		if [ "$ask" = key ]; then
+			# The key is looked for again before each question: it may have
+			# been plugged in or taken out, and has another number of tries.
+			wait_for_udev 5
+			keys="$(plugged_keys)"
+			while [ -z "$looked" ] && [ -z "$keys" ] && [ "$waited" -lt "$KEY_WAIT_FIFTHS" ]; do
+				sleep 0.2
+				waited=$((waited + 1))
+				keys="$(plugged_keys)"
+			done
+			count="$(printf '%s' "$keys" | grep -c .)"
+			# The tries of the one key that is plugged in; with none or
+			# several, no PIN is asked for.
+			tries=""
+			[ "$count" -eq 1 ] && tries="$(pin_tries "$keys")"
+			echo "$(cut -d ' ' -f 1 /proc/uptime) s after the kernel started, security keys plugged in: $count${tries:+, with $tries PIN tries left}" >>"$LOG"
+			if [ -n "$tries" ] && [ "$tries" -gt "$FEW_PIN_TRIES" ]; then
+				looked=1
+				answer="$("$ASKPASS" "PIN of the security key ($tries tries left; leave empty to type the passphrase instead): ")"
+				if [ -z "$answer" ]; then
+					ask=passphrase
+					continue
+				fi
+				echo "Touch the security key when it blinks." >&2
+				rc=1
+				left="$tries"
+				rm -f "$ERRORS.tokens"
+				for token in $(key_tokens); do
+					printf '%s' "$answer" | open_with_input --token-only --token-id "$token"
+					rc=$?
+					[ "$rc" -eq 0 ] && break
+					cat "$ERRORS" >>"$ERRORS.tokens"
+					left="$(pin_tries "$keys")"
+					[ -n "$left" ] && [ "$left" -lt "$tries" ] && break
+				done
+				if [ "$rc" -eq 0 ]; then
+					rm -f "$ERRORS" "$ERRORS.tokens"
+					reprobe
+					result opened "$DEV is open as $NAME, with the security key."
+					return 0
+				fi
+				mv "$ERRORS.tokens" "$ERRORS"
+				if [ -n "$left" ] && [ "$left" -lt "$tries" ]; then
+					cat "$ERRORS" >>"$LOG"
+					rm -f "$ERRORS"
+					say "that PIN is not the key's; the key has $left PIN tries left."
+				else
+					show_errors
+					say "the security key did not open $DEV."
+				fi
+				continue
+			fi
+			if [ "$count" -gt 1 ]; then
+				say "$count security keys are plugged in; the PIN is asked for with one of them alone."
+			elif [ "$count" -eq 1 ] && [ -z "$tries" ]; then
+				say "the security key does not say how many PIN tries it has left; its PIN is not asked for."
+			elif [ "$count" -eq 1 ]; then
+				say "the security key has $tries PIN tries left, too few to risk one here: its PIN is not asked for. On the started system, \"sudo uconsole-encrypt --test-key\" sets the tries back with the right PIN."
+			elif [ -n "$looked" ]; then
+				say "no security key is plugged in."
+			fi
+			# A second look without a key in between waits, as cryptroot
+			# does after a wrong passphrase.
+			[ -n "$looked" ] && sleep 1
+			looked=1
+			ask=passphrase
+		else
+			answer="$("$ASKPASS" "Passphrase of the uConsole's disk ($NAME; leave empty to use the security key): ")"
+			if [ -z "$answer" ]; then
+				ask=key
+				continue
+			fi
+			printf '%s' "$answer" | open_with_input --key-file=-
+			rc=$?
+			if [ "$rc" -eq 0 ]; then
+				rm -f "$ERRORS"
+				reprobe
+				result opened "$DEV is open as $NAME."
+				return 0
+			fi
+			show_errors
+			if [ "$rc" -ne 2 ]; then
+				result failed "cryptsetup could not open $DEV as $NAME (exit code $rc); its message is above."
+				return 1
+			fi
+			say "that passphrase does not open $DEV."
+		fi
+	done
+}
+
 # Opens the encrypted root while cryptroot has no entry for it.
 open_if_needed() {
 	[ -b "/dev/mapper/$NAME" ] && return 0
@@ -365,13 +520,14 @@ export CRYPTTAB_NAME="$NAME" CRYPTTAB_SOURCE="$DEV"
 
 case "$(blkid -p -o value -s TYPE "$DEV")" in
 ext4)
-	convert
+	[ -r "$REQUEST" ] && convert
 	;;
 crypto_LUKS)
-	if cryptsetup luksDump "$DEV" | grep -q 'online-reencrypt'; then
+	if [ -r "$REQUEST" ] && cryptsetup luksDump "$DEV" | grep -q 'online-reencrypt'; then
 		resume
 	else
-		open_if_needed
+		[ -r "$KEY" ] && unlock_with_key
+		[ -r "$REQUEST" ] && open_if_needed
 	fi
 	;;
 *)

@@ -1,3 +1,37 @@
+uconsole-encrypt (1.7) kali; urgency=medium
+
+  * A FIDO2 security key can unlock the encrypted system, next to the
+    passphrase. "uconsole-encrypt --add-key" adds the key that is plugged
+    in: systemd-cryptenroll writes it into the LUKS2 header as a token
+    and a key slot of its own, which opens with the key's PIN and a touch
+    of the key, and a trial opening follows. "--test-key" tries the key
+    without opening anything, and "--remove-key" removes every key and
+    needs none. Without a key added, a start is as it was.
+  * At a start of a system with a security key, uconsole-encrypt's script
+    in the initramfs asks for the PIN of the key that is plugged in, and
+    for the passphrase where none is; an empty answer changes between the
+    two. A security key locks its PIN for good after 8 wrong ones in a
+    row: the PIN is asked for only with one key plugged in, and only
+    while that key has more than 2 tries left. One token at a time gets
+    the PIN, and none after a try that the key lost, so a wrong PIN
+    costs one try, also where the same key is added twice.
+  * The initramfs hook adds fido2-token, cryptsetup's plugin for such
+    tokens and libfido2 where the system has a security key, about 140 KB,
+    and "uconsole-encrypt --check-initramfs" tells when a start could not
+    use the key and would ask for the passphrase.
+  * The package recommends systemd-cryptsetup, which holds the plugin and
+    systemd-cryptenroll, and fido2-tools, so that apt installs them with
+    it; the encryption itself does not need them, and the commands of a
+    security key tell when they are missing. With systemd-cryptsetup
+    installed, systemd makes a unit of every entry in /etc/crypttab and
+    tries to close the device at a shutdown, while the system is still on
+    it. The system's entry therefore gets the option x-initrd.attach, as
+    systemd's crypttab(5) asks for a device that the initramfs opens: at
+    the end of an encryption, and for an entry that is there, when the
+    package is installed.
+
+ -- Gabor Somogyi <18561820+gaborgsomogyi@users.noreply.github.com>  Sat, 26 Dec 2026 02:30:00 +0000
+
 uconsole-encrypt (1.6) kali; urgency=medium
 
   * The initramfs hook asks for the modules of Adiantum's algorithms by

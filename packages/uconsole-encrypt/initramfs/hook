@@ -2,8 +2,9 @@
 #
 # uconsole-encrypt's initramfs hook: adds what its local-top script needs
 # to encrypt the root filesystem in place and to ask for the passphrase on
-# the uConsole's own screen, and the request "uconsole-encrypt --start"
-# wrote, when there is one.
+# the uConsole's own screen, the request "uconsole-encrypt --start" wrote,
+# when there is one, and, where the encrypted system has a security key
+# ("uconsole-encrypt --add-key"), what a start needs to unlock it with one.
 
 PREREQ=""
 prereqs() {
@@ -45,3 +46,46 @@ if [ -f /etc/uconsole-encrypt/request ]; then
 	mkdir -p "$DESTDIR/etc/uconsole-encrypt"
 	cp -p /etc/uconsole-encrypt/request "$DESTDIR/etc/uconsole-encrypt/request"
 fi
+
+# A security key. uconsole-encrypt reads the LUKS2 header of the encrypted
+# system: where it holds a key's token, it prints the device to open, the
+# partition that the device has to hold and the name to open it as, which
+# the script takes from this file. Without a key the initramfs gets none
+# of this.
+key_parts() {
+	local setup plugin soname
+	setup="$("${UCONSOLE_ENCRYPT_COMMAND:-/usr/sbin/uconsole-encrypt}" --key-setup 2>/dev/null)" || return 0
+	[ -n "$setup" ] || return 0
+	mkdir -p "$DESTDIR/etc/uconsole-encrypt"
+	printf '%s\n' "$setup" >"$DESTDIR/etc/uconsole-encrypt/key"
+	chmod 0644 "$DESTDIR/etc/uconsole-encrypt/key"
+
+	# The drivers of a USB key, which the uConsole's kernels have built in.
+	manual_add_modules usbhid hid_generic
+
+	# fido2-token tells the script whether a key is plugged in, and how
+	# many PIN tries it has left.
+	copy_exec /usr/bin/fido2-token
+
+	# cryptsetup opens the device through the token's plugin, of systemd,
+	# from the folder that cryptsetup names in its help.
+	plugin="$(LC_ALL=C cryptsetup --help | sed -n 's/^LUKS2 external token plugin path: \(.*\)\.$/\1/p')/libcryptsetup-token-systemd-fido2.so"
+	copy_exec "$plugin"
+
+	# The plugin loads libfido2 by itself when it is asked for a key, by a
+	# name that ldd does not show and that the plugin carries in a note
+	# (systemd's ELF dlopen metadata):
+	# [{"feature":"fido2",...,"soname":["libfido2.so.1"]}]
+	# The library is in the folder above the plugin's.
+	for soname in $(grep -a -o '{"feature":"fido2"[^}]*}' "$plugin" |
+		sed -n 's/.*"soname":\[\([^]]*\)\].*/\1/p' | tr -d '"' | tr ',' ' '); do
+		if [ -e "${plugin%/cryptsetup/*}/$soname" ]; then
+			copy_exec "${plugin%/cryptsetup/*}/$soname"
+		fi
+	done
+}
+# A part of these that cannot be added does not fail the build: the
+# passphrase unlocks the system all the same, and
+# "uconsole-encrypt --check-initramfs", which runs after the build, tells
+# what a start with the key lacks.
+key_parts || true
