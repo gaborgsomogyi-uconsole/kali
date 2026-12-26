@@ -294,6 +294,12 @@ Then on stand-in packages, the way of a package through the two lists:
   A uConsole that had installed two of them keeps them, and goes back to
   the released versions when asked. The same files can be proposed again;
   the same version with other content cannot.
+- `propose` of a newer version of a candidate, in place of `release`: the
+  candidates' list holds the newer version and the other candidates as the
+  files they were, the released list keeps its files and signature, and
+  the ledger keeps the version that left. A uConsole that had installed
+  the candidates keeps that version until it asks for the list's packages
+  again.
 - A newer version of one of the tool's own packages takes the place of the
   published one in the released list, which is then signed again.
 - `propose` on a published repository from before the candidates' list,

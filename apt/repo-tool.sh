@@ -1354,7 +1354,7 @@ versions_in() { # <folder> <package pattern>: the versions of the packages there
 # a package into the released list in another way.
 check_candidates() {
 	local tmp flavour first second third v kind pkg f other
-	local k0 s0 k1 s1 b p r w meta_image meta_headers candidates released_before identical
+	local k0 s0 k1 s1 b p r w n meta_image meta_headers candidates released_before identical
 	log "Checking the way of a package through the candidates' list, with stand-in packages"
 	tmp="$(mktemp -d)"
 	TEST_TMP="$tmp"
@@ -1362,7 +1362,7 @@ check_candidates() {
 	flavour="${meta_image#linux-image-}"
 	read -r first second third _ <<<"$REPO_SUPPORT_PACKAGES"
 	k0="$tmp/kernel0" s0="$tmp/support0" k1="$tmp/kernel1" s1="$tmp/support1"
-	b="$tmp/built" p="$tmp/proposed" r="$tmp/released" w="$tmp/withdrawn"
+	b="$tmp/built" p="$tmp/proposed" r="$tmp/released" w="$tmp/withdrawn" n="$tmp/next"
 	mkdir "$k0" "$s0" "$tmp/none"
 	metas() { # <folder> <kernel version>: the meta packages of that kernel version
 		standin "$meta_image" "$2" "$1" "" "Depends: linux-image-${2%-*}-$flavour (= $2)"
@@ -1500,6 +1500,40 @@ check_candidates() {
 	expect "Going back to the released versions on that uConsole" \
 		"$(printf '%s\n' "$first 2.0 -> 1.0" "$second 2.0 -> 1.0" | sort)" \
 		"$(apt_plan install --allow-downgrades "$first=1.0" "$second=1.0")"
+
+	# A newer version in a candidate's place, in place of the release:
+	# propose on the repository with the candidates, with a newer version
+	# of the first support package and the other candidates as the files
+	# they were. The candidates' list holds the newer version and the
+	# others unchanged, the released list is the one of before, and the
+	# ledger keeps the version that left.
+	cp -a "$s1" "$tmp/support-next"
+	rm "$tmp/support-next/${first}_2.0_arm64.deb"
+	standin "$first" 3.0 "$tmp/support-next" "" "Breaks: $second (<< 2.0)"
+	done_by_tool "A newer version in a candidate's place" "$k1" "$tmp/support-next" "$p/site" "$n" propose
+	passes "The repository with the newer candidate" "$k1" "$tmp/support-next" "$p/site" "$n/site" propose
+	expect "Candidates after the newer version came" "$(sed "s/^$first 2\.0\$/$first 3.0/" <<<"$candidates" | sort)" \
+		"$(described "$n/site/$PROPOSED_POOL_DIR" | cut -d' ' -f1,2)"
+	expect "The other candidates, against the files that were published" \
+		"$(described "$p/site/$PROPOSED_POOL_DIR" | grep -v "^$first ")" \
+		"$(described "$n/site/$PROPOSED_POOL_DIR" | grep -v "^$first ")"
+	expect "The released list's signed Release after the newer candidate, against the first one" \
+		"$(sha256sum <"$b/site/$DIST/InRelease")" "$(sha256sum <"$n/site/$DIST/InRelease")"
+	expect "Lists that this propose signs" "$REPO_PROPOSED_SUITE" "$(lists_signed "$n/propose.log")"
+	expect "The candidate that left, in the ledger with its SHA256" \
+		"$(sums_of "$p/site/$PROPOSED_POOL_DIR" | grep "  ${first}_2\.0_")" \
+		"$(grep "  ${first}_2\.0_" "$n/site/$LEDGER")"
+	# A uConsole that had installed the candidates keeps the version that
+	# left until it asks for the list's packages again.
+	apt_sources "$n/site" proposed
+	serve "$n/site"
+	apt_test update >"$tmp/apt.log" 2>&1 || { cat "$tmp/apt.log"; fail "apt-get update failed on the repository with the newer candidate"; }
+	expect "apt's versions of $first on a uConsole that has the candidate that left" \
+		"$(printf '%s\n' "1.0 500" "2.0 100" "3.0 1" "candidate 2.0" | sort)" "$(apt_versions "$first")"
+	expect "apt-get upgrade on that uConsole" "" "$(apt_plan upgrade)"
+	expect "apt-get full-upgrade on that uConsole" "" "$(apt_plan full-upgrade)"
+	expect "apt-get install -t $REPO_PROPOSED_SUITE of both support packages on that uConsole" \
+		"$first 2.0 -> 3.0" "$(apt_plan install -t "$REPO_PROPOSED_SUITE" "$first" "$second")"
 	stop_server
 	# The same files can be proposed again; the same versions with other
 	# content cannot.
