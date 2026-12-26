@@ -11,8 +11,9 @@ hooks do, and what a start with a security key needs where the LUKS2
 header holds a key's token. lsinitramfs and unmkinitramfs show what it
 built. The header's key slots and tokens and the security keys that are
 plugged in are in state.json too: systemd-cryptenroll adds and removes
-tokens there, fido2-token reads the keys, and cryptsetup's trial opening
-costs a key a PIN try when the test says that the PIN typed is wrong.
+tokens there, fido2-token reads the keys, fido2-assert tells whether a key
+holds the credential of a token, and cryptsetup's trial opening costs a
+key a PIN try when the test says that the PIN typed is wrong.
 Every test states the exit code, the output, the files after the command
 and the commands it ran, exactly; a test of a security key states the
 header's key slots and tokens after the command as well. The files under
@@ -22,6 +23,7 @@ are the system's own, which the command only reads.
 Usage: run-tests.py <uconsole-encrypt program>
 """
 
+import base64
 import json
 import os
 import shutil
@@ -125,11 +127,27 @@ KEYSLOT = {"type": "luks2", "key_size": 64, "af": {"type": "luks1", "stripes": 4
                    "salt": "+NetTH5TA7e0JD/k2DQJYHcAUYo1b8xn9vcoQRAG/0c="}}
 
 
+# The credential ID that a security key gives when it is added, another
+# at every time: here it differs by the key slot that it is for.
+CREDENTIAL = "the credential of the key slot {}, which is no real one"
+# The names that --add-key gives the security keys.
+NAMES = "/etc/uconsole-encrypt/key-names"
+
+
+def credential(slot):
+    return base64.b64encode(CREDENTIAL.format(slot).encode()).decode()
+
+
+def key_names(*given):
+    """The file of the names of the security keys: the name of the key of
+    each key slot from 1 on, None for a key without one."""
+    return "".join(f"{credential(str(slot))}\t{name}\n" for slot, name in enumerate(given, 1) if name)
+
+
 def key_token(slot, pin=True):
     """The token that systemd-cryptenroll 262 writes for a FIDO2 security
     key whose key slot opens with the key's PIN and a touch."""
-    return {"type": "systemd-fido2", "keyslots": [slot],
-            "fido2-credential": "dGhpcyBpcyBub3QgYSByZWFsIGNyZWRlbnRpYWwgaWQsIG9ubHkgc2l4dHktZm91ciBieXRlcyBvZiB0ZXh0IGZvciBhIHRlc3Qu",
+    return {"type": "systemd-fido2", "keyslots": [slot], "fido2-credential": credential(slot),
             "fido2-salt": "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=", "fido2-rp": "io.systemd.cryptsetup",
             "fido2-clientPin-required": pin, "fido2-up-required": True, "fido2-uv-required": False}
 
@@ -165,12 +183,14 @@ long touch for reset: false
 """
 
 
-def security_key(device="/dev/hidraw2", pin=True, tries=8, hmac=True, holds=None, touched=True):
+def security_key(device="/dev/hidraw2", pin=True, tries=8, hmac=True, holds=None, touched=True, refuses=None):
     """A security key that is plugged in: whether it has a PIN, which is
     "24681357", its PIN tries, the tokens whose credentials it holds
-    (every token when not given), and whether the person touches it."""
+    (every token when not given), whether the person touches it, and the
+    error it answers with when it is asked whether it holds a credential
+    ("" for one that fido2-assert fails for without a word)."""
     return {"device": device, "name": KEY_NAME, "pin": pin, "tries": tries, "hmac": hmac, "code": "24681357",
-            "holds": holds, "touched": touched}
+            "holds": holds, "touched": touched, "refuses": refuses}
 
 
 # cryptsetup's plugin for a security key's token, of systemd 262: the two
@@ -336,6 +356,35 @@ elif args[:1] == ["-I"] and len(args) == 2:
 else:
     sys.exit(1)
 """,
+    "fido2-assert": """
+# The question whether a key holds a credential, as the program asks it:
+# for an assertion without the person's presence, with the client data
+# hash, the relying party and the credential on standard input. The key
+# answers without a PIN and without a touch.
+question = sys.stdin.read().splitlines()
+number = next((n for n, t in state["tokens"].items()
+               if len(question) == 3 and t.get("fido2-credential") == question[2]), None)
+log(*args, f"<the credential of token {number}>" if number is not None else "<the credential of no token>")
+if len(args) != 4 or args[:3] != ["-G", "-t", "up=false"]:
+    print("fido2-assert: the key waits for a touch", file=sys.stderr)
+    sys.exit(1)
+key = next((k for k in state["keys"] if k["device"] == args[3]), None)
+if key is None:
+    print(f"fido2-assert: fido_dev_open {args[3]}: FIDO_ERR_INTERNAL", file=sys.stderr)
+    sys.exit(1)
+if len(question) != 3 or question[0] != "A" * 43 + "=" or question[1] != "io.systemd.cryptsetup":
+    print("fido2-assert: input error", file=sys.stderr)
+    sys.exit(1)
+if key["refuses"] == "":
+    sys.exit(3)
+if key["refuses"] is not None:
+    print(f"fido2-assert: fido_dev_get_assert: {key['refuses']}", file=sys.stderr)
+    sys.exit(1)
+if number is None or (key["holds"] is not None and number not in key["holds"]):
+    print("fido2-assert: fido_dev_get_assert: FIDO_ERR_NO_CREDENTIALS", file=sys.stderr)
+    sys.exit(1)
+print("\\n".join(question[:2] + ["<what the key says of itself>", "<its signature>"]))
+""",
     "systemd-cryptenroll": """
 log()
 wipe = next((a.split("=", 1)[1] for a in args if a.startswith("--wipe-slot=")), None)
@@ -347,12 +396,14 @@ if wipe is not None:
               if token["type"] == "systemd-fido2"] if wipe == "fido2" else wipe.split(","))
     if state["wipe_leaves"]:
         slots = []
+    slots += state["wipe_also"]
     if not slots:
         print("No slots to remove selected.", file=sys.stderr)
     for slot in sorted(slots, key=int):
         state["keyslots"].remove(slot)
         print(f"Wiped slot {slot}.", file=sys.stderr)
-    state["tokens"] = {n: t for n, t in state["tokens"].items() if not set(t["keyslots"]) <= set(slots)}
+    state["tokens"] = {n: t for n, t in state["tokens"].items()
+                       if not set(t["keyslots"]) <= set(slots) and n != state["wipe_drops_token"]}
     save()
     sys.exit(0)
 # Enrolling the key: "enroll" tells how it ends.
@@ -369,8 +420,10 @@ if state["enroll"] == "without pin":
     print(f"Requested to lock with PIN, but FIDO2 device {args[0].split('=')[1]} does not support it, disabling.",
           file=sys.stderr)
 number = str(next(i for i in range(32) if str(i) not in state["tokens"]))
-state["tokens"][number] = dict(KEY_TOKEN, keyslots=[slot], **{"fido2-clientPin-required": state["enroll"] != "without pin",
-                                                              "fido2-up-required": state["enroll"] != "without touch"})
+state["tokens"][number] = dict(KEY_TOKEN, keyslots=[slot], **{
+    "fido2-credential": base64.b64encode(CREDENTIAL.format(slot).encode()).decode(),
+    "fido2-clientPin-required": state["enroll"] != "without pin",
+    "fido2-up-required": state["enroll"] != "without touch"})
 save()
 print("Initializing FIDO2 credential on security token.\\n"
       "(Hint: This might require confirmation of user presence on security token.)\\n"
@@ -437,18 +490,23 @@ class TestSystem:
         # adds one (well, "fails", "slot only", "without pin", "without
         # touch", "fails at its end"); trial: whether the PIN typed at each
         # trial opening is the key's; wipe_leaves: systemd-cryptenroll
-        # removes nothing; luks1: the header is LUKS1, which cryptsetup does
-        # not dump as JSON; token_tool: what fido2-token fails at ("cannot
-        # list", "cannot open").
+        # removes nothing; wipe_also: the key slots that it removes
+        # besides; wipe_drops_token: the token that it removes besides,
+        # without its key slot; luks1: the header is LUKS1, which cryptsetup
+        # does not dump as JSON; token_tool: what fido2-token fails at
+        # ("cannot list", "cannot open").
         self.state = {"root": ["/dev/mmcblk0p2", "ext4", FS_UUID], "partuuid": PARTUUID, "free": 44659187712,
                       "benchmark": True, "encrypted": False, "in_progress": False, "update_fails": False,
                       "initramfs_lacks": [], "cipher": "xchacha12,aes-adiantum-plain64",
                       "keyslots": ["0"], "tokens": {}, "keys": [], "enroll": "well", "trial": [],
-                      "wipe_fails": False, "wipe_leaves": False, "luks1": False, "token_tool": ""}
+                      "wipe_fails": False, "wipe_leaves": False, "wipe_also": [], "wipe_drops_token": "",
+                      "luks1": False, "token_tool": ""}
         self.euid = 0
         self.terminal = True
         # Commands that are not installed.
         self.missing = []
+        # Folders that stand where the program writes a file.
+        self.folders = []
         # The initramfs before the command runs: its files and cryptroot's entries.
         self.initramfs = {"files": list(INITRAMFS.values()), "crypttab": ""}
 
@@ -461,9 +519,12 @@ class TestSystem:
         self.files["/etc/uconsole-encrypt/cmdline.txt.before"] = CMDLINE
         return self
 
-    def finished(self, keys=0, entry=None):
+    def finished(self, keys=0, entry=None, names=()):
         """The encrypted system that --finish has set up, with the given
-        number of security keys added, and the initramfs built for it."""
+        number of security keys added, under the names given, and the
+        initramfs built for it."""
+        if key_names(*names):
+            self.files[NAMES] = key_names(*names)
         self.state["encrypted"] = True
         self.state["root"] = ["/dev/mapper/root_crypt", "ext4", FS_UUID]
         self.files["/boot/firmware/cmdline.txt"] = CMDLINE_NEW
@@ -488,6 +549,8 @@ class TestSystem:
             os.makedirs(os.path.dirname(root + path), exist_ok=True)
             with open(root + path, "w", encoding="utf-8") as f:
                 f.write(text)
+        for path in self.folders:
+            os.makedirs(root + path)
         with open(os.path.join(where, "state.json"), "w") as f:
             json.dump(self.state, f)
         with open(os.path.join(where, "initramfs.json"), "w") as f:
@@ -500,8 +563,9 @@ class TestSystem:
             path = os.path.join(where, "bin", name)
             with open(path, "w", encoding="utf-8") as f:
                 f.write(f"""#!{sys.executable}
-import json, os, sys
+import base64, json, os, sys
 TEST = {where!r}
+CREDENTIAL = {CREDENTIAL!r}
 ROOT = TEST + "/root"
 INITRAMFS = {INITRAMFS!r}
 KEY_PARTS = {KEY_PARTS!r}
@@ -627,7 +691,7 @@ def main():
     case("status of an encrypted system", run(finished), 0,
          "The uConsole's system is encrypted: LUKS2, xchacha12,aes-adiantum-plain64, 256-bit key, on "
          "/dev/mmcblk0p2, open as /dev/mapper/root_crypt.\nNo security key is added; the passphrase alone unlocks "
-         "it. Add a FIDO2 key with: sudo uconsole-encrypt --add-key\n", "",
+         "it. Add a FIDO2 key with: sudo uconsole-encrypt --add-key NAME\n", "",
          {"/boot/firmware/cmdline.txt": CMDLINE_NEW,
           "/etc/crypttab": CRYPTTAB + f"root_crypt\tPARTUUID={PARTUUID}\tnone\tluks,tries=0\n"}, [])
 
@@ -917,32 +981,37 @@ def main():
     encrypted_line = ("The uConsole's system is encrypted: LUKS2, xchacha12,aes-adiantum-plain64, 256-bit key, on "
                       "/dev/mmcblk0p2, open as /dev/mapper/root_crypt.\n")
     kept = {"/boot/firmware/cmdline.txt": CMDLINE_NEW, "/etc/crypttab": CRYPTTAB + ENTRY}
+
+    def with_names(*given):
+        """The files of an encrypted system whose keys have these names."""
+        return dict(kept, **({NAMES: key_names(*given)} if key_names(*given) else {}))
+
     case("status of an encrypted system with a security key", run(TestSystem().finished(keys=1)), 0,
-         encrypted_line + "1 security key unlocks it as well, with the key's PIN and a touch. Try the one plugged "
-         "in with: sudo uconsole-encrypt --test-key\n", "", kept, [])
+         encrypted_line + "1 security key unlocks it as well, with the key's PIN and a touch. List them with: "
+         "sudo uconsole-encrypt --list-keys\n", "", kept, [])
     case("status of an encrypted system with two security keys", run(TestSystem().finished(keys=2)), 0,
-         encrypted_line + "2 security keys unlock it as well, with the key's PIN and a touch. Try the one plugged "
-         "in with: sudo uconsole-encrypt --test-key\n", "", kept, [])
+         encrypted_line + "2 security keys unlock it as well, with the key's PIN and a touch. List them with: "
+         "sudo uconsole-encrypt --list-keys\n", "", kept, [])
 
     other_token = TestSystem().finished()
     other_token.state["keyslots"] = ["0", "1"]
     other_token.state["tokens"] = {"0": {"type": "systemd-tpm2", "keyslots": ["1"]}}
     case("status of an encrypted system with a token that is no security key's", run(other_token), 0,
          encrypted_line + "No security key is added; the passphrase alone unlocks it. Add a FIDO2 key with: "
-         "sudo uconsole-encrypt --add-key\n", "", kept, [])
+         "sudo uconsole-encrypt --add-key NAME\n", "", kept, [])
     luks1 = TestSystem().finished()
     luks1.state["luks1"] = True
     case("status of an encrypted system whose header is not LUKS2", run(luks1), 0, encrypted_line, "", kept, [])
 
-    def with_key(keys=0, **key):
-        system = TestSystem().finished(keys=keys)
+    def with_key(keys=0, names=(), **key):
+        system = TestSystem().finished(keys=keys, names=names)
         system.state["keys"] = [security_key(**key)]
         return system
 
-    def add_plan(tries="8 PIN tries", already=""):
+    def add_plan(tries="8 PIN tries", already="", name="keychain"):
         return f"""uconsole-encrypt adds the security key that is plugged in to the uConsole's
 encrypted system, /dev/mmcblk0p2.
-The key: Yubico YubiKey OTP+FIDO+CCID (/dev/hidraw2), with {tries} left.{already}
+The key: Yubico YubiKey OTP+FIDO+CCID (/dev/hidraw2), with {tries} left. Its name here: "{name}".{already}
 
 From then on a start with the key plugged in asks for the key's PIN and a
 touch of the key. A start without it asks for the passphrase, which keeps
@@ -979,14 +1048,20 @@ system's lock with the key: it asks for the PIN and a touch once more.
     def trial(number):
         return f"cryptsetup open --test-passphrase --token-only --token-id={number} --tries=1 {device}"
 
+    def added_as(number, name="keychain"):
+        return (f'Added as key {number}, "{name}". The next start asks for the key\'s PIN when the key is plugged '
+                "in, and for the passphrase when it is not.\n")
+
     checked = ["lsinitramfs /boot/firmware/initramfs8", "unmkinitramfs /boot/firmware/initramfs8 <folder>"]
     trial_note = "\nThe trial: type the key's PIN once more, and touch the key when it blinks.\n"
     opens = "The key opens the system's lock.\n"
-    added = ("Added. The next start asks for the key's PIN when the key is plugged in, and for the passphrase when "
-             "it is not.\n")
+    one_more = "\nThe system has 1 security key already; this one comes on top."
     one_key = {"keyslots": ["0", "1"], "tokens": {"0": key_token("1")}}
-    two_keys_added = {"keyslots": ["0", "1", "2"], "tokens": {"0": key_token("1"), "1": key_token("2")}}
+    two_keys = {"keyslots": ["0", "1", "2"], "tokens": {"0": key_token("1"), "1": key_token("2")}}
+    three_keys = {"keyslots": ["0", "1", "2", "3"],
+                  "tokens": {"0": key_token("1"), "1": key_token("2"), "2": key_token("3")}}
     no_key = {"keyslots": ["0"], "tokens": {}}
+    add = ("--add-key", "keychain")
 
     def expect_tries(name, result, tries):
         """The PIN tries that the key plugged in has after the command."""
@@ -996,28 +1071,83 @@ system's lock with the key: it asks for the PIN and a touch once more.
             FAILED.append(name)
             print(f"FAIL {name}: expected {tries}, got {result.state['keys'][0]['tries']}")
 
-    case("--add-key", run(with_key(), "--add-key", answer="yes\n"), 0,
-         add_plan() + "Type yes to add it: " + trial_note + opens + REBUILD + added,
-         enrolled(1) + opening("Token 0", slot=1), kept, look + [enroll, trial(0), UPDATE] + checked, state=one_key)
-    case("--add-key --yes asks nothing", run(with_key(), "--add-key", "--yes"), 0,
-         add_plan() + trial_note + opens + REBUILD + added,
-         enrolled(1) + opening("Token 0", slot=1), kept, look + [enroll, trial(0), UPDATE] + checked, state=one_key)
-    case("--add-key answered no", run(with_key(), "--add-key", answer="no\n"), 1,
+    case("--add-key", run(with_key(), *add, answer="yes\n"), 0,
+         add_plan() + "Type yes to add it: " + trial_note + opens + REBUILD + added_as(1),
+         enrolled(1) + opening("Token 0", slot=1), with_names("keychain"),
+         look + [enroll, trial(0), UPDATE] + checked, modes={NAMES: 0o600}, state=one_key)
+    case("--add-key --yes asks nothing", run(with_key(), *add, "--yes"), 0,
+         add_plan() + trial_note + opens + REBUILD + added_as(1),
+         enrolled(1) + opening("Token 0", slot=1), with_names("keychain"),
+         look + [enroll, trial(0), UPDATE] + checked, state=one_key)
+    case("--add-key answered no", run(with_key(), *add, answer="no\n"), 1,
          add_plan() + "Type yes to add it: Nothing changed.\n", "", kept, look, state=no_key)
     case("--add-key of a second security key",
-         run(with_key(keys=1), "--add-key", "--yes"), 0,
-         add_plan(already="\nThe system has 1 security key already; this one comes on top.") + trial_note + opens
-         + REBUILD + added, enrolled(2) + opening("Token 1", slot=2), kept,
-         look + [enroll, trial(1), UPDATE] + checked,
-         state={"keyslots": ["0", "1", "2"], "tokens": {"0": key_token("1"), "1": key_token("2")}})
+         run(with_key(keys=1, names=("12345678",)), *add, "--yes"), 0,
+         add_plan(already=one_more) + trial_note + opens + REBUILD + added_as(2),
+         enrolled(2) + opening("Token 1", slot=2), with_names("12345678", "keychain"),
+         look + [enroll, trial(1), UPDATE] + checked, modes={NAMES: 0o600}, state=two_keys)
 
     def key_refused(name, system, message, calls, *args, state=no_key, files=kept):
-        case(name, run(system, *(args or ("--add-key", "--yes"))), 1, "", f"uconsole-encrypt: {message}\n", files,
+        case(name, run(system, *(args or add + ("--yes",))), 1, "", f"uconsole-encrypt: {message}\n", files,
              calls, state=state)
+
+    # The name of a key.
+    no_name = ("Give the key a name that tells it from the others, such as the serial number printed on it: "
+               "sudo uconsole-encrypt --add-key NAME")
+    def no_value(name, system, option, *args, state):
+        """An option that came without its value: the program's options
+        refuse it with their usage and the exit code 2, and nothing runs."""
+        result = run(system, *args)
+        refused = f"uconsole-encrypt: error: argument {option}: expected one argument\n"
+        usage = result.err if result.err.startswith("usage: uconsole-encrypt ") and result.err.endswith(refused) else ""
+        case(name, result, 2, "", usage or "usage: uconsole-encrypt ...\n" + refused, kept, [], state=state)
+
+    no_value("--add-key without a name", with_key(), "--add-key", "--add-key", state=no_key)
+    no_value("--add-key --yes without a name", with_key(), "--add-key", "--add-key", "--yes", state=no_key)
+    key_refused("--add-key with an empty name", with_key(), no_name, [], "--add-key", "", "--yes")
+    key_refused("--add-key with a name of spaces", with_key(), no_name, [], "--add-key", "  ", "--yes")
+    no_such_name = "A key's name is up to 64 printable characters."
+    key_refused("--add-key with a name of 65 characters", with_key(), no_such_name, [], "--add-key", "k" * 65,
+                "--yes")
+    key_refused("--add-key with a tab in the name", with_key(), no_such_name, [], "--add-key", "key\tchain", "--yes")
+    sixty_four = "k" * 64
+    case("--add-key with a name of 64 characters", run(with_key(), "--add-key", sixty_four, "--yes"), 0,
+         add_plan(name=sixty_four) + trial_note + opens + REBUILD + added_as(1, sixty_four),
+         enrolled(1) + opening("Token 0", slot=1), with_names(sixty_four),
+         look + [enroll, trial(0), UPDATE] + checked, state=one_key)
+    case("--add-key takes the spaces off the ends of a name, which need not be ASCII",
+         run(with_key(), "--add-key", "  széf 2 ", "--yes"), 0,
+         add_plan(name="széf 2") + trial_note + opens + REBUILD + added_as(1, "széf 2"),
+         enrolled(1) + opening("Token 0", slot=1), with_names("széf 2"),
+         look + [enroll, trial(0), UPDATE] + checked, state=one_key)
+    key_refused("--add-key with the name of another key", with_key(keys=2, names=("12345678", "keychain")),
+                'The key 2 has the name "keychain" already. Give this one another name.', [],
+                state=two_keys, files=with_names("12345678", "keychain"))
+    other_lines = with_key(keys=1)
+    other_lines.files[NAMES] = (key_names("12345678") + "a line without a tab\n"
+                                + f"{credential('7')}\tthe name of a key that is removed\n")
+    case("--add-key keeps the names of the keys that are added, and no other line",
+         run(other_lines, *add, "--yes"), 0,
+         add_plan(already=one_more) + trial_note + opens + REBUILD + added_as(2),
+         enrolled(2) + opening("Token 1", slot=2), with_names("12345678", "keychain"),
+         look + [enroll, trial(1), UPDATE] + checked, state=two_keys)
+    unwritable = "/etc/uconsole-encrypt/key-names cannot be written (Is a directory)."
+    no_names = with_key()
+    no_names.folders = [NAMES + ".new"]
+    case("--add-key tells when the name cannot be saved", run(no_names, *add, "--yes"), 1,
+         add_plan() + trial_note + opens,
+         enrolled(1) + opening("Token 0", slot=1)
+         + "uconsole-encrypt: The key is added as key 1 and opens the system's lock, but without its name, and the "
+         f"initramfs is not rebuilt for it: {unwritable} When that is cleared up, remove the key and add it again: "
+         "sudo uconsole-encrypt --remove-key 1\n", kept, look + [enroll, trial(0)], state=one_key)
 
     user = with_key()
     user.euid = 1000
-    key_refused("--add-key by a user", user, "Run it as root: sudo uconsole-encrypt --add-key", [])
+    key_refused("--add-key by a user", user, "Run it as root: sudo uconsole-encrypt --add-key keychain", [])
+    user_words = with_key()
+    user_words.euid = 1000
+    key_refused("--add-key of a name of two words by a user", user_words,
+                "Run it as root: sudo uconsole-encrypt --add-key 'my key'", [], "--add-key", "my key", "--yes")
     piped = with_key()
     piped.terminal = False
     key_refused("--add-key without a terminal", piped,
@@ -1068,17 +1198,16 @@ system's lock with the key: it asks for the PIN and a touch once more.
     no_token_tool.missing = ["fido2-token"]
     key_refused("--test-key without fido2-tools", no_token_tool,
                 "A security key needs the package fido2-tools. Install with: sudo apt install fido2-tools", [],
-                "--test-key", state={"keyslots": ["0", "1"], "tokens": {"0": key_token("1")}})
+                "--test-key", state=one_key)
     no_enroll_remove = TestSystem().finished(keys=1)
     no_enroll_remove.missing = ["systemd-cryptenroll"]
     key_refused("--remove-key without systemd-cryptsetup", no_enroll_remove,
                 "A security key needs the package systemd-cryptsetup. Install with: sudo apt install "
-                "systemd-cryptsetup", [], "--remove-key", "--yes",
-                state={"keyslots": ["0", "1"], "tokens": {"0": key_token("1")}})
+                "systemd-cryptsetup", [], "--remove-key", "1", "--yes", state=one_key)
     no_enroll_no_key = TestSystem().finished()
-    no_enroll_no_key.missing = ["systemd-cryptenroll", "fido2-token"]
-    case("--remove-key without a security key added needs no package", run(no_enroll_no_key, "--remove-key"), 0,
-         "No security key is added; nothing to remove.\n", "", kept, [], state=no_key)
+    no_enroll_no_key.missing = ["systemd-cryptenroll", "fido2-token", "fido2-assert"]
+    case("--remove-key without a security key added needs no package", run(no_enroll_no_key, "--remove-key", "all"),
+         0, "No security key is added; nothing to remove.\n", "", kept, [], state=no_key)
 
     cannot_list = with_key()
     cannot_list.state["token_tool"] = "cannot list"
@@ -1094,27 +1223,28 @@ system's lock with the key: it asks for the PIN and a touch once more.
     few = ("The key has only 2 PIN tries left, and locks its PIN for good at 0; the right PIN sets them back. "
            "Type yes to go on: ")
     case("--add-key of a key with 2 PIN tries left asks first, with --yes too",
-         run(with_key(tries=2), "--add-key", "--yes", answer="yes\n"), 0,
-         add_plan(tries="2 PIN tries") + few + trial_note + opens + REBUILD + added,
-         enrolled(1) + opening("Token 0", slot=1), kept, look + [enroll, trial(0), UPDATE] + checked, state=one_key)
+         run(with_key(tries=2), *add, "--yes", answer="yes\n"), 0,
+         add_plan(tries="2 PIN tries") + few + trial_note + opens + REBUILD + added_as(1),
+         enrolled(1) + opening("Token 0", slot=1), with_names("keychain"),
+         look + [enroll, trial(0), UPDATE] + checked, state=one_key)
     case("--add-key of a key with 1 PIN try left, answered no",
-         run(with_key(tries=1), "--add-key", answer="no\n"), 1,
+         run(with_key(tries=1), *add, answer="no\n"), 1,
          add_plan(tries="1 PIN try") + few.replace("2 PIN tries", "1 PIN try") + "Nothing changed.\n", "", kept, look,
          state=no_key)
     case("--add-key of a key with 3 PIN tries left asks only whether to add it",
-         run(with_key(tries=3), "--add-key", answer="no\n"), 1,
+         run(with_key(tries=3), *add, answer="no\n"), 1,
          add_plan(tries="3 PIN tries") + "Type yes to add it: Nothing changed.\n", "", kept, look, state=no_key)
 
     failing = with_key()
     failing.state["enroll"] = "fails"
-    case("--add-key when systemd-cryptenroll fails", run(failing, "--add-key", "--yes"), 1, add_plan(),
+    case("--add-key when systemd-cryptenroll fails", run(failing, *add, "--yes"), 1, add_plan(),
          "Token action timeout. (User didn't interact with token quickly enough.)\n"
          "uconsole-encrypt: The key was not added: systemd-cryptenroll ended with code 1; its messages are above. "
          "Nothing changed.\n", kept, look + [enroll], state=no_key)
     slot_only = with_key()
     slot_only.state["enroll"] = "slot only"
     case("--add-key when systemd-cryptenroll leaves a key slot without a token",
-         run(slot_only, "--add-key", "--yes"), 1, add_plan(),
+         run(slot_only, *add, "--yes"), 1, add_plan(),
          "Failed to add FIDO2 JSON token to LUKS2 header: No space left on device\n"
          "uconsole-encrypt: The key was not added: systemd-cryptenroll ended with code 1; its messages are above. "
          "It left the key slot 1 behind; remove it with: sudo systemd-cryptenroll --wipe-slot=1 /dev/mmcblk0p2\n",
@@ -1122,14 +1252,14 @@ system's lock with the key: it asks for the PIN and a touch once more.
     fails_late = with_key()
     fails_late.state["enroll"] = "fails at its end"
     case("--add-key when systemd-cryptenroll fails after it wrote the token",
-         run(fails_late, "--add-key", "--yes"), 1, add_plan(),
+         run(fails_late, *add, "--yes"), 1, add_plan(),
          enrolled(1) + "uconsole-encrypt: The key was not added: systemd-cryptenroll ended with code 1; its messages "
          "are above. It left the key slot 1 behind; remove it with: sudo systemd-cryptenroll --wipe-slot=1 "
          "/dev/mmcblk0p2\n", kept, look + [enroll], state=one_key)
     without_pin = with_key()
     without_pin.state["enroll"] = "without pin"
     case("--add-key removes a key again that would open the system without its PIN",
-         run(without_pin, "--add-key", "--yes"), 1, add_plan(),
+         run(without_pin, *add, "--yes"), 1, add_plan(),
          "Requested to lock with PIN, but FIDO2 device /dev/hidraw2 does not support it, disabling.\n" + enrolled(1)
          + "uconsole-encrypt: The key was added so that it would open the system without its PIN or without a "
          "touch, which leaves the system to whoever holds the key; it was removed again. Nothing changed.\n",
@@ -1138,7 +1268,7 @@ system's lock with the key: it asks for the PIN and a touch once more.
     without_touch = with_key()
     without_touch.state["enroll"] = "without touch"
     case("--add-key removes a key again that would open the system without a touch",
-         run(without_touch, "--add-key", "--yes"), 1, add_plan(),
+         run(without_touch, *add, "--yes"), 1, add_plan(),
          enrolled(1) + "uconsole-encrypt: The key was added so that it would open the system without its PIN or "
          "without a touch, which leaves the system to whoever holds the key; it was removed again. Nothing "
          "changed.\n", kept, look + [enroll, f"systemd-cryptenroll --wipe-slot=1 {device}"], state=no_key)
@@ -1149,9 +1279,9 @@ system's lock with the key: it asks for the PIN and a touch once more.
     tpm_and_key = with_key()
     tpm_and_key.state["keyslots"] = ["0", "1"]
     tpm_and_key.state["tokens"] = {"0": {"type": "systemd-tpm2", "keyslots": ["1"]}}
-    case("--add-key next to a token that is no security key's", run(tpm_and_key, "--add-key", "--yes"), 0,
-         add_plan() + trial_note + opens + REBUILD + added, enrolled(2) + opening("Token 1", slot=2), kept,
-         look + [enroll, trial(1), UPDATE] + checked,
+    case("--add-key next to a token that is no security key's", run(tpm_and_key, *add, "--yes"), 0,
+         add_plan() + trial_note + opens + REBUILD + added_as(2), enrolled(2) + opening("Token 1", slot=2),
+         dict(kept, **{NAMES: f"{credential('2')}\tkeychain\n"}), look + [enroll, trial(1), UPDATE] + checked,
          state={"keyslots": ["0", "1", "2"],
                 "tokens": {"0": {"type": "systemd-tpm2", "keyslots": ["1"]}, "1": key_token("2")}})
 
@@ -1159,14 +1289,14 @@ system's lock with the key: it asks for the PIN and a touch once more.
              "The key has 7 PIN tries left. Type yes to try again; anything else removes the key again: ")
     retried = with_key()
     retried.state["trial"] = [False, True]
-    case("--add-key tries the trial again after a wrong PIN", run(retried, "--add-key", "--yes", answer="yes\n"), 0,
-         add_plan() + trial_note + again + opens + REBUILD + added,
-         enrolled(1) + opening("Token 0") + opening("Token 0", slot=1), kept,
+    case("--add-key tries the trial again after a wrong PIN", run(retried, *add, "--yes", answer="yes\n"), 0,
+         add_plan() + trial_note + again + opens + REBUILD + added_as(1),
+         enrolled(1) + opening("Token 0") + opening("Token 0", slot=1), with_names("keychain"),
          look + [enroll, trial(0), "fido2-token -I /dev/hidraw2", trial(0), UPDATE] + checked, state=one_key)
     given_up = with_key()
     given_up.state["trial"] = [False]
     case("--add-key removes the key again when its trial is given up",
-         run(given_up, "--add-key", "--yes", answer="\n"), 1, add_plan() + trial_note + again,
+         run(given_up, *add, "--yes", answer="\n"), 1, add_plan() + trial_note + again,
          enrolled(1) + opening("Token 0") + "uconsole-encrypt: The key was removed again. Nothing changed.\n", kept,
          look + [enroll, trial(0), "fido2-token -I /dev/hidraw2", f"systemd-cryptenroll --wipe-slot=1 {device}"],
          state=no_key)
@@ -1175,30 +1305,148 @@ system's lock with the key: it asks for the PIN and a touch once more.
     stays.state["trial"] = [False]
     stays.state["wipe_leaves"] = True
     case("--add-key tells when the key it added cannot be removed again",
-         run(stays, "--add-key", "--yes", answer="no\n"), 1,
-         add_plan(already="\nThe system has 1 security key already; this one comes on top.") + trial_note + again,
+         run(stays, *add, "--yes", answer="no\n"), 1,
+         add_plan(already=one_more) + trial_note + again,
          enrolled(2) + opening("Token 1") + "uconsole-encrypt: The key that was just added is still in the header "
          "of /dev/mmcblk0p2. Remove it with: sudo systemd-cryptenroll --wipe-slot=2 /dev/mmcblk0p2\n", kept,
          look + [enroll, trial(1), "fido2-token -I /dev/hidraw2", f"systemd-cryptenroll --wipe-slot=2 {device}"],
-         state={"keyslots": ["0", "1", "2"], "tokens": {"0": key_token("1"), "1": key_token("2")}})
+         state=two_keys)
     no_plugin = with_key()
     no_plugin.state["initramfs_lacks"] = ["plugin", "key-setup"]
     case("--add-key tells when the rebuilt initramfs cannot use the key",
-         run(no_plugin, "--add-key", "--yes"), 1, add_plan() + trial_note + opens + REBUILD,
+         run(no_plugin, *add, "--yes"), 1, add_plan() + trial_note + opens + REBUILD,
          enrolled(1) + opening("Token 0", slot=1)
          + "uconsole-encrypt: The key is added, but the next start asks for the passphrase and not for the security "
          "key: /boot/firmware/initramfs8 lacks the security key's setup, cryptsetup's plugin for security keys "
-         "(libcryptsetup-token-systemd-fido2.so). Find out why with: sudo uconsole-check\n", kept,
+         "(libcryptsetup-token-systemd-fido2.so). Find out why with: sudo uconsole-check\n", with_names("keychain"),
          look + [enroll, trial(0), UPDATE] + checked, state=one_key)
     no_rebuild = with_key()
     no_rebuild.state["update_fails"] = True
-    case("--add-key tells when the initramfs cannot be rebuilt", run(no_rebuild, "--add-key", "--yes"), 1,
+    case("--add-key tells when the initramfs cannot be rebuilt", run(no_rebuild, *add, "--yes"), 1,
          add_plan() + trial_note + opens + REBUILD,
          enrolled(1) + opening("Token 0", slot=1)
          + "uconsole-encrypt: The key is added, but a start cannot ask for it yet, and asks for the passphrase: "
          "Rebuilding the initramfs failed: update-initramfs -u -k all ended with code 1:\nE: the hook failed\n"
-         "When that is cleared up, run: sudo update-initramfs -u -k all\n", kept, look + [enroll, trial(0), UPDATE],
-         state=one_key)
+         "When that is cleared up, run: sudo update-initramfs -u -k all\n", with_names("keychain"),
+         look + [enroll, trial(0), UPDATE], state=one_key)
+
+    # --list-keys, which changes nothing: the keys by their key slots,
+    # with their names, and the one that is plugged in, which is asked
+    # without its PIN.
+    def asked(number, key="/dev/hidraw2"):
+        return f"fido2-assert -G -t up=false {key} <the credential of token {number}>"
+
+    one_listed = ("1 security key unlocks the uConsole's encrypted system, /dev/mmcblk0p2, with the key's PIN and a "
+                  "touch:\n")
+    two_listed = ("2 security keys unlock the uConsole's encrypted system, /dev/mmcblk0p2, with the key's PIN and a "
+                  "touch:\n")
+    three_listed = ("3 security keys unlock the uConsole's encrypted system, /dev/mmcblk0p2, with the key's PIN and "
+                    "a touch:\n")
+    three_names = ("12345678", "keychain", None)
+    three_lines = "  key 1  12345678\n  key 2  keychain\n  key 3  (no name)\n"
+    key_product = "Yubico YubiKey OTP+FIDO+CCID"
+    case("--list-keys", run(with_key(keys=3, names=three_names, holds=["1"]), "--list-keys"), 0,
+         three_listed + "  key 1  12345678\n  key 2  keychain   plugged in now\n  key 3  (no name)\n", "",
+         with_names(*three_names), ["fido2-token -L", asked(0), asked(1), asked(2)], state=three_keys)
+    case("--list-keys of a key without a name that is plugged in", run(with_key(keys=1), "--list-keys"), 0,
+         one_listed + "  key 1  (no name)  plugged in now\n", "", kept, ["fido2-token -L", asked(0)], state=one_key)
+    case("--list-keys without a security key plugged in",
+         run(TestSystem().finished(keys=3, names=three_names), "--list-keys"), 0,
+         three_listed + three_lines + "No security key is plugged in now.\n", "", with_names(*three_names),
+         ["fido2-token -L"], state=three_keys)
+    case("--list-keys with a security key plugged in that is not added",
+         run(with_key(keys=3, names=three_names, holds=[]), "--list-keys"), 0,
+         three_listed + three_lines + f"The security key plugged in now, {key_product} (/dev/hidraw2), is none of "
+         "them.\n", "", with_names(*three_names), ["fido2-token -L", asked(0), asked(1), asked(2)], state=three_keys)
+    case("--list-keys with a security key that does not tell whether it holds a credential",
+         run(with_key(keys=1, refuses="FIDO_ERR_PIN_REQUIRED"), "--list-keys"), 0,
+         one_listed + "  key 1  (no name)\n" + f"The security key plugged in now, {key_product} (/dev/hidraw2), does "
+         "not tell whether it is one of them: fido2-assert: fido_dev_get_assert: FIDO_ERR_PIN_REQUIRED\n", "", kept,
+         ["fido2-token -L", asked(0)], state=one_key)
+    case("--list-keys with a security key that fido2-assert fails for without a word",
+         run(with_key(keys=1, refuses=""), "--list-keys"), 0,
+         one_listed + "  key 1  (no name)\n" + f"The security key plugged in now, {key_product} (/dev/hidraw2), does "
+         "not tell whether it is one of them: fido2-assert ended with code 3\n", "", kept,
+         ["fido2-token -L", asked(0)], state=one_key)
+    both_plugged = TestSystem().finished(keys=3, names=three_names)
+    both_plugged.state["keys"] = [security_key(holds=["0"]), security_key(device="/dev/hidraw4", holds=["2"])]
+    case("--list-keys with two security keys plugged in", run(both_plugged, "--list-keys"), 0,
+         three_listed + "  key 1  12345678   plugged in now\n  key 2  keychain\n  key 3  (no name)  plugged in now\n",
+         "", with_names(*three_names),
+         ["fido2-token -L", asked(0), asked(1), asked(2)] + [asked(n, "/dev/hidraw4") for n in (0, 1, 2)],
+         state=three_keys)
+    one_of_two = TestSystem().finished(keys=3, names=three_names)
+    one_of_two.state["keys"] = [security_key(holds=["0"]), security_key(device="/dev/hidraw4", holds=[])]
+    case("--list-keys with two security keys plugged in, one of them not added", run(one_of_two, "--list-keys"), 0,
+         three_listed + "  key 1  12345678   plugged in now\n  key 2  keychain\n  key 3  (no name)\n"
+         + f"The security key plugged in now, {key_product} (/dev/hidraw4), is none of them.\n", "",
+         with_names(*three_names),
+         ["fido2-token -L", asked(0), asked(1), asked(2)] + [asked(n, "/dev/hidraw4") for n in (0, 1, 2)],
+         state=three_keys)
+    case("--list-keys of a security key that is added twice",
+         run(with_key(keys=2, names=("first", "second")), "--list-keys"), 0,
+         two_listed + "  key 1  first   plugged in now\n  key 2  second  plugged in now\n", "",
+         with_names("first", "second"), ["fido2-token -L", asked(0), asked(1)], state=two_keys)
+    by_slot = TestSystem().finished()
+    by_slot.state["keyslots"] = ["0", "2", "10"]
+    by_slot.state["tokens"] = {"0": key_token("10"), "1": key_token("2")}
+    by_slot.state["keys"] = [security_key(holds=["0"])]
+    by_slot.files[NAMES] = f"{credential('10')}\ttenth\n{credential('2')}\tsecond\n"
+    case("--list-keys lists the keys by their key slots, as numbers", run(by_slot, "--list-keys"), 0,
+         two_listed + "  key 2   second\n  key 10  tenth   plugged in now\n", "",
+         dict(kept, **{NAMES: f"{credential('10')}\ttenth\n{credential('2')}\tsecond\n"}),
+         ["fido2-token -L", asked(1), asked(0)], state={"keyslots": ["0", "2", "10"],
+                                                         "tokens": {"0": key_token("10"), "1": key_token("2")}})
+    tpm_next = TestSystem().finished()
+    tpm_next.state["keyslots"] = ["0", "1", "2"]
+    tpm_next.state["tokens"] = {"0": {"type": "systemd-tpm2", "keyslots": ["1"]}, "1": key_token("2")}
+    tpm_next.state["keys"] = [security_key()]
+    case("--list-keys next to a token that is no security key's", run(tpm_next, "--list-keys"), 0,
+         one_listed + "  key 2  (no name)  plugged in now\n", "", kept, ["fido2-token -L", asked(1)],
+         state={"keyslots": ["0", "1", "2"],
+                "tokens": {"0": {"type": "systemd-tpm2", "keyslots": ["1"]}, "1": key_token("2")}})
+    more_lines = TestSystem().finished(keys=2)
+    more_lines.files[NAMES] = ("a line without a tab\n" + key_names(None, "keychain")
+                               + f"{credential('7')}\tthe name of a key that is removed\n")
+    case("--list-keys takes the names of the keys that are added from the file, and leaves the file as it is",
+         run(more_lines, "--list-keys"), 0,
+         two_listed + "  key 1  (no name)\n  key 2  keychain\n" + "No security key is plugged in now.\n", "",
+         dict(kept, **{NAMES: "a line without a tab\n" + key_names(None, "keychain")
+                       + f"{credential('7')}\tthe name of a key that is removed\n"}), ["fido2-token -L"],
+         state=two_keys)
+    no_text = TestSystem().finished(keys=1)
+    no_text.state["tokens"]["0"]["fido2-credential"] = ["no", "text"]
+    no_text.files[NAMES] = key_names("keychain")
+    case("--list-keys of a token whose credential is no text", run(no_text, "--list-keys"), 0,
+         one_listed + "  key 1  (no name)\n" + "No security key is plugged in now.\n", "", with_names("keychain"),
+         ["fido2-token -L"])
+    for tool in ("fido2-token", "fido2-assert"):
+        no_tool = with_key(keys=1)
+        no_tool.missing = [tool]
+        case(f"--list-keys without {tool}", run(no_tool, "--list-keys"), 0,
+             one_listed + "  key 1  (no name)\n" + "Which of them is plugged in now is not told: A security key "
+             "needs the package fido2-tools. Install with: sudo apt install fido2-tools\n", "", kept, [],
+             state=one_key)
+    list_fails = with_key(keys=1)
+    list_fails.state["token_tool"] = "cannot list"
+    case("--list-keys when fido2-token cannot list the keys", run(list_fails, "--list-keys"), 0,
+         one_listed + "  key 1  (no name)\n" + "Which of them is plugged in now is not told: Looking for a security "
+         "key failed: fido2-token -L ended with code 1:\nfido2-token: fido_dev_info_manifest: FIDO_ERR_INTERNAL "
+         "(0x7f)\n", "", kept, ["fido2-token -L"], state=one_key)
+    case("--list-keys without a security key added", run(with_key(), "--list-keys"), 0,
+         "No security key is added; the passphrase alone unlocks the system. Add a FIDO2 key with: "
+         "sudo uconsole-encrypt --add-key NAME\n", "", kept, [], state=no_key)
+    user_list = with_key(keys=1)
+    user_list.euid = 1000
+    key_refused("--list-keys by a user", user_list, "Run it as root: sudo uconsole-encrypt --list-keys", [],
+                "--list-keys", state=one_key)
+    key_refused("--list-keys on a system that is not encrypted", TestSystem(),
+                "The system is not encrypted; a security key unlocks an encrypted system. Encrypt it first with: "
+                "sudo uconsole-encrypt --start", [], "--list-keys", files=plain_files())
+    luks1_list = with_key()
+    luks1_list.state["luks1"] = True
+    key_refused("--list-keys on a system whose header is not LUKS2", luks1_list,
+                "The LUKS2 header of /dev/mmcblk0p2 cannot be read.", [], "--list-keys")
 
     # --test-key, which asks for the PIN and gives it to one token at a time.
     def of_token(number):
@@ -1211,8 +1459,8 @@ system's lock with the key: it asks for the PIN and a touch once more.
 
     tested = run(with_key(keys=1, tries=6), "--test-key", answer=right_pin)
     case("--test-key", tested, 0,
-         has.format("6 PIN tries") + asks + "The key opens the system's lock. The key has 8 PIN tries left.\n", "",
-         kept, look + [of_token(0), tries_now], state=one_key)
+         has.format("6 PIN tries") + asks + "The key opens the system's lock: it is key 1. The key has 8 PIN tries "
+         "left.\n", "", kept, look + [of_token(0), tries_now], state=one_key)
     tested = run(with_key(keys=1), "--test-key", answer=other_pin)
     case("--test-key with a PIN that is not the key's", tested, 1, has.format("8 PIN tries") + asks,
          "uconsole-encrypt: That PIN is not the key's. The key has 7 PIN tries left.\n", kept,
@@ -1222,13 +1470,22 @@ system's lock with the key: it asks for the PIN and a touch once more.
     case("--test-key of a key that is added twice, with a PIN that is not the key's: no second token gets it",
          tested, 1, has.format("8 PIN tries") + asks,
          "uconsole-encrypt: That PIN is not the key's. The key has 7 PIN tries left.\n", kept,
-         look + [of_token(0), tries_now], state=two_keys_added)
+         look + [of_token(0), tries_now], state=two_keys)
     expect_tries("the tries of that key afterwards", tested, 7)
-    second = with_key(keys=2, holds=["1"])
+    second = with_key(keys=2, names=("12345678", "keychain"), holds=["1"])
     tested = run(second, "--test-key", answer=right_pin)
-    case("--test-key of the second of two keys goes on to its token", tested, 0,
-         has.format("8 PIN tries") + asks + "The key opens the system's lock. The key has 8 PIN tries left.\n", "",
-         kept, look + [of_token(0), tries_now, of_token(1), tries_now], state=two_keys_added)
+    case("--test-key of the second of two keys goes on to its token, and tells its number and name", tested, 0,
+         has.format("8 PIN tries") + asks + "The key opens the system's lock: it is key 2, \"keychain\". The key has "
+         "8 PIN tries left.\n", "", with_names("12345678", "keychain"),
+         look + [of_token(0), tries_now, of_token(1), tries_now], state=two_keys)
+    slot_order = with_key(holds=["0"])
+    slot_order.state["keyslots"] = ["0", "1", "2"]
+    slot_order.state["tokens"] = {"0": key_token("2"), "1": key_token("1")}
+    case("--test-key tries the keys by their key slots, and tells the key's number, which is its key slot's",
+         run(slot_order, "--test-key", answer=right_pin), 0,
+         has.format("8 PIN tries") + asks + "The key opens the system's lock: it is key 2. The key has 8 PIN tries "
+         "left.\n", "", kept, look + [of_token(1), tries_now, of_token(0), tries_now],
+         state={"keyslots": ["0", "1", "2"], "tokens": {"0": key_token("2"), "1": key_token("1")}})
     stranger = with_key(keys=1, holds=[])
     case("--test-key of a key that is not added", run(stranger, "--test-key", answer=right_pin), 1,
          has.format("8 PIN tries") + asks,
@@ -1252,10 +1509,10 @@ system's lock with the key: it asks for the PIN and a touch once more.
          has.format("2 PIN tries") + few + "Nothing tried.\n", "", kept, look, state=one_key)
     case("--test-key of a key with 2 PIN tries left, answered yes",
          run(with_key(keys=1, tries=2), "--test-key", answer="yes\n" + right_pin), 0,
-         has.format("2 PIN tries") + few + asks + "The key opens the system's lock. The key has 8 PIN tries left.\n",
-         "", kept, look + [of_token(0), tries_now], state=one_key)
+         has.format("2 PIN tries") + few + asks + "The key opens the system's lock: it is key 1. The key has 8 PIN "
+         "tries left.\n", "", kept, look + [of_token(0), tries_now], state=one_key)
     key_refused("--test-key without a security key added", with_key(),
-                "No security key is added. Add the one plugged in with: sudo uconsole-encrypt --add-key", [],
+                "No security key is added. Add the one plugged in with: sudo uconsole-encrypt --add-key NAME", [],
                 "--test-key")
     key_refused("--test-key without a security key plugged in", TestSystem().finished(keys=1),
                 "No security key is plugged in. Plug it into the uConsole, and run this again.", ["fido2-token -L"],
@@ -1270,56 +1527,180 @@ system's lock with the key: it asks for the PIN and a touch once more.
     key_refused("--test-key by a user", user_test, "Run it as root: sudo uconsole-encrypt --test-key", [],
                 "--test-key", state=one_key)
 
-    # --remove-key, which needs no key.
-    def remove_plan(which):
+    # --remove-key, which needs no key: of one key by its number, which is
+    # a security key's and no other key slot's, or of every key for "all".
+    alone = "From then on the passphrase alone unlocks the system: make sure that you\nknow it."
+    one_stays = "The passphrase keeps unlocking the system, and so does the other security key."
+    two_stay = "The passphrase keeps unlocking the system, and so do the other 2 security keys."
+
+    def remove_plan(which, stays=alone):
         return f"""uconsole-encrypt removes {which} from the uConsole's encrypted system,
 /dev/mmcblk0p2.
 
-From then on the passphrase alone unlocks the system: make sure that you
-know it.
+{stays}
 
 """
 
-    wipe = f"systemd-cryptenroll --wipe-slot=fido2 {device}"
+    def wipe(slots):
+        return f"systemd-cryptenroll --wipe-slot={slots} {device}"
+
     removed = "Removed. The passphrase alone unlocks the system now.\n"
-    case("--remove-key", run(TestSystem().finished(keys=1), "--remove-key", answer="yes\n"), 0,
-         remove_plan("the security key") + "Type yes to remove it: " + REBUILD + removed, "", kept, [wipe, UPDATE],
+    removed_one_stays = "Removed. The passphrase unlocks the system as before, and so does the other security key.\n"
+    removed_two_stay = "Removed. The passphrase unlocks the system as before, and so do the other 2 security keys.\n"
+    second_gone = {"keyslots": ["0", "1", "3"], "tokens": {"0": key_token("1"), "2": key_token("3")}}
+    first_gone = {"keyslots": ["0", "2"], "tokens": {"1": key_token("2")}}
+    all_named = ("12345678", "keychain", "safe")
+    case("--remove-key of one of three security keys",
+         run(TestSystem().finished(keys=3, names=all_named), "--remove-key", "2", answer="yes\n"), 0,
+         remove_plan('the security key 2, "keychain",', two_stay) + "Type yes to remove it: " + removed_two_stay, "",
+         with_names("12345678", None, "safe"), [wipe("2")], modes={NAMES: 0o600}, state=second_gone)
+    case("--remove-key --yes of a security key without a name",
+         run(TestSystem().finished(keys=2), "--remove-key", "1", "--yes"), 0,
+         remove_plan("the security key 1", one_stays) + removed_one_stays, "", kept, [wipe("1")], state=first_gone)
+    case("--remove-key of the only security key",
+         run(TestSystem().finished(keys=1, names=("keychain",)), "--remove-key", "1", "--yes"), 0,
+         remove_plan('the security key 1, "keychain",') + REBUILD + removed, "", kept, [wipe("1"), UPDATE],
          state=no_key)
-    case("--remove-key --yes of two security keys", run(TestSystem().finished(keys=2), "--remove-key", "--yes"), 0,
-         remove_plan("the 2 security keys") + REBUILD + removed, "", kept, [wipe, UPDATE], state=no_key)
-    two_keys = {"keyslots": ["0", "1", "2"], "tokens": {"0": key_token("1"), "1": key_token("2")}}
-    case("--remove-key answered no", run(TestSystem().finished(keys=2), "--remove-key", answer="no\n"), 1,
-         remove_plan("the 2 security keys") + "Type yes to remove them: Nothing changed.\n", "", kept, [],
-         state=two_keys)
-    case("--remove-key without a security key added", run(TestSystem().finished(), "--remove-key"), 0,
-         "No security key is added; nothing to remove.\n", "", kept, [], state=no_key)
+    case("--remove-key answered no",
+         run(TestSystem().finished(keys=3, names=all_named), "--remove-key", "2", answer="no\n"), 1,
+         remove_plan('the security key 2, "keychain",', two_stay) + "Type yes to remove it: Nothing changed.\n", "",
+         with_names(*all_named), [], state=three_keys)
+    ten = TestSystem().finished()
+    ten.state["keyslots"] = ["0", "2", "10"]
+    ten.state["tokens"] = {"0": key_token("10"), "1": key_token("2")}
+    ten.files[NAMES] = f"{credential('10')}\ttenth\n{credential('2')}\tsecond\n"
+    case("--remove-key of the key of a key slot with two digits",
+         run(ten, "--remove-key", "10", "--yes"), 0,
+         remove_plan('the security key 10, "tenth",', one_stays) + removed_one_stays, "",
+         dict(kept, **{NAMES: f"{credential('2')}\tsecond\n"}), [wipe("10")],
+         state={"keyslots": ["0", "2"], "tokens": {"1": key_token("2")}})
+
+    which_key = ("Tell which security key to remove: its number in the list of sudo uconsole-encrypt --list-keys, or "
+                 "all for every one. For example: sudo uconsole-encrypt --remove-key 1")
+    no_value("--remove-key without a number", TestSystem().finished(keys=2), "--remove-key", "--remove-key",
+             state=two_keys)
+    no_value("--remove-key --yes without a number", TestSystem().finished(keys=2), "--remove-key", "--remove-key",
+             "--yes", state=two_keys)
+    for word, said in (("", "with an empty number"), ("first", "with a word"), ("1,2", "with two numbers"),
+                       ("-1", "with a number below 0"), ("ALL", "with ALL")):
+        key_refused(f"--remove-key {said}", TestSystem().finished(keys=2), which_key, [], "--remove-key", word,
+                    "--yes", state=two_keys)
+
+    def no_such_key(number):
+        return f"No security key has the number {number}. The keys and their numbers: sudo uconsole-encrypt --list-keys"
+
+    key_refused("--remove-key of the passphrase's key slot", TestSystem().finished(keys=2), no_such_key(0), [],
+                "--remove-key", "0", "--yes", state=two_keys)
+    key_refused("--remove-key of a number that no key slot has", TestSystem().finished(keys=2), no_such_key(7), [],
+                "--remove-key", "7", "--yes", state=two_keys)
+    key_refused("--remove-key of a number written in another way", TestSystem().finished(keys=2), no_such_key("01"),
+                [], "--remove-key", "01", "--yes", state=two_keys)
+    ten_again = TestSystem().finished()
+    ten_again.state["keyslots"] = ["0", "2", "10"]
+    ten_again.state["tokens"] = {"0": key_token("10"), "1": key_token("2")}
+    key_refused("--remove-key of a number that is a part of a key's number", ten_again, no_such_key(1), [],
+                "--remove-key", "1", "--yes",
+                state={"keyslots": ["0", "2", "10"], "tokens": {"0": key_token("10"), "1": key_token("2")}})
+    tpm_slot = TestSystem().finished()
+    tpm_slot.state["keyslots"] = ["0", "1", "2"]
+    tpm_slot.state["tokens"] = {"0": {"type": "systemd-tpm2", "keyslots": ["1"]}, "1": key_token("2")}
+    key_refused("--remove-key of the key slot of a token that is no security key's", tpm_slot, no_such_key(1), [],
+                "--remove-key", "1", "--yes",
+                state={"keyslots": ["0", "1", "2"],
+                       "tokens": {"0": {"type": "systemd-tpm2", "keyslots": ["1"]}, "1": key_token("2")}})
+    case("--remove-key all next to a token that is no security key's",
+         run(tpm_slot, "--remove-key", "all", "--yes"), 0, remove_plan("the security key") + REBUILD + removed, "",
+         kept, [wipe("fido2"), UPDATE],
+         state={"keyslots": ["0", "1"], "tokens": {"0": {"type": "systemd-tpm2", "keyslots": ["1"]}}})
+
+    case("--remove-key all", run(TestSystem().finished(keys=1, names=("keychain",)), "--remove-key", "all",
+                                 answer="yes\n"), 0,
+         remove_plan("the security key") + "Type yes to remove it: " + REBUILD + removed, "", kept,
+         [wipe("fido2"), UPDATE], state=no_key)
+    case("--remove-key all --yes of three security keys",
+         run(TestSystem().finished(keys=3, names=all_named), "--remove-key", "all", "--yes"), 0,
+         remove_plan("the 3 security keys") + REBUILD + removed, "", kept, [wipe("fido2"), UPDATE], state=no_key)
+    case("--remove-key all answered no",
+         run(TestSystem().finished(keys=2, names=("12345678", "keychain")), "--remove-key", "all", answer="no\n"), 1,
+         remove_plan("the 2 security keys") + "Type yes to remove them: Nothing changed.\n", "",
+         with_names("12345678", "keychain"), [], state=two_keys)
+    for which in ("all", "1"):
+        case(f"--remove-key {which} without a security key added",
+             run(TestSystem().finished(), "--remove-key", which), 0, "No security key is added; nothing to remove.\n",
+             "", kept, [], state=no_key)
     last_slot = TestSystem().finished(keys=1)
     last_slot.state["wipe_fails"] = True
-    case("--remove-key when systemd-cryptenroll refuses", run(last_slot, "--remove-key", "--yes"), 1,
-         remove_plan("the security key"),
-         "uconsole-encrypt: Removing the security key failed: systemd-cryptenroll --wipe-slot=fido2 /dev/mmcblk0p2 "
+    case("--remove-key when systemd-cryptenroll refuses", run(last_slot, "--remove-key", "1", "--yes"), 1,
+         remove_plan("the security key 1"),
+         "uconsole-encrypt: Removing the security key failed: systemd-cryptenroll --wipe-slot=1 /dev/mmcblk0p2 "
          "ended with code 1:\nWipe operation would leave no valid slots around, can't allow that, sorry.\n", kept,
-         [wipe], state=one_key)
-    leaves = TestSystem().finished(keys=2)
+         [wipe("1")], state=one_key)
+
+    def not_as_it_was(holds, was_to_hold):
+        return (f"uconsole-encrypt: After systemd-cryptenroll the header of /dev/mmcblk0p2 is not as it was to be: "
+                f"it holds {holds}, and was to hold {was_to_hold}. Make sure before a restart that the passphrase "
+                "unlocks the system: sudo cryptsetup open --test-passphrase /dev/mmcblk0p2\n")
+
+    leaves = TestSystem().finished(keys=2, names=("12345678", "keychain"))
     leaves.state["wipe_leaves"] = True
-    case("--remove-key tells when systemd-cryptenroll left the security keys", run(leaves, "--remove-key", "--yes"),
-         1, remove_plan("the 2 security keys"),
-         "uconsole-encrypt: systemd-cryptenroll left 2 of the 2 security keys in the header of /dev/mmcblk0p2.\n",
-         kept, [wipe], state=two_keys)
-    stale = TestSystem().finished(keys=1)
+    case("--remove-key tells when systemd-cryptenroll left the security key", run(leaves, "--remove-key", "1", "--yes"),
+         1, remove_plan('the security key 1, "12345678",', one_stays),
+         not_as_it_was("the key slots 0, 1, 2 and the tokens 0, 1", "the key slots 0, 2 and the tokens 1"),
+         with_names("12345678", "keychain"), [wipe("1")], state=two_keys)
+    leaves_all = TestSystem().finished(keys=2)
+    leaves_all.state["wipe_leaves"] = True
+    case("--remove-key all tells when systemd-cryptenroll left the security keys",
+         run(leaves_all, "--remove-key", "all", "--yes"), 1, remove_plan("the 2 security keys"),
+         not_as_it_was("the key slots 0, 1, 2 and the tokens 0, 1", "the key slots 0 and the tokens none"), kept,
+         [wipe("fido2")], state=two_keys)
+    takes_more = TestSystem().finished(keys=2)
+    takes_more.state["wipe_also"] = ["0"]
+    case("--remove-key tells when systemd-cryptenroll removed another key slot as well",
+         run(takes_more, "--remove-key", "1", "--yes"), 1, remove_plan("the security key 1", one_stays),
+         not_as_it_was("the key slots 2 and the tokens 1", "the key slots 0, 2 and the tokens 1"), kept, [wipe("1")],
+         state={"keyslots": ["2"], "tokens": {"1": key_token("2")}})
+    drops_token = TestSystem().finished(keys=2)
+    drops_token.state["wipe_drops_token"] = "1"
+    case("--remove-key tells when systemd-cryptenroll removed another token as well",
+         run(drops_token, "--remove-key", "1", "--yes"), 1, remove_plan("the security key 1", one_stays),
+         not_as_it_was("the key slots 0, 2 and the tokens none", "the key slots 0, 2 and the tokens 1"), kept,
+         [wipe("1")], state={"keyslots": ["0", "2"], "tokens": {}})
+    ten_stays = TestSystem().finished()
+    ten_stays.state["keyslots"] = ["0", "2", "10"]
+    ten_stays.state["tokens"] = {"0": key_token("10"), "1": key_token("2")}
+    ten_stays.state["wipe_leaves"] = True
+    case("--remove-key tells the key slots and tokens of such a header in the order of their numbers",
+         run(ten_stays, "--remove-key", "10", "--yes"), 1, remove_plan("the security key 10", one_stays),
+         not_as_it_was("the key slots 0, 2, 10 and the tokens 0, 1", "the key slots 0, 2 and the tokens 1"), kept,
+         [wipe("10")], state={"keyslots": ["0", "2", "10"], "tokens": {"0": key_token("10"), "1": key_token("2")}})
+    two_slots = TestSystem().finished()
+    two_slots.state["keyslots"] = ["0", "2", "10"]
+    two_slots.state["tokens"] = {"0": dict(key_token("10"), keyslots=["10", "2"])}
+    case("--remove-key of a security key whose token has two key slots removes both",
+         run(two_slots, "--remove-key", "2", "--yes"), 0, remove_plan("the security key 10,2") + REBUILD + removed,
+         "", kept, [wipe("2,10"), UPDATE], state=no_key)
+    names_stay = TestSystem().finished(keys=2, names=("12345678", "keychain"))
+    names_stay.folders = [NAMES + ".new"]
+    case("--remove-key tells when the names cannot be saved", run(names_stay, "--remove-key", "1", "--yes"), 1,
+         remove_plan('the security key 1, "12345678",', one_stays),
+         "uconsole-encrypt: Removed from the header of /dev/mmcblk0p2, but not from the names of the keys: "
+         f"{unwritable}\n", with_names("12345678", "keychain"), [wipe("1")], state=first_gone)
+    stale = TestSystem().finished(keys=1, names=("keychain",))
     stale.state["update_fails"] = True
-    case("--remove-key when the initramfs cannot be rebuilt", run(stale, "--remove-key", "--yes"), 1,
-         remove_plan("the security key") + REBUILD,
+    case("--remove-key when the initramfs cannot be rebuilt", run(stale, "--remove-key", "1", "--yes"), 1,
+         remove_plan('the security key 1, "keychain",') + REBUILD,
          "uconsole-encrypt: Removed: the passphrase alone unlocks the system now. Rebuilding the initramfs failed: "
          "update-initramfs -u -k all ended with code 1:\nE: the hook failed\nThe initramfs still holds what a "
-         "start with a security key needs, which does nothing now.\n", kept, [wipe, UPDATE], state=no_key)
-    user_remove = TestSystem().finished(keys=1)
-    user_remove.euid = 1000
-    key_refused("--remove-key by a user", user_remove, "Run it as root: sudo uconsole-encrypt --remove-key", [],
-                "--remove-key", state=one_key)
+         "start with a security key needs, which does nothing now.\n", kept, [wipe("1"), UPDATE], state=no_key)
+    for which in ("1", "all"):
+        user_remove = TestSystem().finished(keys=1)
+        user_remove.euid = 1000
+        key_refused(f"--remove-key {which} by a user", user_remove,
+                    f"Run it as root: sudo uconsole-encrypt --remove-key {which}", [], "--remove-key", which,
+                    state=one_key)
     key_refused("--remove-key on a system that is not encrypted", TestSystem(),
                 "The system is not encrypted; a security key unlocks an encrypted system. Encrypt it first with: "
-                "sudo uconsole-encrypt --start", [], "--remove-key", files=plain_files())
+                "sudo uconsole-encrypt --start", [], "--remove-key", "1", files=plain_files())
 
     # --key-setup, which the initramfs hook asks at every build.
     case("--key-setup on a system that is not encrypted", run(TestSystem(), "--key-setup"), 0, "", "", plain_files(),

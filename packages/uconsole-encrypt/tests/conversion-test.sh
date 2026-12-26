@@ -816,6 +816,22 @@ expect "the question" "$(passphrase_question)" "$(question 1)"
 rm -f "$WORK/request"
 echo "PASS"
 
+echo "== with a token removed from between two others, the key of the token after the gap opens the device"
+printf 'first secret' | cryptsetup luksKillSlot --batch-mode --key-file=- "$PART" 2 ||
+	fail "cryptsetup could not remove the key slot 2"
+cryptsetup token remove --token-id 1 "$PART" || fail "cryptsetup could not remove the token 1"
+expect "the tokens of security keys that are left" "0 2" \
+	"$(cryptsetup luksDump "$PART" | sed -n 's/^ *\([0-9][0-9]*\): systemd-fido2$/\1/p' | tr '\n' ' ' | sed 's/ $//')"
+reset_keys
+rm "$WORK/keys/a/plugged"
+run_script "pin-secret-2"
+check_opened "$opened_with_key"
+expect "questions asked" 1 "$(prompts)"
+expect "the question" "$(pin_question 8)" "$(question 1)"
+expect "PINs that reached the key plugged in" 1 "$(attempts b)"
+expect "PINs that reached the other key" 0 "$(attempts a)"
+echo "PASS"
+
 echo "== a security key's setup for a partition that holds an unencrypted filesystem changes nothing"
 make_disk 300
 rm -f "$WORK/request"

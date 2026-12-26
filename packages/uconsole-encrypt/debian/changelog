@@ -1,12 +1,17 @@
 uconsole-encrypt (1.7) kali; urgency=medium
 
   * A FIDO2 security key can unlock the encrypted system, next to the
-    passphrase. "uconsole-encrypt --add-key" adds the key that is plugged
-    in: systemd-cryptenroll writes it into the LUKS2 header as a token
-    and a key slot of its own, which opens with the key's PIN and a touch
-    of the key, and a trial opening follows. "--test-key" tries the key
-    without opening anything, and "--remove-key" removes every key and
-    needs none. Without a key added, a start is as it was.
+    passphrase. "uconsole-encrypt --add-key NAME" adds the key that is
+    plugged in, under a name that tells it from the others:
+    systemd-cryptenroll writes it into the LUKS2 header as a token and a
+    key slot of its own, which opens with the key's PIN and a touch of
+    the key, and a trial opening follows. "--list-keys" lists the keys by
+    their numbers and names and marks the one that is plugged in,
+    "--test-key" tries the key without opening anything, "--remove-key
+    NUMBER" removes one key and "--remove-key all" every one; the last
+    three need no key. The names stay on the encrypted system, and a
+    purge of the package takes them. Without a key added, a start is as
+    it was.
   * At a start of a system with a security key, uconsole-encrypt's script
     in the initramfs asks for the PIN of the key that is plugged in, and
     for the passphrase where none is; an empty answer changes between the

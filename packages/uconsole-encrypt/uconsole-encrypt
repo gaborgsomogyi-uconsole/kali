@@ -7,11 +7,17 @@ encrypted system as well.
   uconsole-encrypt            tells whether the system is encrypted
   uconsole-encrypt --start    sets up the encryption for the next start
   uconsole-encrypt --cancel   undoes --start before that start
-  uconsole-encrypt --add-key  adds the security key plugged in
+  uconsole-encrypt --add-key NAME
+                              adds the security key plugged in, under a
+                              name that tells it from the others
+  uconsole-encrypt --list-keys
+                              lists the security keys added, and tells
+                              which one is plugged in
   uconsole-encrypt --test-key tries whether the security key plugged in
                               unlocks the system
-  uconsole-encrypt --remove-key
-                              removes every security key
+  uconsole-encrypt --remove-key NUMBER
+                              removes the security key of that number in
+                              the list, or every one for "all"
   uconsole-encrypt --check-initramfs [FILE]
                               tells whether the next start can encrypt or
                               unlock the system with that initramfs
@@ -33,9 +39,13 @@ A security key is added by systemd-cryptenroll, as a LUKS2 token and a key
 slot of its own next to the passphrase's. With one added, the initramfs
 holds cryptsetup's plugin for such tokens and fido2-token, and
 uconsole-encrypt's script asks for the key's PIN at a start where the key
-is plugged in, and for the passphrase where it is not."""
+is plugged in, and for the passphrase where it is not. A key's number is
+that of its key slot. Its name is the person's own word for it, which
+stays on the encrypted system: the header, which anybody who holds the
+card can read, gets nothing of it."""
 
 import argparse
+import base64
 import getpass
 import json
 import math
@@ -118,7 +128,19 @@ KEY_PLUGIN = "libcryptsetup-token-systemd-fido2.so"
 # The commands of a security key, and the packages that hold them, which
 # the package recommends: apt installs them with it, and the encryption
 # itself works without them.
-KEY_COMMANDS = {"systemd-cryptenroll": "systemd-cryptsetup", "fido2-token": "fido2-tools"}
+KEY_COMMANDS = {"systemd-cryptenroll": "systemd-cryptsetup", "fido2-token": "fido2-tools",
+                "fido2-assert": "fido2-tools"}
+# The names that --add-key gives the security keys, a line a key: the
+# credential of the key's token, a tab, the name. A name is the person's
+# own word for a key, such as the serial number printed on it. The LUKS2
+# header, which anybody who holds the card can read, says nothing like it
+# of a key, so the names stay on the encrypted system, for root.
+KEY_NAMES = "/etc/uconsole-encrypt/key-names"
+NAME_LENGTH = 64
+NO_NAME = "(no name)"
+# The client data hash of the question whether a key holds a credential:
+# 32 zero bytes, as systemd's plugin asks it.
+NO_CLIENT_DATA = base64.b64encode(bytes(32)).decode("ascii")
 # What the hook writes into the initramfs for the script when the system
 # has a security key: the device to open, the partition it has to hold,
 # as in the request of --start, and the name to open it as.
@@ -293,6 +315,44 @@ def key_tokens(header):
             if n.isdigit() and isinstance(t, dict) and t.get("type") == KEY_TOKEN}
 
 
+def key_names(s):
+    """{credential: name} of the security keys that --add-key named."""
+    return dict(line.split("\t", 1) for line in (s.read(KEY_NAMES) or "").splitlines() if "\t" in line)
+
+
+def save_key_names(s, names):
+    """Writes the names of the security keys, for root alone; no file
+    where no key has a name."""
+    try:
+        if names:
+            s.write(KEY_NAMES, "".join(f"{credential}\t{name}\n" for credential, name in names.items()), 0o600)
+        else:
+            s.remove(KEY_NAMES)
+    except OSError as e:
+        raise Failure(f"{KEY_NAMES} cannot be written ({e.strerror}).")
+
+
+def credential_of(token):
+    return str(token.get("fido2-credential", ""))
+
+
+def added_keys(s, header):
+    """The security keys in a LUKS2 header, in the order of their key
+    slots: [(number, token number, token, name)]. A key's number is that
+    of its key slot, which systemd-cryptenroll and cryptsetup show as
+    well; its name is the one that --add-key saved for the credential in
+    its token, or "" for a key without one."""
+    names = key_names(s)
+    keys = [(",".join(token.get("keyslots", [])), number, token, names.get(credential_of(token), ""))
+            for number, token in key_tokens(header).items()]
+    return sorted(keys, key=lambda key: [int(slot) for slot in key[2].get("keyslots", [])])
+
+
+def named(number, name):
+    """A security key as the messages call it: key 2, "keychain"."""
+    return f"key {number}" + (f', "{name}"' if name else "")
+
+
 def encrypted_device(s):
     """The device that holds the encrypted system, for a command that
     changes or tries the keys in its LUKS2 header."""
@@ -362,6 +422,57 @@ def one_key(s):
         raise Failure(f"The PIN of the security key {name} is blocked: it has no tries left. Only a reset of its "
                       "FIDO2 function, which erases every login on it, makes it usable again.")
     return device, name, state["tries"]
+
+
+def key_holds(s, device, token):
+    """(whether the security key at the device holds the token's
+    credential, what the key says where it tells neither). The question
+    is the one that systemd's plugin asks before it sends a PIN
+    (fido2_is_cred_in_specific_token): for an assertion without the
+    person's presence, "up" false, which a key gives without a PIN and
+    without a touch for a credential of its own, and refuses with
+    FIDO_ERR_NO_CREDENTIALS for any other."""
+    question = f"{NO_CLIENT_DATA}\n{token.get('fido2-rp', '')}\n{credential_of(token)}\n"
+    rc, out, err = s.run(["fido2-assert", "-G", "-t", "up=false", device], timeout=10, data=question)
+    if rc == 0:
+        return True, ""
+    if "FIDO_ERR_NO_CREDENTIALS" in err:
+        return False, ""
+    return None, ((err or out).strip().splitlines() or [f"fido2-assert ended with code {rc}"])[-1]
+
+
+def plugged_now(s, keys):
+    """(the token numbers of the security keys that are plugged in, what
+    to tell of the keys plugged in besides), for the keys of a header."""
+    try:
+        need_key_commands(s, "fido2-token", "fido2-assert")
+        devices = plugged_keys(s)
+    except Failure as e:
+        return set(), [f"Which of them is plugged in now is not told: {e}"]
+    if not devices:
+        return set(), ["No security key is plugged in now."]
+    plugged, notes = set(), []
+    for device, product in devices:
+        answers = [(number,) + key_holds(s, device, token) for _, number, token, _ in keys]
+        held = {number for number, holds, _ in answers if holds}
+        plugged |= held
+        if not held:
+            unclear = [said for _, holds, said in answers if holds is None]
+            notes.append(f"The security key plugged in now, {product} ({device}), "
+                         + (f"does not tell whether it is one of them: {unclear[0]}" if unclear
+                            else "is none of them."))
+    return plugged, notes
+
+
+def key_name(text):
+    """The name that the person gave for a security key, as it is saved."""
+    name = text.strip()
+    if not name:
+        raise Failure("Give the key a name that tells it from the others, such as the serial number printed on "
+                      "it: sudo uconsole-encrypt --add-key NAME")
+    if len(name) > NAME_LENGTH or not name.isprintable():
+        raise Failure(f"A key's name is up to {NAME_LENGTH} printable characters.")
+    return name
 
 
 def pin_tries(tries):
@@ -607,10 +718,10 @@ def status(s):
             added = len(key_tokens(header))
             if added:
                 print(f"{added} security key{'s unlock' if added > 1 else ' unlocks'} it as well, with the key's PIN "
-                      "and a touch. Try the one plugged in with: sudo uconsole-encrypt --test-key")
+                      "and a touch. List them with: sudo uconsole-encrypt --list-keys")
             elif header is not None:
                 print("No security key is added; the passphrase alone unlocks it. Add a FIDO2 key with: "
-                      "sudo uconsole-encrypt --add-key")
+                      "sudo uconsole-encrypt --add-key NAME")
             if read_request(s):
                 print("The first start after the encryption has not finished setting it up yet: "
                       "uconsole-encrypt.service does that, and its log says why it did not: "
@@ -829,23 +940,28 @@ def take_back(s, device, slots, before):
                       f"sudo systemd-cryptenroll --wipe-slot={slots} {device}")
 
 
-def add_key(s, confirm):
-    """Adds the security key plugged in to the encrypted system: as a
-    LUKS2 token and a key slot next to the passphrase's, which a start
-    opens with the key's PIN and a touch of the key."""
-    key_needs_person(s, "--add-key")
+def add_key(s, name, confirm):
+    """Adds the security key plugged in to the encrypted system, under
+    the name given: as a LUKS2 token and a key slot next to the
+    passphrase's, which a start opens with the key's PIN and a touch of
+    the key."""
+    name = key_name(name)
+    key_needs_person(s, f"--add-key {shlex.quote(name)}")
     need_key_commands(s, "systemd-cryptenroll", "fido2-token")
     device = encrypted_device(s)
     header = luks_header(s, device)
     if header is None:
         raise Failure(f"The LUKS2 header of {device} cannot be read.")
     before = key_tokens(header)
-    key, name, tries = one_key(s)
+    same = next((number for number, _, _, other in added_keys(s, header) if other == name), None)
+    if same is not None:
+        raise Failure(f'The key {same} has the name "{name}" already. Give this one another name.')
+    key, product, tries = one_key(s)
     already = (f"\nThe system has {len(before)} security key{'s' if len(before) > 1 else ''} already; this one "
                "comes on top.") if before else ""
     print(f"""uconsole-encrypt adds the security key that is plugged in to the uConsole's
 encrypted system, {device}.
-The key: {name} ({key}), with {pin_tries(tries)} left.{already}
+The key: {product} ({key}), with {pin_tries(tries)} left. Its name here: "{name}".{already}
 
 From then on a start with the key plugged in asks for the key's PIN and a
 touch of the key. A start without it asks for the passphrase, which keeps
@@ -896,6 +1012,14 @@ system's lock with the key: it asks for the PIN and a touch once more.
             take_back(s, device, slots, before)
             raise Failure("The key was removed again. Nothing changed.")
     print("The key opens the system's lock.")
+    names = {credential_of(other): given for _, _, other, given in added_keys(s, after) if given}
+    names[credential_of(token)] = name
+    try:
+        save_key_names(s, names)
+    except Failure as e:
+        raise Failure(f"The key is added as key {slots} and opens the system's lock, but without its name, and the "
+                      f"initramfs is not rebuilt for it: {e} When that is cleared up, remove the key and add it "
+                      f"again: sudo uconsole-encrypt --remove-key {slots}")
     try:
         rebuild_initramfs(s)
         _, _, _, keys = check_initramfs(s, INITRAMFS)
@@ -905,8 +1029,35 @@ system's lock with the key: it asks for the PIN and a touch once more.
     without_key = key_line(INITRAMFS, keys)
     if without_key:
         raise Failure(f"The key is added, but {without_key}. Find out why with: sudo uconsole-check")
-    print("Added. The next start asks for the key's PIN when the key is plugged in, and for the passphrase when "
-          "it is not.")
+    print(f"Added as {named(slots, name)}. The next start asks for the key's PIN when the key is plugged in, and "
+          "for the passphrase when it is not.")
+    return 0
+
+
+def list_keys(s):
+    """Lists the security keys of the encrypted system, by their numbers
+    and names, and tells which of them is plugged in."""
+    if s.euid != 0:
+        raise Failure("Run it as root: sudo uconsole-encrypt --list-keys")
+    device = encrypted_device(s)
+    header = luks_header(s, device)
+    if header is None:
+        raise Failure(f"The LUKS2 header of {device} cannot be read.")
+    keys = added_keys(s, header)
+    if not keys:
+        print("No security key is added; the passphrase alone unlocks the system. Add a FIDO2 key with: "
+              "sudo uconsole-encrypt --add-key NAME")
+        return 0
+    plugged, notes = plugged_now(s, keys)
+    print(f"{len(keys)} security key{'s unlock' if len(keys) > 1 else ' unlocks'} the uConsole's encrypted system, "
+          f"{device}, with the key's PIN and a touch:")
+    wide = max(len(number) for number, _, _, _ in keys)
+    long = max(len(name or NO_NAME) for _, _, _, name in keys)
+    for number, token_number, _, name in keys:
+        print(f"  key {number:<{wide}}  {name or NO_NAME:<{long}}"
+              f"{'  plugged in now' if token_number in plugged else ''}".rstrip())
+    for note in notes:
+        print(note)
     return 0
 
 
@@ -920,11 +1071,11 @@ def test_key(s):
     key_needs_person(s, "--test-key")
     need_key_commands(s, "fido2-token")
     device = encrypted_device(s)
-    tokens = sorted(key_tokens(luks_header(s, device)))
-    if not tokens:
-        raise Failure("No security key is added. Add the one plugged in with: sudo uconsole-encrypt --add-key")
-    key, name, tries = one_key(s)
-    print(f"The security key {name} ({key}) has {pin_tries(tries)} left.")
+    keys = added_keys(s, luks_header(s, device))
+    if not keys:
+        raise Failure("No security key is added. Add the one plugged in with: sudo uconsole-encrypt --add-key NAME")
+    key, product, tries = one_key(s)
+    print(f"The security key {product} ({key}) has {pin_tries(tries)} left.")
     if not few_tries_agreed(tries):
         print("Nothing tried.")
         return 1
@@ -933,53 +1084,91 @@ def test_key(s):
         print("Nothing tried.")
         return 1
     print("Touch the key when it blinks.")
-    opened, said, left = False, [], tries
-    for number in tokens:
-        rc, _, err = s.run(["cryptsetup", "open", "--test-passphrase", "--token-only", f"--token-id={number}",
+    opened, said, left = "", [], tries
+    for number, token_number, _, name in keys:
+        rc, _, err = s.run(["cryptsetup", "open", "--test-passphrase", "--token-only", f"--token-id={token_number}",
                             device], data=pin)
         left = key_state(s, key)["tries"]
         if rc == 0:
-            opened = True
+            opened = named(number, name)
             break
         said.append(err.strip())
         if left is not None and left < tries:
             break
     has_left = f" The key has {pin_tries(left)} left." if left is not None else ""
     if opened:
-        print(f"The key opens the system's lock.{has_left}")
+        print(f"The key opens the system's lock: it is {opened}.{has_left}")
         return 0
     if left is not None and left < tries:
         raise Failure(f"That PIN is not the key's.{has_left}")
     raise Failure(f"The key did not open the system's lock.{has_left} cryptsetup said:\n" + "\n".join(said))
 
 
-def remove_key(s, confirm):
-    """Removes every security key from the encrypted system; the
-    passphrase stays. It needs no key, so that a lost one can be removed."""
+def numbers(items):
+    return ", ".join(sorted(items, key=int)) or "none"
+
+
+def remove_key(s, which, confirm):
+    """Removes a security key from the encrypted system, by its number in
+    the list of --list-keys, or every one for "all"; the passphrase and
+    the other keys stay. It needs no key, so that a lost one can be
+    removed. systemd-cryptenroll removes the key slot of any number that
+    it is given, the passphrase's too: the number has to be a security
+    key's, and the header is looked at afterwards."""
+    if which != "all" and not which.isdigit():
+        raise Failure("Tell which security key to remove: its number in the list of sudo uconsole-encrypt "
+                      "--list-keys, or all for every one. For example: sudo uconsole-encrypt --remove-key 1")
     if s.euid != 0:
-        raise Failure("Run it as root: sudo uconsole-encrypt --remove-key")
+        raise Failure(f"Run it as root: sudo uconsole-encrypt --remove-key {which}")
     device = encrypted_device(s)
-    added = len(key_tokens(luks_header(s, device)))
-    if not added:
+    header = luks_header(s, device) or {}
+    keys = added_keys(s, header)
+    if not keys:
         print("No security key is added; nothing to remove.")
         return 0
     need_key_commands(s, "systemd-cryptenroll")
-    which = "the security key" if added == 1 else f"the {added} security keys"
-    print(f"""uconsole-encrypt removes {which} from the uConsole's encrypted system,
+    chosen = [key for key in keys if which == "all" or which in key[2].get("keyslots", [])]
+    if not chosen:
+        raise Failure(f"No security key has the number {which}. The keys and their numbers: "
+                      "sudo uconsole-encrypt --list-keys")
+    rest = len(keys) - len(chosen)
+    if which == "all":
+        what = "the security key" if len(keys) == 1 else f"the {len(keys)} security keys"
+    else:
+        what = "the security " + named(chosen[0][0], chosen[0][3]) + ("," if chosen[0][3] else "")
+    stays = ("From then on the passphrase alone unlocks the system: make sure that you\nknow it." if not rest else
+             "The passphrase keeps unlocking the system, and so "
+             + ("does the other security key." if rest == 1 else f"do the other {rest} security keys."))
+    print(f"""uconsole-encrypt removes {what} from the uConsole's encrypted system,
 {device}.
 
-From then on the passphrase alone unlocks the system: make sure that you
-know it.
+{stays}
 """)
     if confirm:
-        answer = input(f"Type yes to remove {'it' if added == 1 else 'them'}: ").strip()
+        answer = input(f"Type yes to remove {'it' if len(chosen) == 1 else 'them'}: ").strip()
         if answer != "yes":
             print("Nothing changed.")
             return 1
-    wipe_slots(s, device, "fido2")
-    left = len(key_tokens(luks_header(s, device)))
+    gone_slots = {slot for _, _, token, _ in chosen for slot in token.get("keyslots", [])}
+    kept_slots = set(header.get("keyslots", {})) - gone_slots
+    kept_tokens = set(header.get("tokens", {})) - {str(number) for _, number, _, _ in chosen}
+    wipe_slots(s, device, "fido2" if which == "all" else ",".join(sorted(gone_slots, key=int)))
+    after = luks_header(s, device) or {}
+    if set(after.get("keyslots", {})) != kept_slots or set(after.get("tokens", {})) != kept_tokens:
+        raise Failure(f"After systemd-cryptenroll the header of {device} is not as it was to be: it holds the key "
+                      f"slots {numbers(after.get('keyslots', {}))} and the tokens "
+                      f"{numbers(after.get('tokens', {}))}, and was to hold the key slots {numbers(kept_slots)} and "
+                      f"the tokens {numbers(kept_tokens)}. Make sure before a restart that the passphrase unlocks "
+                      f"the system: sudo cryptsetup open --test-passphrase {device}")
+    left = added_keys(s, after)
+    try:
+        save_key_names(s, {credential_of(token): name for _, _, token, name in left if name})
+    except Failure as e:
+        raise Failure(f"Removed from the header of {device}, but not from the names of the keys: {e}")
     if left:
-        raise Failure(f"systemd-cryptenroll left {left} of the {added} security keys in the header of {device}.")
+        print("Removed. The passphrase unlocks the system as before, and so "
+              + ("does the other security key." if len(left) == 1 else f"do the other {len(left)} security keys."))
+        return 0
     try:
         rebuild_initramfs(s)
     except Failure as e:
@@ -1043,13 +1232,18 @@ def main(argv=None):
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--start", action="store_true", help="set up the encryption for the next start")
     group.add_argument("--cancel", action="store_true", help="undo --start before the next start")
-    group.add_argument("--add-key", action="store_true",
+    group.add_argument("--add-key", metavar="NAME",
                        help="add the FIDO2 security key plugged in, which then unlocks the encrypted system with "
-                            "its PIN and a touch")
+                            "its PIN and a touch, under a name of your own that tells it from the others, such as "
+                            "the serial number printed on it")
+    group.add_argument("--list-keys", action="store_true",
+                       help="list the security keys added, with their numbers and names, and tell which one is "
+                            "plugged in")
     group.add_argument("--test-key", action="store_true",
                        help="try whether the security key plugged in unlocks the system")
-    group.add_argument("--remove-key", action="store_true",
-                       help="remove every security key; the passphrase stays")
+    group.add_argument("--remove-key", metavar="NUMBER|all",
+                       help="remove the security key of that number in the list of --list-keys, or every one for "
+                            "\"all\"; the passphrase and the other keys stay")
     group.add_argument("--finish", action="store_true", help=argparse.SUPPRESS)
     group.add_argument("--key-setup", action="store_true", help=argparse.SUPPRESS)
     group.add_argument("--upgrade", action="store_true", help=argparse.SUPPRESS)
@@ -1073,12 +1267,14 @@ def main(argv=None):
             return start(s, confirm=not args.yes)
         if args.cancel:
             return cancel(s)
-        if args.add_key:
-            return add_key(s, confirm=not args.yes)
+        if args.add_key is not None:
+            return add_key(s, args.add_key, confirm=not args.yes)
+        if args.list_keys:
+            return list_keys(s)
         if args.test_key:
             return test_key(s)
-        if args.remove_key:
-            return remove_key(s, confirm=not args.yes)
+        if args.remove_key is not None:
+            return remove_key(s, args.remove_key, confirm=not args.yes)
         if args.finish:
             return finish(s)
         if args.key_setup:

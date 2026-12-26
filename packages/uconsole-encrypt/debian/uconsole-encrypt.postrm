@@ -1,0 +1,12 @@
+#!/bin/sh
+set -e
+
+# A purge takes the names that "uconsole-encrypt --add-key" gave the
+# security keys, and the folder with them when nothing else is in it. The
+# keys themselves are in the LUKS2 header, and stay.
+if [ "$1" = purge ]; then
+	rm -f /etc/uconsole-encrypt/key-names
+	rmdir /etc/uconsole-encrypt 2>/dev/null || true
+fi
+
+#DEBHELPER#

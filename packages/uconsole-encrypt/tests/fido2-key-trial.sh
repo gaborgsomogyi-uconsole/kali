@@ -2,8 +2,10 @@
 #
 # Tries a FIDO2 security key against a scratch LUKS2 volume, with the tools
 # that would unlock the uConsole's disk with it: systemd-cryptenroll enrolls
-# the key, and cryptsetup opens the volume through systemd's FIDO2 token
-# plugin, with the key's PIN and a touch.
+# the key, cryptsetup opens the volume through systemd's FIDO2 token
+# plugin, with the key's PIN and a touch, and fido2-assert asks the key
+# whether it holds a credential, which tells the key that is plugged in
+# from the others.
 #
 # The volume is a 64 MiB file that this script makes and removes; no disk
 # and no partition is touched. Nothing is stored on the key: the credential
@@ -45,6 +47,7 @@ PASSED=0
 FAILED=0
 RC=0
 TOOK=0
+SAID=""
 
 # Says a line on the terminal and in the report.
 say() {
@@ -113,6 +116,24 @@ run_from_file() { # <file> <command>...
 	RC="${PIPESTATUS[0]}"
 	TOOK="$(seconds_since "$start")"
 	note "exit code $RC, $TOOK s"
+}
+
+# Asks the key whether it holds a credential, given in base64: for an
+# assertion without the person's presence ("up" false), with a client data
+# hash of 32 zero bytes, as systemd's plugin asks before it sends a PIN.
+# Sets RC to fido2-assert's exit code, SAID to the last line that it says
+# besides the assertion, which goes nowhere, and TOOK to the seconds it
+# took.
+ask_key() { # <relying party> <credential>
+	local start
+	note "\$ fido2-assert -G -t up=false $(key_device) (the client data hash, the relying party and a credential on its standard input)"
+	start="$(date +%s.%N)"
+	SAID="$(printf '%s\n%s\n%s\n' "$(head -c 32 /dev/zero | base64 -w0)" "$1" "$2" |
+		fido2-assert -G -t up=false "$(key_device)" 2>&1 >/dev/null)"
+	RC=$?
+	TOOK="$(seconds_since "$start")"
+	SAID="$(printf '%s\n' "$SAID" | tail -n 1)"
+	note "exit code $RC, $TOOK s${SAID:+: $SAID}"
 }
 
 # The FIDO2 keys plugged in, as fido2-token lists them:
@@ -232,7 +253,7 @@ if [ "$(id -u)" -ne 0 ]; then
 	exit 1
 fi
 MISSING=""
-for tool in cryptsetup losetup systemd-cryptenroll fido2-token python3; do
+for tool in cryptsetup losetup systemd-cryptenroll fido2-token fido2-assert python3; do
 	command -v "$tool" >/dev/null 2>&1 || MISSING="$MISSING $tool"
 done
 if [ -n "$MISSING" ]; then
@@ -338,6 +359,34 @@ check "The token asks for a touch" true "$(token_field fido2-up-required)"
 say "The token asks for user verification on the key itself: $(token_field fido2-uv-required)"
 say "The token's key slot: $(token_field keyslots)"
 check "PIN tries left after enrolling" "$FULL_RETRIES" "$(pin_retries)"
+
+say ""
+say "== Asking the key whether it holds a credential, without its PIN =="
+# A key answers the question without a PIN and without a touch: with an
+# assertion for a credential of its own, and with FIDO_ERR_NO_CREDENTIALS
+# for any other. The other credential here is the volume's with its last
+# byte changed: one that this key did not make, as the credential of
+# another key is.
+RP="$(token_field fido2-rp)"
+CREDENTIAL="$(token_field fido2-credential)"
+OTHER="$(printf '%s' "$CREDENTIAL" | python3 -c '
+import base64
+import sys
+
+credential = bytearray(base64.b64decode(sys.stdin.read()))
+credential[-1] ^= 1
+print(base64.b64encode(bytes(credential)).decode())
+')"
+BEFORE="$(pin_retries)"
+echo "Do not touch the key: it answers by itself."
+ask_key "$RP" "$CREDENTIAL"
+check "The key tells that it holds the volume's credential (fido2-assert's exit code)" 0 "$RC"
+say "The answer took $TOOK s."
+ask_key "$RP" "$OTHER"
+check "The key tells that it holds no such credential as another key's (fido2-assert's last line)" \
+	"fido2-assert: fido_dev_get_assert: FIDO_ERR_NO_CREDENTIALS" "$SAID"
+say "The answer took $TOOK s."
+check "PIN tries left after the two questions" "$BEFORE" "$(pin_retries)"
 
 say ""
 say "== Opening with the PIN typed at cryptsetup's own prompt =="

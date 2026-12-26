@@ -94,13 +94,15 @@ switched off, everything on its system partition can only be read with
 the passphrase. While the uConsole is on, the system is open, and only
 the screen lock protects it.
 
-    sudo uconsole-encrypt --start       sets it up for the next start
-    sudo reboot                         encrypts it, at that start
-    sudo uconsole-encrypt               tells whether the system is encrypted
-    sudo uconsole-encrypt --cancel      undoes --start before that start
-    sudo uconsole-encrypt --add-key     adds the security key that is plugged in
-    sudo uconsole-encrypt --test-key    tries whether that key unlocks the system
-    sudo uconsole-encrypt --remove-key  removes every security key
+    sudo uconsole-encrypt --start             sets it up for the next start
+    sudo reboot                               encrypts it, at that start
+    sudo uconsole-encrypt                     tells whether the system is encrypted
+    sudo uconsole-encrypt --cancel            undoes --start before that start
+    sudo uconsole-encrypt --add-key NAME      adds the security key that is plugged in
+    sudo uconsole-encrypt --list-keys         lists the security keys
+    sudo uconsole-encrypt --test-key          tries the key that is plugged in
+    sudo uconsole-encrypt --remove-key NUMBER removes a security key
+    sudo uconsole-encrypt --remove-key all    removes every security key
 
 `--start` needs the charger connected, the battery at 50% or more, and
 1 GiB free. It shows what happens and asks for a "yes". At the next start,
@@ -140,14 +142,38 @@ beyond the passphrase's, which has to be as good as without a key. The
 key needs FIDO2's hmac-secret extension and a PIN; a key without a PIN
 gets one with `sudo fido2-token -S <device>`, which `--add-key` names.
 
-`sudo uconsole-encrypt --add-key`, in a terminal on the uConsole, adds the
-key that is plugged in. It asks for the system's passphrase, for the
-key's PIN and for two touches of the key, then opens the system's lock
-with the key as a trial, for which the PIN and a touch are asked once
-more, and rebuilds the initramfs. A second key is added the same way.
-`--test-key` makes the same trial at any time, and `--remove-key` removes
-every key; it needs no key, so a lost one can be removed. Keep the
-passphrase: it is the only way in without a key.
+`sudo uconsole-encrypt --add-key NAME`, in a terminal on the uConsole,
+adds the key that is plugged in, under a name of your own that tells it
+from the others: the serial number printed on a YubiKey, or where the key
+is kept. It asks for the system's passphrase, for the key's PIN and for
+two touches of the key, then opens the system's lock with the key as a
+trial, for which the PIN and a touch are asked once more, and rebuilds
+the initramfs. A second key is added the same way. `--test-key` makes the
+same trial at any time, and tells which key it is. Keep the passphrase:
+it is the only way in without a key.
+
+`sudo uconsole-encrypt --list-keys` lists the keys, each with its number
+and its name, and marks the one that is plugged in:
+
+    2 security keys unlock the uConsole's encrypted system, /dev/mmcblk0p2, with the key's PIN and a touch:
+      key 1  12345678     plugged in now
+      key 2  in the safe
+
+A key's number is that of its key slot in the LUKS2 header, which
+`systemd-cryptenroll` and `cryptsetup luksDump` show as well, and stays
+the same for as long as the key is added. `sudo uconsole-encrypt
+--remove-key 2` removes the key of that number, and leaves the other keys
+and the passphrase; `--remove-key all` removes every key. Neither needs a
+key, so a lost one can be removed: its name tells it, and the keys that
+are left tell their numbers when they are plugged in. Only the number of
+a security key is taken, so the passphrase's key slot cannot be removed
+this way.
+
+The names are in `/etc/uconsole-encrypt/key-names`, on the encrypted
+system, for root alone. The LUKS2 header and the initramfs, which anybody
+who holds the card can read, tell that security keys are added, and how
+many, and nothing of which keys they are: a key gives no serial number to
+the FIDO2 tools, and its name stays out of both.
 
 At a start, an empty answer changes between the PIN and the passphrase:
 Enter at the PIN question asks for the passphrase, and Enter at the
@@ -237,8 +263,10 @@ How it works:
   a key slot of its own; the passphrase's key slot stays as it is, and the
   volume key does not change. uconsole-encrypt adds no code that handles
   keys: `cryptsetup` opens the key slot through systemd's plugin for such
-  tokens (`libcryptsetup-token-systemd-fido2.so`), and `fido2-token` tells
-  whether a key is plugged in and how many PIN tries it has left. They
+  tokens (`libcryptsetup-token-systemd-fido2.so`), `fido2-token` tells
+  whether a key is plugged in and how many PIN tries it has left, and
+  `fido2-assert` asks a key whether it holds the credential of a key in
+  the list, which a key answers without its PIN and without a touch. They
   come with the packages `systemd-cryptsetup` and `fido2-tools`, which
   the package recommends: apt installs them with it, the encryption
   itself works without them, and the commands of a key name them when
@@ -285,7 +313,8 @@ passphrase.
 [uconsole-encrypt/tests/run-tests.py](uconsole-encrypt/tests/run-tests.py)
 runs the command against test systems with stand-in commands, which
 answer as the real ones do on a uConsole: for a security key,
-`fido2-token`, `systemd-cryptenroll` and cryptsetup's trial opening.
+`fido2-token`, `fido2-assert`, `systemd-cryptenroll` and cryptsetup's
+trial opening.
 
 A FIDO2 security key needs a person at the uConsole, with the key's PIN
 and a finger, and the build's containers have no USB device to stand in
@@ -298,18 +327,21 @@ and tokens, and the script are the real ones. The test checks that the
 key's PIN opens the device, that a wrong PIN reaches the key once and
 costs it one try, also where the key is added twice, that no PIN goes
 out to a key with 2 tries left or with a second key plugged in, that a
-second key that is added but not plugged in gets no PIN, that an empty
-answer changes between the PIN and the passphrase, and that the
+second key that is added but not plugged in gets no PIN, that a key
+opens the device whose token comes after one that was removed, that an
+empty answer changes between the PIN and the passphrase, and that the
 passphrase opens the device throughout.
 
 With a real key, [uconsole-encrypt/tests/fido2-key-trial.sh](uconsole-encrypt/tests/fido2-key-trial.sh)
 is run by hand: `sudo bash fido2-key-trial.sh`, with `systemd-cryptsetup`
 and `fido2-tools` installed. It enrolls the key for a scratch LUKS2
-volume, a 64 MiB file with the cipher of an encrypted uConsole, opens the
-volume with the key in the ways a start would, with the PIN at
-cryptsetup's prompt and on its standard input, tries one wrong PIN when
-asked to, opens without the key and with the passphrase, and removes the
-key again. It sends no PIN to a key with fewer than 5 PIN tries left, and
+volume, a 64 MiB file with the cipher of an encrypted uConsole, asks the
+key without its PIN whether it holds the volume's credential, and one
+that it does not hold, as `--list-keys` asks, opens the volume with the
+key in the ways a start would, with the PIN at cryptsetup's prompt and on
+its standard input, tries one wrong PIN when asked to, opens without the
+key and with the passphrase, and removes the key again. It sends no PIN
+to a key with fewer than 5 PIN tries left, and
 writes what happened, without the PIN, to `fido2-key-trial-report.txt`
 next to itself.
 
@@ -460,9 +492,12 @@ give the same package byte for byte. Then:
   initramfs (its trigger), and its postinst runs the step that gives an
   encrypted system's entry in `/etc/crypttab` the option
   `x-initrd.attach`, which changes nothing on a system that is not
-  encrypted; the initramfs hook, run with stand-in hook functions, adds
-  the tools, the modules and Adiantum's algorithms by name, the request of
-  `--start` only when there is one, and what a security key needs only
+  encrypted; its postrm takes the names of the security keys at a purge,
+  with their folder when nothing else is in it, and leaves them at an
+  upgrade and a removal; the initramfs hook, run with stand-in hook
+  functions, adds the tools, the modules and Adiantum's algorithms by
+  name, the request of `--start` only when there is one, and never the
+  names of the security keys next to it, and what a security key needs only
   where uconsole-encrypt tells of one, with the library that the plugin's
   note names, and does not fail where a part of that cannot be copied;
   the command's tests pass, run on the program as the package installs

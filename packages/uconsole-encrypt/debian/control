@@ -22,9 +22,11 @@ Description: encrypts the ClockworkPi uConsole's system in place
  runs faster than AES. An encryption that a power cut stops continues at
  the next start. From then on the passphrase is asked at every start.
  .
- "uconsole-encrypt --add-key" adds a FIDO2 security key to the encrypted
- system. A start with the key plugged in then asks for the key's PIN and
- a touch of the key; a start without it asks for the passphrase.
+ "uconsole-encrypt --add-key NAME" adds a FIDO2 security key to the
+ encrypted system. A start with the key plugged in then asks for the
+ key's PIN and a touch of the key; a start without it asks for the
+ passphrase. "--list-keys" lists the keys, and "--remove-key" removes one
+ of them or all.
  .
  The boot partition, with the kernel and the firmware, stays unencrypted:
  the Raspberry Pi firmware cannot read an encrypted one.

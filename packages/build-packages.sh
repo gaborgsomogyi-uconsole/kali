@@ -676,6 +676,39 @@ BEFORE="$(sha256sum /etc/crypttab 2>/dev/null || echo none)"
 expect "The upgrade step on a system that is not encrypted" "exit 0" \
 	"$(python3 "$X/usr/sbin/uconsole-encrypt" --upgrade 2>&1; echo "exit $?")"
 expect "/etc/crypttab after it" "$BEFORE" "$(sha256sum /etc/crypttab 2>/dev/null || echo none)"
+# A purge takes the names of the security keys, and the folder with them
+# when nothing else is in it; an upgrade or a removal leaves them.
+expect "The postrm's own step" \
+	"$(printf '%s\n' 'if [ "$1" = purge ]; then' '	rm -f /etc/uconsole-encrypt/key-names' \
+		'	rmdir /etc/uconsole-encrypt 2>/dev/null || true' 'fi')" \
+	"$(sed -n '/^if \[ "\$1" = purge \]; then$/,/^fi$/p' "$X/DEBIAN/postrm")"
+PURGE_STEP="$(mktemp)"
+sed -n '/^if \[ "\$1" = purge \]; then$/,/^fi$/p' "$X/DEBIAN/postrm" >"$PURGE_STEP"
+[ ! -e /etc/uconsole-encrypt ] || fail "/etc/uconsole-encrypt exists in the build container"
+mkdir /etc/uconsole-encrypt
+printf 'a credential\ta name\n' >/etc/uconsole-encrypt/key-names
+for step in upgrade remove; do
+	sh "$PURGE_STEP" "$step" || fail "the postrm's step failed at: $step"
+	expect "The names of the security keys after the postrm's step at: $step" "a credential	a name" \
+		"$(cat /etc/uconsole-encrypt/key-names 2>&1)"
+done
+: >/etc/uconsole-encrypt/request
+sh "$PURGE_STEP" purge || fail "the postrm's step failed at a purge"
+expect "/etc/uconsole-encrypt after a purge with a request in it" "request" "$(ls -A /etc/uconsole-encrypt 2>&1)"
+rm /etc/uconsole-encrypt/request
+printf 'a credential\ta name\n' >/etc/uconsole-encrypt/key-names
+sh "$PURGE_STEP" purge || fail "the postrm's step failed at a purge"
+expect "/etc/uconsole-encrypt after a purge" "gone" "$([ -e /etc/uconsole-encrypt ] && echo there || echo gone)"
+sh "$PURGE_STEP" purge || fail "the postrm's step failed at a second purge"
+rm -f "$PURGE_STEP"
+# dpkg runs the scripts that the package brings at its installation, at an
+# upgrade and at its removal: sh reads each of them, and the postrm as a
+# whole, with what debhelper added to it, does nothing and does not fail
+# when a later version replaces this one.
+for script in preinst postinst prerm postrm; do
+	sh -n "$X/DEBIAN/$script" || fail "sh finds a syntax error in the package's $script"
+done
+expect "The postrm at an upgrade" "exit 0" "$(sh "$X/DEBIAN/postrm" upgrade 1.8 2>&1; echo "exit $?")"
 # The check after update-initramfs, left behind without its program, does
 # nothing and does not fail.
 expect "The post-update check without uconsole-encrypt" "exit 0" \
@@ -720,7 +753,11 @@ expect "The hook without a request" "$HOOK_CALLS" "$(run_hook)"
 mkdir /etc/uconsole-encrypt
 printf 'SOURCE=PARTUUID=31a490c7-02\n' >/etc/uconsole-encrypt/request
 chmod 0600 /etc/uconsole-encrypt/request
-expect "The hook with a request" "$HOOK_CALLS
+# The names of the security keys are next to the request, and stay out of
+# the initramfs, which anybody who holds the card can read.
+printf 'a credential\ta name\n' >/etc/uconsole-encrypt/key-names
+chmod 0600 /etc/uconsole-encrypt/key-names
+expect "The hook with a request, and with the names of security keys next to it" "$HOOK_CALLS
 600 ./etc/uconsole-encrypt/request" "$(run_hook)"
 expect "The request in the initramfs" "SOURCE=PARTUUID=31a490c7-02" "$(cat "$STUB/initramfs/etc/uconsole-encrypt/request")"
 rm -rf /etc/uconsole-encrypt
