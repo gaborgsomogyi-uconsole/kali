@@ -35,7 +35,7 @@ which the image gets them and the uConsole later gets new versions.
 | [kernel/](kernel/) | Builds the kernel packages from a pinned source, patches and configuration, and checks them |
 | [packages/](packages/) | Builds the support packages, `pinctrl`, `brcmfmac-nexmon-dkms`, `uconsole-audio`, `uconsole-check`, `uconsole-defaults` and `uconsole-encrypt`, and checks them |
 | [image/](image/) | Turns the official Kali image into the uConsole image with those packages, checks the result, and publishes releases |
-| [apt/](apt/) | Makes the signed apt repository from which a uConsole installs and upgrades the kernel and support packages, and tests it |
+| [apt/](apt/) | Makes the signed apt repository from which a uConsole installs and upgrades the kernel and support packages, with a list of candidates to try before a release, and tests it |
 
 ## Building an image
 
@@ -56,7 +56,9 @@ Engine on Linux.
    `sudo apt full-upgrade`, restart, and run it once more.
 
 A new kernel version is built in [kernel/](kernel/), new support packages
-in [packages/](packages/), and both are published with [apt/](apt/).
+in [packages/](packages/), and both are published with [apt/](apt/): first
+as candidates, to try on a uConsole, and then released as the files that
+were tried.
 
 ## Open work
 

@@ -1,7 +1,7 @@
 # The uConsole apt repository's tool inside Docker Desktop on Windows: makes
-# the signing key, builds and signs the repository, and tests it. repo.cmd
-# runs this script without changing the PowerShell execution policy. See
-# README.md.
+# the signing key, makes and signs the repository, puts packages into its
+# candidates' list and releases them, and tests it. repo.cmd runs this
+# script without changing the PowerShell execution policy. See README.md.
 
 $here = $PSScriptRoot
 $repoDir = Split-Path -Parent $here
@@ -14,40 +14,62 @@ $keyDir = Join-Path $env:USERPROFILE '.uconsole-apt-key'
 $publicKey = Join-Path (Join-Path $here 'keyring') 'signing-key.asc'
 $previousDir = ''
 $siteDir = ''
+$step = ''
 $imageFile = ''
 $published = $false
 
 function Show-Usage {
 	Write-Host @"
 Usage: repo.cmd keygen [--key-dir DIR] [--out DIR]
-       repo.cmd build [--packages DIR] [--support-packages DIR] [--previous DIR] [--key-dir DIR] [--out DIR]
-       repo.cmd test [--packages DIR] [--support-packages DIR] [--site DIR [--previous DIR]] [--out DIR]
+       repo.cmd build [--packages DIR] [--support-packages DIR] [--key-dir DIR] [--out DIR]
+       repo.cmd propose --previous DIR [--packages DIR] [--support-packages DIR] [--key-dir DIR] [--out DIR]
+       repo.cmd release --previous DIR [--key-dir DIR] [--out DIR]
+       repo.cmd withdraw --previous DIR [--key-dir DIR] [--out DIR]
+       repo.cmd test [--packages DIR] [--support-packages DIR] [--previous DIR] [--out DIR]
+       repo.cmd test --site DIR --step STEP [--previous DIR] [--packages DIR] [--support-packages DIR]
        repo.cmd upgrade-test --image FILE [--site DIR] [--published] [--out DIR]
 
   keygen        Makes the repository's signing key in the key folder and
                 puts its public key into keyring\signing-key.asc. Asks for
                 a passphrase. Run it once.
-  build         Assembles the repository from the kernel packages and the
-                support packages into <out>\site and signs it. Asks for
-                the key's passphrase.
-  test          Runs keygen and build with a throwaway key and checks the
-                result, with apt among others; the repository it makes goes
-                to <out>\test-site. With --site, checks a built repository
-                against keyring\signing-key.asc, and with --previous also
-                against the published repository that build kept kernels
-                of.
+  build         Makes the first repository from the kernel packages and the
+                support packages, into <out>\site, and signs it. Where a
+                repository is published, a new package goes through
+                propose and release.
+  propose       Puts the packages that are not released into the
+                candidates' list of the published repository, of which
+                --previous names a copy, and signs that list. The
+                repository goes to <out>\site.
+  release       Releases the candidates of the published repository: its
+                files move from the candidates' list to the released one.
+                Signs both lists.
+  withdraw      Empties the candidates' list of the published repository,
+                and signs it.
+  test          Runs keygen and the four commands above with a throwaway
+                key and checks what they make, with apt among others; the
+                repository it makes goes to <out>\test-site. With
+                --previous, that repository has the published packages as
+                its released ones and the packages given as candidates.
+                With --site and --step, checks the repository that the
+                step made against keyring\signing-key.asc, the packages
+                given and the published repository.
   upgrade-test  Upgrades the kernel of a uConsole image from a repository,
-                by default <out>\test-site, the way a uConsole does it, and
-                installs the support packages. With
+                by default <out>\test-site, the way a uConsole does it,
+                installs the support packages, and installs the
+                repository's candidates and goes back from them. With
                 --published, from the published repository, of which
                 --site names the copy.
+
+  build, propose, release and withdraw ask for the key's passphrase.
 
   --packages DIR  Kernel packages, default: $packagesDir
   --support-packages DIR
                   Support packages, default: $supportDir
   --key-dir DIR   Signing key folder, default: $keyDir
-  --previous DIR  The published repository, whose kernels are kept
-  --site DIR      A built repository
+  --previous DIR  A copy of the published repository
+  --site DIR      A repository that a command made
+  --step STEP     The command that made it: build, propose, release or
+                  withdraw
   --image FILE    A uConsole image (.img), as the image build makes it
   --out DIR       Output folder, default: $outDir
   --help, -h      Show this help
@@ -63,14 +85,14 @@ if ($command -ceq '--help' -or $command -ceq '-h') {
 	Show-Usage
 	exit 0
 }
-if (@('keygen', 'build', 'test', 'upgrade-test') -cnotcontains $command) {
+if (@('keygen', 'build', 'propose', 'release', 'withdraw', 'test', 'upgrade-test') -cnotcontains $command) {
 	Write-Error "Unknown command: $command"
 	Show-Usage
 	exit 1
 }
 for ($i = 1; $i -lt $args.Count; $i++) {
 	$arg = [string]$args[$i]
-	if (@('--packages', '--support-packages', '--key-dir', '--previous', '--site', '--image', '--out') -ccontains $arg) {
+	if (@('--packages', '--support-packages', '--key-dir', '--previous', '--site', '--step', '--image', '--out') -ccontains $arg) {
 		if ($i + 1 -ge $args.Count) {
 			Write-Error "$arg needs a value"
 			exit 1
@@ -83,6 +105,7 @@ for ($i = 1; $i -lt $args.Count; $i++) {
 			'--key-dir' { $keyDir = $value }
 			'--previous' { $previousDir = $value }
 			'--site' { $siteDir = $value }
+			'--step' { $step = $value }
 			'--image' { $imageFile = $value }
 			'--out' { $outDir = $value }
 		}
@@ -119,9 +142,9 @@ if ($LASTEXITCODE -ne 0) {
 	exit 1
 }
 
-# keygen and build ask for the key's passphrase in a terminal.
+# The commands that sign ask for the key's passphrase in a terminal.
 $interactive = -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected
-if (($command -ceq 'keygen' -or $command -ceq 'build') -and -not $interactive) {
+if ((@('keygen', 'build', 'propose', 'release', 'withdraw') -ccontains $command) -and -not $interactive) {
 	Write-Error "$command asks for the key's passphrase: run it in a terminal."
 	exit 1
 }
@@ -150,31 +173,56 @@ switch -CaseSensitive ($command) {
 		$runArgs += @('-v', "${keyDir}:/key")
 	}
 	'build' {
+		if ($previousDir) {
+			Write-Error 'build makes the first repository. A package for a published repository goes through propose and release.'
+			exit 1
+		}
 		$keyDir = Resolve-Folder $keyDir 'Key folder'
 		$packagesDir = Resolve-Folder $packagesDir 'Kernel package folder'
 		$supportDir = Resolve-Folder $supportDir 'Support package folder'
 		$runArgs += @('-v', "${keyDir}:/key:ro", '-v', "${packagesDir}:/packages:ro", '-v', "${supportDir}:/support-packages:ro")
-		if ($previousDir) {
-			$previousDir = Resolve-Folder $previousDir 'Published repository folder'
-			$runArgs += @('-v', "${previousDir}:/previous:ro")
+	}
+	'propose' {
+		if (-not $previousDir) {
+			Write-Error 'propose needs --previous DIR, a copy of the published repository.'
+			exit 1
 		}
+		$keyDir = Resolve-Folder $keyDir 'Key folder'
+		$packagesDir = Resolve-Folder $packagesDir 'Kernel package folder'
+		$supportDir = Resolve-Folder $supportDir 'Support package folder'
+		$previousDir = Resolve-Folder $previousDir 'Published repository folder'
+		$runArgs += @('-v', "${keyDir}:/key:ro", '-v', "${packagesDir}:/packages:ro", '-v', "${supportDir}:/support-packages:ro",
+			'-v', "${previousDir}:/previous:ro")
+	}
+	{ $_ -ceq 'release' -or $_ -ceq 'withdraw' } {
+		if (-not $previousDir) {
+			Write-Error "$command needs --previous DIR, a copy of the published repository."
+			exit 1
+		}
+		$keyDir = Resolve-Folder $keyDir 'Key folder'
+		$previousDir = Resolve-Folder $previousDir 'Published repository folder'
+		$runArgs += @('-v', "${keyDir}:/key:ro", '-v', "${previousDir}:/previous:ro")
 	}
 	'test' {
 		$packagesDir = Resolve-Folder $packagesDir 'Kernel package folder'
 		$supportDir = Resolve-Folder $supportDir 'Support package folder'
 		$runArgs += @('-v', "${packagesDir}:/packages:ro", '-v', "${supportDir}:/support-packages:ro")
 		if ($siteDir) {
+			if (@('build', 'propose', 'release', 'withdraw') -cnotcontains $step) {
+				Write-Error 'test --site needs --step STEP, the command that made the repository: build, propose, release or withdraw.'
+				exit 1
+			}
 			$siteDir = Resolve-Folder $siteDir 'Repository folder'
 			$runArgs += @('-v', "${siteDir}:/site:ro")
-			$toolArgs += '--site'
-			if ($previousDir) {
-				$previousDir = Resolve-Folder $previousDir 'Published repository folder'
-				$runArgs += @('-v', "${previousDir}:/previous:ro")
-			}
+			$toolArgs += @('--site', $step)
 		}
-		elseif ($previousDir) {
-			Write-Error 'test takes --previous only with --site.'
+		elseif ($step) {
+			Write-Error 'test takes --step only with --site.'
 			exit 1
+		}
+		if ($previousDir) {
+			$previousDir = Resolve-Folder $previousDir 'Published repository folder'
+			$runArgs += @('-v', "${previousDir}:/previous:ro")
 		}
 	}
 	'upgrade-test' {

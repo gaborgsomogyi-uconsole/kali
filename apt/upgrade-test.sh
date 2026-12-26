@@ -19,6 +19,10 @@
 #    kernel load what it needs for Adiantum, uconsole-encrypt's cipher;
 #  - the old kernel is purged and raspi-firmware reinstalled;
 #  - the support packages install from the repository;
+#  - the repository's candidates, where it has some: apt takes none by
+#    itself with their list switched on, installs them when it is asked
+#    for them by the list's name, without removing a package, goes back to
+#    the released versions, and installs them again;
 #  - where uconsole-encrypt can unlock with a security key, the initramfs
 #    that its hook builds for a system with one lets cryptsetup load
 #    systemd's plugin for the key's token, and libfido2 through it.
@@ -421,6 +425,95 @@ expect "Each support package: installed version, candidate version, where it com
 expect "The package of /usr/bin/pinctrl" "pinctrl: /usr/bin/pinctrl" "$(chroot "$R" dpkg -S /usr/bin/pinctrl)"
 expect "uconsole-audio.service, as systemctl sees it" "enabled" \
 	"$(chroot "$R" systemctl --root=/ is-enabled uconsole-audio.service 2>&1 || true)"
+
+echo "== The repository's candidates =="
+# Packages that are published and not released, in a list of their own
+# that apt takes nothing from by itself. The package that switches the
+# list on comes from the released list. Then, for the candidates of the
+# packages that are installed: apt full-upgrade leaves them alone; asked
+# for them by the list's name, apt installs them and removes no package;
+# going back to the released versions works, and so does installing the
+# candidates once more, which then stay for the checks that follow. After
+# each step /boot/firmware has to hold the new kernel, as apt rebuilds the
+# initramfs when a package with an initramfs hook changes.
+PROPOSED_SOURCES_PATH="/etc/apt/sources.list.d/$REPO_ORIGIN-proposed.sources"
+installed_version() { # <package>: its version when it is installed
+	chroot "$R" dpkg-query -W -f '${db:Status-Abbrev} ${Version}\n' "$1" 2>/dev/null | awk '$1 == "ii" {print $2}' || true
+}
+installed_packages() {
+	chroot "$R" dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' | awk '$1 == "ii" {print $2}' | sort
+}
+CANDIDATES="" # "<package> <installed version> <candidate's version>" lines
+for deb in /site/pool/proposed/*.deb; do
+	[ -f "$deb" ] || continue
+	p="$(dpkg-deb -f "$deb" Package)"
+	v="$(installed_version "$p")"
+	[ -z "$v" ] || CANDIDATES+="$p $v $(dpkg-deb -f "$deb" Version)"$'\n'
+done
+CANDIDATES="$(sort <<<"${CANDIDATES%$'\n'}")"
+if [ -z "$CANDIDATES" ]; then
+	echo "The repository has no candidate of an installed package: nothing to check"
+else
+	echo "Candidates of installed packages (package, installed version, candidate):"
+	sed 's/^/  /' <<<"$CANDIDATES"
+	mapfile -t NAMES < <(cut -d' ' -f1 <<<"$CANDIDATES")
+	mapfile -t RELEASED < <(awk '{print $1 "=" $2}' <<<"$CANDIDATES")
+	candidate_versions() { # "<package> <installed version>" of each package that has a candidate
+		local p
+		for p in "${NAMES[@]}"; do
+			echo "$p $(installed_version "$p")"
+		done
+	}
+	candidate_actions() { # what the last simulated run does to those packages
+		local p
+		for p in "${NAMES[@]}"; do
+			sed -n -E -e "s/^Inst ($p) (\\[[^]]*\\] )?\\(([^ ]+) .*/Inst \\1 \\3/p" -e "s/^(Remv|Purg) ($p) .*/\\1 \\2/p" <<<"$SIM"
+		done
+	}
+	apt_get install -y "$PROPOSED_PACKAGE"
+	expect "The apt source entry of the candidates' list" \
+		"$(printf '%s\n' "Types: deb" "URIs: $REPO_URL" "Suites: $REPO_PROPOSED_SUITE" "Components: $REPO_COMPONENT" \
+			"Architectures: $REPO_ARCHITECTURES" "Signed-By: /usr/share/keyrings/$KEYRING_PACKAGE.gpg")" \
+		"$(cat "$R$PROPOSED_SOURCES_PATH")"
+	if [ "$PUBLISHED" = 0 ]; then
+		sed -i "s#^URIs: .*#URIs: $SERVER#" "$R$PROPOSED_SOURCES_PATH"
+	fi
+	out="$(apt_get update 2>&1)" || { echo "$out"; fail "apt-get update failed with the candidates' list"; }
+	if grep -E '^(E|Err):' <<<"$out" || grep -E '^W:' <<<"$out" | grep -F "${REPO#*://}"; then
+		fail "apt-get update reported the lines above with the candidates' list"
+	fi
+	echo "apt-get update: the candidates' list and its signature are accepted"
+	expect "apt's choice for each package that has a candidate: the released version, which is installed" \
+		"$(cut -d' ' -f1,2 <<<"$CANDIDATES")" \
+		"$(for p in "${NAMES[@]}"; do
+			echo "$p $(chroot "$R" env LC_ALL=C apt-cache policy "$p" | awk '$1 == "Candidate:" {print $2}')"
+		done)"
+	simulate apt-get -s full-upgrade
+	expect "What apt full-upgrade does to those packages, with the candidates' list switched on" "" "$(candidate_actions)"
+
+	BEFORE="$(installed_packages)"
+	simulate apt-get -s install -t "$REPO_PROPOSED_SUITE" "${NAMES[@]}"
+	expect "Packages that installing the candidates removes" "" "$(grep -E '^(Purg|Remv) ' <<<"$SIM" || true)"
+	expect "What installing the candidates does to their packages" \
+		"$(awk '{print "Inst " $1 " " $3}' <<<"$CANDIDATES")" "$(candidate_actions)"
+	apt_get install -y -t "$REPO_PROPOSED_SUITE" "${NAMES[@]}"
+	expect "Installed versions with the candidates" "$(cut -d' ' -f1,3 <<<"$CANDIDATES")" "$(candidate_versions)"
+	expect "Packages that are no longer installed" "" "$(comm -23 <(echo "$BEFORE") <(installed_packages))"
+	KREL="$NEW_KREL" check_boot_firmware || fail "/boot/firmware does not hold $NEW_KREL with the candidates installed"
+
+	simulate apt-get -s install --allow-downgrades "${RELEASED[@]}"
+	expect "Packages that going back to the released versions removes" "" "$(grep -E '^(Purg|Remv) ' <<<"$SIM" || true)"
+	apt_get install -y --allow-downgrades "${RELEASED[@]}"
+	expect "Installed versions after going back" "$(cut -d' ' -f1,2 <<<"$CANDIDATES")" "$(candidate_versions)"
+	expect "Packages that are no longer installed" "" "$(comm -23 <(echo "$BEFORE") <(installed_packages))"
+	KREL="$NEW_KREL" check_boot_firmware || fail "/boot/firmware does not hold $NEW_KREL after going back"
+
+	apt_get install -y -t "$REPO_PROPOSED_SUITE" "${NAMES[@]}"
+	expect "Installed versions with the candidates, installed once more" "$(cut -d' ' -f1,3 <<<"$CANDIDATES")" \
+		"$(candidate_versions)"
+	simulate apt-get -s full-upgrade
+	expect "What apt full-upgrade does to those packages with the candidates installed" "" "$(candidate_actions)"
+fi
 
 echo "== A security key's parts in an initramfs =="
 # Where an encrypted system has a security key, uconsole-encrypt's hook

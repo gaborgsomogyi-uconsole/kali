@@ -6,6 +6,13 @@ the support packages `pinctrl`, `brcmfmac-nexmon-dkms`, `uconsole-audio`,
 `uconsole-check`, `uconsole-defaults` and `uconsole-encrypt`, built in [`../packages`](../packages). A uConsole is set up for the repository with
 one package; from then on `apt upgrade` brings each new kernel version.
 
+The repository has two lists. `kali` is the released one, which every
+uConsole installs and upgrades from. `kali-proposed` holds the candidates:
+packages that are built and not released yet, to be tried on a uConsole
+first. apt takes a candidate only when it is asked to, and a candidate is
+released as the very file that was tried: nothing is built again in
+between.
+
 The repository is published at `https://gaborgsomogyi-uconsole.github.io/apt`,
 the GitHub Pages of
 [gaborgsomogyi-uconsole/apt](https://github.com/gaborgsomogyi-uconsole/apt).
@@ -33,6 +40,43 @@ works, by itself after every apt run, `uconsole-defaults` sets the
 desktop's defaults for the uConsole, and `uconsole-encrypt` encrypts the
 system in place when asked; see [`../packages`](../packages).
 
+### Trying a candidate
+
+One package switches the candidates' list on:
+
+```
+sudo apt install gaborgsomogyi-uconsole-proposed
+sudo apt update
+```
+
+It installs the list's apt source entry as
+`/etc/apt/sources.list.d/gaborgsomogyi-uconsole-proposed.sources`. From
+then on apt knows the candidates and takes none by itself: the list's
+Release file says `NotAutomatic: yes`, which gives its packages the
+priority 1, below that of every installed package (`apt_preferences(5)`),
+so `apt upgrade` and `apt full-upgrade` leave them alone, also when a
+newer candidate of an installed candidate comes. `apt-cache policy
+<package>` shows a candidate with that priority. A candidate comes when it
+is asked for with the list's name:
+
+```
+sudo apt install -t kali-proposed uconsole-encrypt uconsole-check
+```
+
+Name every package to try in one command, with `-t kali-proposed`: apt
+then takes what they need from the same list. The other form,
+`apt install <package>/kali-proposed`, takes that one package from the
+list and nothing else, and where the candidate breaks the installed
+version of another package, apt removes that package instead of upgrading
+it.
+
+When the candidate is released, the uConsole has nothing to do: the
+released file is the one that it has. When the candidate is withdrawn, the
+uConsole keeps it until it is told otherwise:
+`sudo apt install <package>=<released version>`, for every candidate in
+one command, goes back. `sudo apt purge gaborgsomogyi-uconsole-proposed`
+switches the list off.
+
 ## What the repository holds
 
 | Packages | Which versions |
@@ -40,7 +84,11 @@ system in place when asked; see [`../packages`](../packages).
 | `linux-image-<release>`, `linux-headers-<release>` | The newest two kernel versions (`REPO_KEEP_KERNELS`), so the one before stays installable |
 | `linux-image-uconsole-rpi-v8`, `linux-headers-uconsole-rpi-v8` | The newest |
 | `pinctrl`, `uconsole-audio`, `uconsole-check`, `uconsole-defaults`, `uconsole-encrypt` | The newest |
-| `gaborgsomogyi-uconsole-archive-keyring` | The newest |
+| `gaborgsomogyi-uconsole-archive-keyring`, `gaborgsomogyi-uconsole-proposed` | The newest |
+
+That is the released list. The candidates' list holds the packages that
+are published and not released: a newer version of a package above, or a
+newer kernel with its meta packages. It is empty between two releases.
 
 `linux-libc-dev`, which the kernel build makes too, stays out: Kali has
 its own package of that name, and ours would compete with it.
@@ -52,19 +100,32 @@ repository's identity: its URL, and the Release fields Origin
 `gaborgsomogyi-uconsole`, Label `uConsole`, Suite and Codename `kali`,
 Component `main` and Architectures `arm64`. apt on a device records the
 Origin, Label and Codename and asks before it accepts different ones, so
-these do not change.
+these do not change. The candidates' list has the same Origin and Label,
+and `kali-proposed` as its Suite and Codename.
 
 The published files:
 
 | Path | What it is |
 |---|---|
-| `dists/kali/InRelease` | The Release, signed |
-| `dists/kali/Release`, `dists/kali/Release.gpg` | The Release, and its signature apart |
-| `dists/kali/main/binary-arm64/Packages` (also `.gz`, `.xz`) | The package index |
-| `pool/main/*.deb` | The packages |
+| `dists/kali/InRelease` | The released list's Release, signed |
+| `dists/kali/Release`, `dists/kali/Release.gpg` | That Release, and its signature apart |
+| `dists/kali/main/binary-arm64/Packages` (also `.gz`, `.xz`) | The released list's package index |
+| `dists/kali-proposed/...` | The same three for the candidates' list |
+| `pool/main/*.deb` | The released packages |
+| `pool/proposed/*.deb` | The candidates |
+| `published.sha256` | Every package file that the repository ever held, with its SHA256 |
 | `gaborgsomogyi-uconsole-archive-keyring.deb` | The keyring package under a name without version, for the first download |
 | `signing-key.asc` | The public key |
 | `index.html` | A page with the commands above and the key's fingerprint |
+| `.gitattributes` | Tells git to keep every file as it is in every checkout |
+
+A package version stands for one file, for good. apt tells packages apart
+by name and version alone: of two files with one version it takes the
+second for the first, or, where a control field differs, puts the second
+in place of the first without a word. `published.sha256` is the
+repository's memory of that: a command stops when a file comes again with
+other content, also when its candidate was withdrawn in between. A changed
+package needs a new version.
 
 ## The signing key
 
@@ -90,9 +151,18 @@ folder holds the secret key, protected by the passphrase, and
   from it, for example in a password manager. Without the folder no
   release can be signed that a uConsole accepts.
 - The public key is [keyring/signing-key.asc](keyring/signing-key.asc).
-  `build` signs only with the secret key that belongs to it.
+  A command signs only with the secret key that belongs to it.
 
-## Making a release
+## Releasing a package
+
+A package gets to the uConsoles in two steps. It is published as a
+candidate and tried on a uConsole. Then the published file is released.
+Between the two nothing is built: what was tried is what everybody gets,
+and a build that would come out differently on another machine or another
+day cannot get in between. The released list gets a package in no other
+way. The tool's own two packages are the exception: it makes the keyring
+package and the package that switches the candidates' list on itself, and
+puts them into the released list when they are not there.
 
 Needs Docker, as the kernel build does. Docker Desktop may ask whether it
 may share this folder, the key folder and the image's folder with the
@@ -101,22 +171,44 @@ container; the command waits until you answer yes.
 | Step | Windows | Linux, macOS |
 |---|---|---|
 | Once: make the signing key | `apt\repo.cmd keygen` | `apt/repo.sh keygen` |
-| Check the tool | `apt\repo.cmd test` | `apt/repo.sh test` |
-| Copy the published repository | `git clone --depth 1 https://github.com/gaborgsomogyi-uconsole/apt.git apt\out\published` | the same, with `apt/out/published` |
-| Assemble and sign the repository from `kernel/out` and `packages/out` | `apt\repo.cmd build --previous apt\out\published` | `apt/repo.sh build --previous apt/out/published` |
-| Check the signed repository | `apt\repo.cmd test --site apt\out\site --previous apt\out\published` | `apt/repo.sh test --site apt/out/site --previous apt/out/published` |
-| Upgrade a uConsole image from it | `apt\repo.cmd upgrade-test --image <image> --site apt\out\site` | `apt/repo.sh upgrade-test --image <image> --site apt/out/site` |
+| Copy the published repository | `git clone --depth 1 -c core.autocrlf=false https://github.com/gaborgsomogyi-uconsole/apt.git apt\out\published` | the same, with `apt/out/published` |
+| Rehearse with a throwaway key | `apt\repo.cmd test --previous apt\out\published`, then `apt\repo.cmd upgrade-test --image <image>` | `apt/repo.sh test --previous apt/out/published`, then `apt/repo.sh upgrade-test --image <image>` |
+| Put the new packages of `kernel/out` and `packages/out` into the candidates' list, and sign it | `apt\repo.cmd propose --previous apt\out\published` | `apt/repo.sh propose --previous apt/out/published` |
+| Check the signed repository | `apt\repo.cmd test --site apt\out\site --step propose --previous apt\out\published` | `apt/repo.sh test --site apt/out/site --step propose --previous apt/out/published` |
+| Try it on a uConsole image | `apt\repo.cmd upgrade-test --image <image> --site apt\out\site` | `apt/repo.sh upgrade-test --image <image> --site apt/out/site` |
 | Publish it | the commands below, in Git Bash | the commands below |
+| Try the candidates on a uConsole | [Trying a candidate](#trying-a-candidate) | the same |
+| Copy the published repository again, release its candidates, and sign | `apt\repo.cmd release --previous apt\out\published` | `apt/repo.sh release --previous apt/out/published` |
+| Check, try on an image, and publish, as above | with `--step release` | with `--step release` |
 | Upgrade a uConsole image from the published repository | `apt\repo.cmd upgrade-test --image <image> --site apt\out\site --published` | `apt/repo.sh upgrade-test --image <image> --site apt/out/site --published` |
 
-`keygen` and `build` ask for the passphrase, so they run in a terminal.
-`build` takes the kernel packages from `kernel/out` (`--packages` names
+A candidate that fails does not get released. `withdraw`, in place of
+`release`, empties the candidates' list, with `--step withdraw` for the
+check; or `propose` puts the next version in its place. A uConsole that
+installed the failed candidate keeps it until it installs another version.
+
+The commands that sign ask for the passphrase, so they run in a terminal:
+`keygen`, `propose`, `release`, `withdraw`, and `build`, which makes the
+first repository where none is published yet.
+
+`propose` takes the kernel packages from `kernel/out` (`--packages` names
 another folder) and the support packages from `packages/out`
-(`--support-packages`), and writes the repository to `apt/out/site`. With
-`--previous` naming a copy of the published repository, build keeps its
-earlier kernel version. The same package version with other content stops
-the build: a rebuild of a kernel version needs a new package revision
-(`KERNEL_PKG_REVISION` in [../kernel/source.env](../kernel/source.env)).
+(`--support-packages`), and writes the repository to `apt/out/site`. The
+candidates are the packages there that are not released: a package of the
+released list has to come as the same file, any other has to be newer
+than the released version of its name, and a kernel has to be one that
+the released list would keep. The released list stays the published one,
+file for file, with its signature: a uConsole that does not use the
+candidates' list sees no change. `release` and `withdraw` read no build
+folder: `release` takes the candidates' files from the copy of the
+published repository, and the released list then keeps the newest two
+kernel versions and the newest version of every other package.
+
+The copy of the published repository has to be what is published, as the
+commands take its files as they are, so they check its signatures and
+checksums first, before they sign anything. git must not convert line
+endings in it: the option in the clone command above sees to that, and so
+does the `.gitattributes` file that the repository carries.
 
 `upgrade-test` needs a uConsole image as the image build makes it, with an
 older uConsole kernel: a released image, which has the meta packages of
@@ -127,9 +219,11 @@ the image stays as it is.
 Publishing replaces the `main` branch of the `apt` repository with one
 commit that holds `apt/out/site`, so the repository holds only what is
 published; GitHub Pages serves it about a minute later. The commit
-message names the kernel release and package version, and the commits of
+message names what is released and what is a candidate, and the commits of
 this repository that the packages and the repository were made from.
-`core.autocrlf false` keeps every file as it was signed:
+`core.autocrlf false` keeps every file as it was signed. The push goes
+through only while the published repository is still the copy that the
+command worked on:
 
 ```
 git init -b main apt/out/publish
@@ -137,47 +231,100 @@ cp -a apt/out/site/. apt/out/publish/
 cd apt/out/publish
 git config core.autocrlf false
 git add -A
-git commit -m "Kernel <release>, package version <version>"
-git push --force https://github.com/gaborgsomogyi-uconsole/apt.git main
+git commit -m "Candidates: <packages and versions>"
+git push --force-with-lease=main:$(git -C ../published rev-parse HEAD) https://github.com/gaborgsomogyi-uconsole/apt.git main
 ```
 
 ## What the tests check
 
-`test` runs `keygen` and `build` in a terminal of their own, the way a
-person runs them, with a throwaway key and passphrase, and stops when one
-of these fails:
+`test` runs `keygen` and the commands in a terminal of their own, the way
+a person runs them, with a throwaway key and passphrase, and stops when
+one of these fails.
+
+On the repository that `build` makes of the packages given:
 
 - `keygen` leaves a key folder that holds a key as it is, and `build`
   refuses a key folder without the secret key of the public key it
   publishes.
-- The Release has the fields of `repo.env`, and the size and SHA256 of
-  every index file it lists.
-- The index lists every package file in the pool once, with its size and
-  SHA256, and no other file; the packages are those of `kernel/out`
-  without `linux-libc-dev`, those of `packages/out`, and the keyring
-  package.
-- The keyring package holds the public key and the apt source entry,
-  nothing else, and marks the entry as a configuration file.
-- `InRelease` and `Release.gpg` carry valid signatures of the key, checked
-  with gpg.
+- Each list's Release has the fields of `repo.env`, the candidates' also
+  `NotAutomatic: yes`, and the size and SHA256 of every index file it
+  lists.
+- Each index lists every package file of its list's folder once, with its
+  size and SHA256, and no other file; the released packages are those of
+  `kernel/out` without `linux-libc-dev`, those of `packages/out`, and the
+  tool's own two.
+- The keyring package holds the public key and the apt source entry, the
+  other one the candidates' source entry and a dependency on the keyring
+  package; neither holds anything else, and both mark their entry as a
+  configuration file.
+- `published.sha256` names every package file with its SHA256, each name
+  once.
+- `InRelease` and `Release.gpg` of both lists carry valid signatures of
+  the key, checked with gpg.
 - apt, with sqv as on the uConsole, accepts the repository from a web
   server with the keyring package's key, offers the meta and support
   packages in the pool's versions, and downloads packages identical to the
-  pool's.
-- apt refuses the repository when an index changed after signing, when
-  another key signed the Release, and when the Release has no signature,
+  pool's. It knows no candidate without the entry of the candidates' list.
+  With it, each candidate has the priority 1 and the released version
+  stays apt's choice, and what apt downloads with `-t kali-proposed` is
+  the candidate's file.
+- apt refuses either list when its index changed after signing, when
+  another key signed its Release, and when the Release has no signature,
   and refuses a package changed after signing.
-- With two older kernel versions and an older `pinctrl` in the earlier
-  repository, the newest two kernel versions stay, and the meta and support
-  packages only in the newest version.
-- A signed repository that keeps a kernel of an earlier repository passes
-  the file checks when that repository is named. They stop when it is not
-  named, and when a kept package is not that repository's file.
 
-`test --site` runs the file and apt checks on a built repository, against
-`keyring/signing-key.asc`. With `--previous` naming the copy of the
-published repository that `build` got, it expects the kernel packages that
-build kept from it, and checks that they are the published files.
+Then on stand-in packages, the way of a package through the two lists:
+
+- `build` of three kernel versions releases the newest two.
+- `propose` of a newer kernel and of two support packages, of which the
+  first breaks the old version of the second: these are the candidates,
+  an older kernel that is given with them is not, the released list's
+  files and signature are the ones of before, and only the candidates'
+  list is signed.
+- apt on a uConsole with the released packages and the candidates' list
+  switched on: `upgrade` and `full-upgrade` plan nothing; `install -t
+  kali-proposed` of the first support package plans it together with the
+  second, and of the meta packages together with the new kernel.
+- `release`: the released list has the candidates as the published files,
+  no longer the oldest kernel version, and no candidate is left. A
+  uConsole that had installed the candidates has nothing to do, another
+  one upgrades to them.
+- `withdraw`, in place of `release`: the candidates' list is empty, the
+  released list is the one of before, and the ledger keeps the candidates.
+  A uConsole that had installed two of them keeps them, and goes back to
+  the released versions when asked. The same files can be proposed again;
+  the same version with other content cannot.
+- A newer version of one of the tool's own packages takes the place of the
+  published one in the released list, which is then signed again.
+- `propose` on a published repository from before the candidates' list,
+  with one list and no ledger: it gets the candidates' list, the package
+  that switches that list on, and the ledger, and keeps every package it
+  holds.
+- The commands refuse: `build` where a repository is published; `propose`,
+  `release` and `withdraw` without the published repository, or with a
+  copy of it whose index has other line endings, whose package file is
+  not the index's, whose Release or InRelease another key signed, or
+  whose InRelease is not its Release; `propose` of
+  nothing new, of a version older than the released one, of a released
+  version with other content, and of two unreleased versions of one
+  package; `release` and `withdraw` without a candidate.
+- The site check stops on a repository that is not what its step is to
+  leave: a released file or a candidate that is not the file it was made
+  from, a released package that was no candidate, a released list that
+  changed where the step leaves it, candidates left after a release, a
+  kept list with other files than the published ones, a ledger that lost a
+  line, a candidates' list without `NotAutomatic`, and a package file
+  that no index names.
+
+With `--previous` naming the copy of the published repository, `test` also
+makes the repository that `upgrade-test` then uses: the published packages
+as the released ones and the packages given as candidates, signed with the
+throwaway key.
+
+`test --site` with `--step` runs the file and apt checks on a repository
+that the step made, against `keyring/signing-key.asc`, the packages given,
+and the copy of the published repository that `--previous` names: every
+package file has to be the file it was made from, and a list that holds
+what is published has to have the published files.
 
 `upgrade-test` installs the keyring package in a chroot of the image and
 checks that apt accepts the repository and takes the meta packages from
@@ -198,7 +345,13 @@ an image without them, stand-ins take their place for the `apt upgrade`
 checks. Then it installs the support packages from the repository, without
 removing any package, and checks that `/usr/bin/pinctrl` belongs to the
 `pinctrl` package and that `systemctl` reports `uconsole-audio.service` as
-enabled. Where uconsole-encrypt can unlock with a security key, it builds
+enabled. Where the repository has candidates of installed packages, it
+installs the package that switches their list on, and checks that
+`apt full-upgrade` leaves those packages alone, that
+`apt install -t kali-proposed` installs the candidates and removes no
+package, that going back to the released versions works, and that the
+candidates install once more; `/boot/firmware` has to hold the new kernel
+after each step. Where uconsole-encrypt can unlock with a security key, it builds
 the initramfs of a system with one, for which a stand-in tells
 uconsole-encrypt's hook of a key, and checks in the unpacked initramfs
 that `fido2-token` runs, and that cryptsetup, asked to open a LUKS2
@@ -222,6 +375,9 @@ packages:
   with that setting plymouth's hook adds no display driver.
   uconsole-encrypt's hook adds the uConsole's display driver, panel and
   backlight itself.
+- `dpkg: warning: downgrading <package> (<candidate's version>) to
+  (<released version>)`, where the test goes back from the candidates to
+  the released versions: that step installs the older version on purpose.
 - `dpkg: warning: ... directory '/lib/modules/6.12.62-uconsole-rpi-v8' not
   empty`, when the old kernel of an image from before the repository is
   purged: the 6.12.62 package was built with an older kmod and lacks the
@@ -231,6 +387,10 @@ packages:
 ## Open work
 
 - Publishing has no command of its own: it is the git commands above.
+- `upgrade-test` goes through the candidates' list with packages that are
+  no kernel. A kernel candidate does not fit it yet: after the install
+  `/boot/firmware` holds the candidate's kernel, which the test does not
+  expect, and going back means purging that kernel as well.
 - Extending the key before it expires, and replacing it if it is lost or
   leaked, have no command yet. Extending means a new expiry on the key and
   the subkey, the public key exported again into `keyring/signing-key.asc`,
