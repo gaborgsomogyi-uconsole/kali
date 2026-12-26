@@ -1,3 +1,18 @@
+uconsole-check (1.13) kali; urgency=medium
+
+  * system.encryption tells a warning of uconsole-encrypt in
+    uconsole-encrypt's own words. uconsole-encrypt 1.7 warns of a second
+    thing besides an unfinished setup: a start that would ask for the
+    passphrase where the system has a security key, because the initramfs
+    lacks what the key needs. The check named every warning as an
+    unfinished setup. The advice is the service's log while the setup is
+    unfinished, and rebuilding the initramfs otherwise.
+  * system.startup names the part of an encrypted system's start that it
+    judges as the one after the unlock prompt, which asks for the
+    passphrase or for a security key's PIN.
+
+ -- Gabor Somogyi <18561820+gaborgsomogyi@users.noreply.github.com>  Sat, 26 Dec 2026 02:40:00 +0000
+
 uconsole-check (1.12) kali; urgency=medium
 
   * system.startup judges an encrypted system's start by the part after

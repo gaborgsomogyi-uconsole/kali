@@ -27,7 +27,7 @@ import wave
 import xml.etree.ElementTree as ET
 import zlib
 
-VERSION = "1.12"
+VERSION = "1.13"
 
 REPO_URL = "https://gaborgsomogyi-uconsole.github.io/apt"
 SOURCES_FILE = "/etc/apt/sources.list.d/gaborgsomogyi-uconsole.sources"
@@ -1561,20 +1561,21 @@ def check_startup(s):
     slowest = blame.stdout.strip().splitlines()[:8]
     details = c.describe() + ["slowest units:"] + ["  " + line.strip() for line in slowest]
     # The initramfs runs in what systemd counts as the kernel's part of the
-    # start. On an encrypted system that part waits for the passphrase, and
-    # at a start that uconsole-encrypt's script had work at, for a new
-    # passphrase or for the encryption itself; how long a person takes to
-    # type says nothing of the uConsole, so the part after it is judged.
+    # start. On an encrypted system that part waits for the passphrase or
+    # for a security key's PIN, and at a start that uconsole-encrypt's
+    # script had work at, for a new passphrase or for the encryption
+    # itself; how long a person takes to type says nothing of the uConsole,
+    # so the part after it is judged.
     kind, _ = encrypt_start_result(s)
     if kind in ("encrypted", "resumed"):
         return Result("system.startup", "Start", OK,
                       f"the last start finished the encryption of the system and took {total:.0f} s", details=details)
     prompted = kind is not None or root_filesystem(s)[0].get("SOURCE", "").startswith("/dev/mapper/")
     judged = after if prompted else total
-    told = f"{after:.1f} s after the passphrase prompt" if prompted else f"{total:.1f} s"
+    told = f"{after:.1f} s after the unlock prompt" if prompted else f"{total:.1f} s"
     if judged > 30:
         return Result("system.startup", "Start", WARNING, f"the start took {told}",
-                      f"Start: the last start took {judged:.0f} seconds" + (" after the passphrase prompt" if prompted
+                      f"Start: the last start took {judged:.0f} seconds" + (" after the unlock prompt" if prompted
                                                                              else "")
                       + f"; the slowest step was {slowest[0].split()[-1] if slowest else '?'}.", details)
     return Result("system.startup", "Start", OK,
@@ -2029,10 +2030,15 @@ def check_encryption(s):
                       "sudo uconsole-encrypt --cancel", details)
     line = f"the system is encrypted ({info['type']}, {info.get('cipher', '?')})"
     if level == "warning":
-        return Result("system.encryption", "Encryption", WARNING, line + "; its setup is not finished",
-                      "Encryption: the system is encrypted, and uconsole-encrypt's own script in the initramfs opens "
-                      "it, as uconsole-encrypt.service has not finished setting it up for cryptroot; its log says "
-                      "why: journalctl -b -u uconsole-encrypt.service", details)
+        # The system starts, but not as it is set up: with the setup of the
+        # encryption unfinished, which uconsole-encrypt.service finishes at
+        # a start while the request is there, or without what a security
+        # key needs. uconsole-encrypt says which, in its own words.
+        advice = ("uconsole-encrypt.service finishes the setup at a start, and its log says why it did not: "
+                  "journalctl -b -u uconsole-encrypt.service" if request is not None else
+                  "Rebuild the initramfs: sudo update-initramfs -u -k all; then run uconsole-check again")
+        return Result("system.encryption", "Encryption", WARNING, f"{line}; {summary.split(':')[0]}",
+                      f"Encryption: the system is encrypted, but {summary}. {advice}.", details)
     return Result("system.encryption", "Encryption", OK, line, details=details)
 
 

@@ -1410,7 +1410,7 @@ def main():
     # On an encrypted system, and at a start that uconsole-encrypt's script
     # had work at, the kernel's part of the start waits for a person, and
     # the start is judged by the part after it.
-    prompted_start = "OK the last start took 12.9 s; 8.0 s after the passphrase prompt"
+    prompted_start = "OK the last start took 12.9 s; 8.0 s after the unlock prompt"
 
     def prompted_case(name, change, expected, *more, **options):
         case(name, change, dict({"system.startup": prompted_start}, **expected), *more, **options)
@@ -1438,14 +1438,29 @@ def main():
          {"system.encryption": "WARNING the system is encrypted at the next start"}, exit_code=0)
     prompted_case("the encrypted system", encrypted(),
          {"system.encryption": "OK the system is encrypted (LUKS2, xchacha12,aes-adiantum-plain64)"}, exit_code=0)
+    unfinished = ("the setup of the encryption is not finished: uconsole-encrypt's own script opens root_crypt, as "
+                  "cryptroot has no entry for it yet")
+    without_key = ("the next start asks for the passphrase and not for the security key: /boot/firmware/initramfs8 "
+                   "lacks fido2-token")
+    encrypted_line = "WARNING the system is encrypted (LUKS2, xchacha12,aes-adiantum-plain64); "
     prompted_case("the encrypted system, opened by uconsole-encrypt's own script",
-         encrypted(next_start("warning", "uconsole-encrypt's own script opens root_crypt, as cryptroot has no entry "
-                              "for it yet")),
-         {"system.encryption": "WARNING the system is encrypted (LUKS2, xchacha12,aes-adiantum-plain64); its setup "
-                               "is not finished"},
-         "WARNING     Encryption: the system is encrypted, and uconsole-encrypt's own script in the initramfs opens "
-         "it, as uconsole-encrypt.service has not finished setting it up for cryptroot; its log says why: "
-         "journalctl -b -u uconsole-encrypt.service", exit_code=0)
+         encrypted(next_start("warning", unfinished), set_file("/etc/uconsole-encrypt/request", ENCRYPT_REQUEST)),
+         {"system.encryption": encrypted_line + "the setup of the encryption is not finished"},
+         f"WARNING     Encryption: the system is encrypted, but {unfinished}. uconsole-encrypt.service finishes the "
+         "setup at a start, and its log says why it did not: journalctl -b -u uconsole-encrypt.service.",
+         exit_code=0)
+    prompted_case("the encrypted system, whose next start cannot use its security key",
+         encrypted(next_start("warning", without_key)),
+         {"system.encryption": encrypted_line + "the next start asks for the passphrase and not for the security key"},
+         f"WARNING     Encryption: the system is encrypted, but {without_key}. Rebuild the initramfs: "
+         "sudo update-initramfs -u -k all; then run uconsole-check again.", exit_code=0)
+    prompted_case("the encrypted system with both, unfinished and without what its security key needs",
+         encrypted(next_start("warning", unfinished + "; " + without_key),
+                   set_file("/etc/uconsole-encrypt/request", ENCRYPT_REQUEST)),
+         {"system.encryption": encrypted_line + "the setup of the encryption is not finished"},
+         f"WARNING     Encryption: the system is encrypted, but {unfinished}; {without_key}. uconsole-encrypt.service "
+         "finishes the setup at a start, and its log says why it did not: journalctl -b -u "
+         "uconsole-encrypt.service.", exit_code=0)
     prompted_case("uconsole-encrypt finds that the next start could not unlock the system",
          encrypted(next_start("problem", "the next start cannot unlock the system: /boot/firmware/initramfs8 lacks "
                               "the panel driver panel-cwu50", 1)),
@@ -1493,12 +1508,12 @@ def main():
     case("an encrypted system whose passphrase took 19 seconds to type",
          encrypted(start_took("Startup finished in 23.678s (kernel) + 8.003s (userspace) = 31.682s")),
          {"system.encryption": "OK the system is encrypted (LUKS2, xchacha12,aes-adiantum-plain64)",
-          "system.startup": "OK the last start took 31.7 s; 8.0 s after the passphrase prompt"}, exit_code=0)
-    case("an encrypted system that took long after its passphrase prompt",
+          "system.startup": "OK the last start took 31.7 s; 8.0 s after the unlock prompt"}, exit_code=0)
+    case("an encrypted system that took long after its unlock prompt",
          encrypted(start_took("Startup finished in 23.678s (kernel) + 36.111s (userspace) = 59.789s")),
          {"system.encryption": "OK the system is encrypted (LUKS2, xchacha12,aes-adiantum-plain64)",
-          "system.startup": "WARNING the start took 36.1 s after the passphrase prompt"},
-         "WARNING     Start: the last start took 36 seconds after the passphrase prompt; the slowest step was "
+          "system.startup": "WARNING the start took 36.1 s after the unlock prompt"},
+         "WARNING     Start: the last start took 36 seconds after the unlock prompt; the slowest step was "
          "dev-mmcblk0p2.device.", exit_code=0)
     encrypting = "Startup finished in 54min 3.350s (kernel) + 43.713s (userspace) = 54min 47.063s"
     finish_first = "37.807s uconsole-encrypt.service\n2.391s phpsessionclean.service\n"
@@ -1526,8 +1541,8 @@ def main():
                 set_file("/run/initramfs/uconsole-encrypt.log", "result: skipped: no answer in time: the uConsole "
                          "starts without encrypting, and asks again at the next start.\n")),
          {"system.encryption": "WARNING the system is encrypted at the next start",
-          "system.startup": "OK the last start took 312.9 s; 8.0 s after the passphrase prompt"}, exit_code=0)
-    case("a start whose kernel part took long without a passphrase prompt",
+          "system.startup": "OK the last start took 312.9 s; 8.0 s after the unlock prompt"}, exit_code=0)
+    case("a start whose kernel part took long without an unlock prompt",
          start_took("Startup finished in 25.000s (kernel) + 8.020s (userspace) = 33.020s"),
          {"system.startup": "WARNING the start took 33.0 s"},
          "WARNING     Start: the last start took 33 seconds; the slowest step was dev-mmcblk0p2.device.", exit_code=0)
