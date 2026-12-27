@@ -1,0 +1,32 @@
+#!/usr/bin/make -f
+# The source tree holds the files of the nexmon repository that this one
+# firmware needs. The build makes nexmon's compiler plugin and its tool
+# that reads the ROM's patches, takes those patches and the microcode out
+# of the vendor's firmware, compiles nexmon's changes for the chip, and
+# writes them into a copy of the vendor's firmware. nexmon's makefiles are
+# not made for parallel jobs. COMMIT holds the commit of the source, which
+# the firmware names in its version.
+SHELL = /bin/bash
+VERSION = bcm43455c0/7_45_265
+FIRMWARE = cyfmac43455-sdio-standard.bin
+
+%:
+	dh $@
+
+# The two C files hold the vendor's microcode and template RAM: they are
+# made from the vendor's firmware here. Without DISABLE_STATISTICS,
+# nexmon's build reports itself to a server.
+override_dh_auto_build:
+	rm -f patches/$(VERSION)/nexmon/src/ucode_compressed.c patches/$(VERSION)/nexmon/src/templateram.c
+	touch DISABLE_STATISTICS
+	. ./setup_env.sh; set -e; \
+	$(MAKE) -j1 -C "$$(dirname "$$CCPLUGIN")"; \
+	$(MAKE) -j1 -C buildtools/flash_patch_extractor; \
+	$(MAKE) -j1 -C firmwares/$(VERSION); \
+	cd patches/$(VERSION)/nexmon; \
+	mkdir obj gen log; \
+	$(MAKE) -j1 GIT_VERSION="$$(cut -c1-8 "$$NEXMON_ROOT/COMMIT")" $(FIRMWARE)
+
+override_dh_auto_install:
+	install -D -m 0644 patches/$(VERSION)/nexmon/$(FIRMWARE) \
+		debian/uconsole-wifi-firmware/usr/lib/firmware/cypress/cyfmac43455-sdio-nexmon.bin

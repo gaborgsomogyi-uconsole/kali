@@ -1,0 +1,8 @@
+uconsole-wifi-firmware (7.45.265+uconsole1) kali; urgency=medium
+
+  * First release: nexmon's monitor mode and packet injection on the
+    vendor's firmware 7.45.265 for the BCM43455, built from nexmon as the
+    pwnagotchi project keeps it, at commit
+    835d784368402b2d650806cc6d536b1f8c7979b8.
+
+ -- Gabor Somogyi <18561820+gaborgsomogyi@users.noreply.github.com>  Sun, 27 Dec 2026 00:47:00 +0000

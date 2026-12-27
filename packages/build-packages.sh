@@ -3,7 +3,9 @@
 # Builds the uConsole's support packages: pinctrl from Raspberry Pi's
 # utils at the commit that pinctrl/source.env pins, brcmfmac-nexmon-dkms
 # from Kali's packaging of the nexmon Wi-Fi driver at the commit that
-# brcmfmac-nexmon-dkms/source.env pins, with the patches there, and
+# brcmfmac-nexmon-dkms/source.env pins, with the patches there,
+# uconsole-wifi-firmware from the vendor's Wi-Fi firmware and nexmon's
+# changes at the commit that uconsole-wifi-firmware/source.env pins, and
 # uconsole-audio, uconsole-check, uconsole-defaults and uconsole-encrypt
 # from their folders here. Runs in the
 # uconsole-packages-builder container,
@@ -14,7 +16,8 @@
 # Each package is built twice, in two folders, and both builds have to
 # give the same package byte for byte. Then the packages are checked:
 # their control fields and files, pinctrl run on the CPU it is built for,
-# the nexmon driver built for the builder's Kali kernel headers,
+# the nexmon driver built for the builder's Kali kernel headers, the Wi-Fi
+# firmware against the vendor's files and with Kali's firmware-nexmon,
 # uconsole-audio's switching script against a stand-in pinctrl,
 # uconsole-check against the test systems of its tests,
 # uconsole-defaults with xfconf's own settings service, and
@@ -28,7 +31,8 @@ set -euo pipefail
 SRC=/src
 OUT=/out
 WORK=/build
-PACKAGES=(pinctrl brcmfmac-nexmon-dkms uconsole-audio uconsole-check uconsole-defaults uconsole-encrypt)
+PACKAGES=(pinctrl brcmfmac-nexmon-dkms uconsole-audio uconsole-check uconsole-defaults uconsole-encrypt
+	uconsole-wifi-firmware)
 # Packages that apt users see carry this address, not a private one.
 MAINTAINER="Gabor Somogyi <18561820+gaborgsomogyi@users.noreply.github.com>"
 
@@ -77,7 +81,7 @@ trap finish EXIT
 # The packaging goes into the packages as it is, so line endings matter:
 # .gitattributes keeps these files LF in every checkout.
 if grep -r -l -I $'\r' "$SRC/pinctrl" "$SRC/uconsole-audio" "$SRC/uconsole-check" "$SRC/uconsole-defaults" \
-	"$SRC/uconsole-encrypt"; then
+	"$SRC/uconsole-encrypt" "$SRC/uconsole-wifi-firmware"; then
 	fail "the files above have CRLF line endings; check them out again with the repository's .gitattributes"
 fi
 
@@ -91,6 +95,13 @@ fi
 [[ "${NEXMON_REPO:-}" == https://* ]] || fail "NEXMON_REPO in brcmfmac-nexmon-dkms/source.env is not an https URL"
 [[ "${NEXMON_COMMIT:-}" =~ ^[0-9a-f]{40}$ ]] || fail "NEXMON_COMMIT in brcmfmac-nexmon-dkms/source.env is not a full commit id"
 
+# shellcheck source=uconsole-wifi-firmware/source.env
+. "$SRC/uconsole-wifi-firmware/source.env"
+[[ "${WIFI_FIRMWARE_REPO:-}" == https://* ]] ||
+	fail "WIFI_FIRMWARE_REPO in uconsole-wifi-firmware/source.env is not an https URL"
+[[ "${WIFI_FIRMWARE_COMMIT:-}" =~ ^[0-9a-f]{40}$ ]] ||
+	fail "WIFI_FIRMWARE_COMMIT in uconsole-wifi-firmware/source.env is not a full commit id"
+
 # Kali's packaging of the nexmon driver, with the patches on top. Its
 # debian folder, with the changelog, comes from there.
 log "brcmfmac-nexmon-dkms source: $NEXMON_REPO at $NEXMON_COMMIT"
@@ -102,6 +113,22 @@ expect "Checked-out commit" "$NEXMON_COMMIT" "$(git -C "$WORK/nexmon" rev-parse 
 for p in $NEXMON_PATCHES; do
 	log "Applying $p"
 	tr -d '\r' <"$SRC/brcmfmac-nexmon-dkms/patches/$p" | git -C "$WORK/nexmon" apply --whitespace=nowarn -
+done
+
+# The source of the Wi-Fi firmware. The repository holds the firmware of
+# many chips, 1.4 GB: only the files of this one are fetched.
+log "uconsole-wifi-firmware source: $WIFI_FIRMWARE_REPO at $WIFI_FIRMWARE_COMMIT"
+rm -rf "$WORK/wifi"
+git init -q "$WORK/wifi"
+git -C "$WORK/wifi" remote add origin "$WIFI_FIRMWARE_REPO"
+git -C "$WORK/wifi" fetch -q --depth 1 --filter=blob:none origin "$WIFI_FIRMWARE_COMMIT"
+read -r -a WIFI_PATHS <<<"$WIFI_FIRMWARE_PATHS"
+git -C "$WORK/wifi" sparse-checkout set --no-cone "${WIFI_PATHS[@]/#//}"
+git -C "$WORK/wifi" -c advice.detachedHead=false checkout -q FETCH_HEAD
+expect "Checked-out commit" "$WIFI_FIRMWARE_COMMIT" "$(git -C "$WORK/wifi" rev-parse HEAD)"
+for p in $WIFI_FIRMWARE_PATCHES; do
+	log "Applying $p"
+	tr -d '\r' <"$SRC/uconsole-wifi-firmware/patches/$p" | git -C "$WORK/wifi" apply --whitespace=nowarn -
 done
 
 changelog_of() { # <package>: its debian/changelog
@@ -118,6 +145,7 @@ AUDIO_VERSION="$(version_of uconsole-audio)"
 CHECK_VERSION="$(version_of uconsole-check)"
 DEFAULTS_VERSION="$(version_of uconsole-defaults)"
 ENCRYPT_VERSION="$(version_of uconsole-encrypt)"
+WIFI_VERSION="$(version_of uconsole-wifi-firmware)"
 # dpkg-buildpackage takes SOURCE_DATE_EPOCH from the changelog's date, and
 # dpkg-deb sets every file dated later to it. Files dated earlier keep their
 # date, so a changelog dated after the build leaves the build's own times
@@ -137,6 +165,10 @@ COMMIT_DATE="$(TZ=UTC git -C "$WORK/utils" show -s --format=%cd --date=format-lo
 expect "pinctrl's upstream version, the date of its commit" "$COMMIT_DATE" "${PINCTRL_VERSION%-*}"
 CHANGES="$(dpkg-parsechangelog -l "$SRC/pinctrl/debian/changelog" -S Changes | tr -d ' \n')"
 [[ "$CHANGES" == *"$PINCTRL_COMMIT"* ]] || fail "debian/changelog of pinctrl names another commit than $PINCTRL_COMMIT"
+
+CHANGES="$(dpkg-parsechangelog -l "$SRC/uconsole-wifi-firmware/debian/changelog" -S Changes | tr -d ' \n')"
+[[ "$CHANGES" == *"$WIFI_FIRMWARE_COMMIT"* ]] ||
+	fail "debian/changelog of uconsole-wifi-firmware names another commit than $WIFI_FIRMWARE_COMMIT"
 
 # Files from a Windows checkout reach the container with every mode bit
 # set, and debhelper runs a config file that is executable, so the files
@@ -161,6 +193,12 @@ source_tree() { # <package> <folder>: the package's source with its packaging
 		;;
 	uconsole-audio | uconsole-check | uconsole-defaults | uconsole-encrypt)
 		copy_from_src "$SRC/$1" "$2"
+		;;
+	uconsole-wifi-firmware)
+		tar -C "$WORK/wifi" --exclude=.git -c . | tar -x -C "$2"
+		echo "$WIFI_FIRMWARE_COMMIT" >"$2/COMMIT"
+		mkdir "$2/debian"
+		copy_from_src "$SRC/uconsole-wifi-firmware/debian" "$2/debian"
 		;;
 	esac
 	chmod 0755 "$2/debian/rules"
@@ -188,7 +226,7 @@ log "Comparing the two builds"
 EXPECTED_DEBS="$(printf '%s\n' "brcmfmac-nexmon-dkms_${NEXMON_VERSION}_all.deb" \
 	"pinctrl_${PINCTRL_VERSION}_arm64.deb" "uconsole-audio_${AUDIO_VERSION}_all.deb" \
 	"uconsole-check_${CHECK_VERSION}_all.deb" "uconsole-defaults_${DEFAULTS_VERSION}_all.deb" \
-	"uconsole-encrypt_${ENCRYPT_VERSION}_all.deb")"
+	"uconsole-encrypt_${ENCRYPT_VERSION}_all.deb" "uconsole-wifi-firmware_${WIFI_VERSION}_all.deb")"
 expect "Packages of the first build" "$EXPECTED_DEBS" "$(cd "$WORK/a" && ls -- *.deb)"
 expect "Packages of the second build" "$EXPECTED_DEBS" "$(cd "$WORK/b" && ls -- *.deb)"
 for deb in $EXPECTED_DEBS; do
@@ -208,6 +246,7 @@ AUDIO_DEB="$WORK/a/uconsole-audio_${AUDIO_VERSION}_all.deb"
 CHECK_DEB="$WORK/a/uconsole-check_${CHECK_VERSION}_all.deb"
 DEFAULTS_DEB="$WORK/a/uconsole-defaults_${DEFAULTS_VERSION}_all.deb"
 ENCRYPT_DEB="$WORK/a/uconsole-encrypt_${ENCRYPT_VERSION}_all.deb"
+WIFI_DEB="$WORK/a/uconsole-wifi-firmware_${WIFI_VERSION}_all.deb"
 contents() { # <package>: "<mode> <owner> <path>" of each file, by path
 	dpkg-deb -c "$1" | awk '{print $1, $2, $6}' | LC_ALL=C sort -k3
 }
@@ -470,6 +509,7 @@ expect "uconsole-defaults' control fields" \
 	"$(printf '%s\n' "Package: uconsole-defaults" "Version: $DEFAULTS_VERSION" "Architecture: all" "Maintainer: $MAINTAINER")" \
 	"$(dpkg-deb -f "$DEFAULTS_DEB" Package Version Architecture Maintainer)"
 expect "uconsole-defaults' dependencies" "" "$(dependencies "$DEFAULTS_DEB")"
+expect "What uconsole-defaults recommends" "uconsole-wifi-firmware" "$(dpkg-deb -f "$DEFAULTS_DEB" Recommends)"
 expect "uconsole-defaults' files" "$(cat <<'EOF'
 drwxr-xr-x root/root ./
 drwxr-xr-x root/root ./etc/
@@ -854,6 +894,54 @@ python3 "$SRC/uconsole-encrypt/tests/run-tests.py" "$X/usr/sbin/uconsole-encrypt
 	fail "uconsole-encrypt's tests failed, listed above"
 rm -rf "$X"
 
+log "Checking uconsole-wifi-firmware"
+expect "uconsole-wifi-firmware's control fields" \
+	"$(printf '%s\n' "Package: uconsole-wifi-firmware" "Version: $WIFI_VERSION" "Architecture: all" "Maintainer: $MAINTAINER")" \
+	"$(dpkg-deb -f "$WIFI_DEB" Package Version Architecture Maintainer)"
+expect "uconsole-wifi-firmware's dependencies" "firmware-nexmon" "$(dependencies "$WIFI_DEB")"
+expect "uconsole-wifi-firmware's files" "$(cat <<'EOF'
+drwxr-xr-x root/root ./
+drwxr-xr-x root/root ./usr/
+drwxr-xr-x root/root ./usr/lib/
+drwxr-xr-x root/root ./usr/lib/firmware/
+drwxr-xr-x root/root ./usr/lib/firmware/cypress/
+-rw-r--r-- root/root ./usr/lib/firmware/cypress/cyfmac43455-sdio-nexmon.bin
+drwxr-xr-x root/root ./usr/share/
+drwxr-xr-x root/root ./usr/share/doc/
+drwxr-xr-x root/root ./usr/share/doc/uconsole-wifi-firmware/
+-rw-r--r-- root/root ./usr/share/doc/uconsole-wifi-firmware/changelog.gz
+-rw-r--r-- root/root ./usr/share/doc/uconsole-wifi-firmware/copyright
+EOF
+)" "$(contents "$WIFI_DEB")"
+X="$(mktemp -d)"
+dpkg-deb -x "$WIFI_DEB" "$X"
+NEXMON_FILE=/usr/lib/firmware/cypress/cyfmac43455-sdio-nexmon.bin
+log "Checking the Wi-Fi firmware against the vendor's files"
+python3 -I "$SRC/uconsole-wifi-firmware/tests/check-firmware.py" "$WORK/wifi/firmwares/bcm43455c0" "$X$NEXMON_FILE" \
+	"$WIFI_FIRMWARE_COMMIT" || fail "the Wi-Fi firmware is not as it should be, see above"
+FILE_SUM="$(sha256sum <"$X$NEXMON_FILE")"
+rm -rf "$X"
+# With Kali's firmware-nexmon, as on a uConsole. On a CM4 the driver asks
+# for the firmware by the board's name, which firmware-nexmon links to the
+# file that update-alternatives chooses.
+CYPRESS=/usr/lib/firmware/cypress
+driver_gets() { readlink -f "/lib/firmware/brcm/brcmfmac43455-sdio.raspberrypi,4-compute-module.bin"; }
+expect "The firmware of a CM4 with firmware-nexmon alone" "$CYPRESS/cyfmac43455-sdio-standard.bin" "$(driver_gets)"
+dpkg -i "$WIFI_DEB" >/dev/null
+expect "The firmware of a CM4 with uconsole-wifi-firmware" "$NEXMON_FILE" "$(driver_gets)"
+expect "That file, against the one in the package" "$FILE_SUM" "$(sha256sum <"$(driver_gets)")"
+update-alternatives --quiet --set cyfmac43455-sdio.bin /lib/firmware/cypress/cyfmac43455-sdio-minimal.bin
+dpkg -i "$WIFI_DEB" >/dev/null
+expect "The firmware of a CM4 after a choice made by hand and an upgrade" "$CYPRESS/cyfmac43455-sdio-minimal.bin" \
+	"$(driver_gets)"
+update-alternatives --quiet --auto cyfmac43455-sdio.bin
+expect "The firmware of a CM4 once the choice is left to the packages again" "$NEXMON_FILE" "$(driver_gets)"
+dpkg --remove uconsole-wifi-firmware >/dev/null
+expect "The firmware of a CM4 without uconsole-wifi-firmware" "$CYPRESS/cyfmac43455-sdio-standard.bin" "$(driver_gets)"
+expect "The files to choose from without uconsole-wifi-firmware" \
+	"$(printf '/lib/firmware/cypress/cyfmac43455-sdio-%s.bin\n' minimal standard)" \
+	"$(update-alternatives --list cyfmac43455-sdio.bin | sort)"
+
 log "Writing the packages to the output folder"
 rm -f "$OUT"/*.deb "$OUT"/*.buildinfo "$OUT/SHA256SUMS" "$OUT/BUILDINFO"
 for deb in $EXPECTED_DEBS; do
@@ -866,9 +954,11 @@ cp "$WORK"/a/*.buildinfo "$OUT/"
 {
 	echo "pinctrl source: $PINCTRL_REPO $PINCTRL_COMMIT"
 	echo "brcmfmac-nexmon-dkms source: $NEXMON_REPO $NEXMON_COMMIT, patches: $NEXMON_PATCHES"
+	echo "uconsole-wifi-firmware source: $WIFI_FIRMWARE_REPO $WIFI_FIRMWARE_COMMIT, patches: $WIFI_FIRMWARE_PATCHES"
 	echo "Maintainer: $MAINTAINER"
 	echo "Builder: $(. /etc/os-release && echo "$PRETTY_NAME") $(dpkg --print-architecture)"
 	echo "Compiler: $(gcc --version | head -n 1)"
+	echo "Compiler of the Wi-Fi firmware: $(arm-none-eabi-gcc --version | head -n 1)"
 	echo "debhelper: $(dpkg-query -W -f '${Version}' debhelper), cmake: $(dpkg-query -W -f '${Version}' cmake)"
 	echo "Built from: ${BUILD_COMMIT:-unknown}"
 	echo "Built at: $(date -u +%Y-%m-%dT%H:%M:%SZ)"

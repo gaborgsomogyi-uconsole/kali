@@ -1,0 +1,8 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = remove ]; then
+	update-alternatives --remove cyfmac43455-sdio.bin /lib/firmware/cypress/cyfmac43455-sdio-nexmon.bin
+fi
+
+#DEBHELPER#

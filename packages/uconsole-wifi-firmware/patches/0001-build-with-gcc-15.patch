@@ -1,0 +1,16 @@
+Asks the compiler for the C dialect that nexmon is written in. GCC 15 takes
+C23 by default, in which "bool" is a keyword, and nexmon defines that name.
+
+diff --git a/patches/bcm43455c0/7_45_265/nexmon/Makefile b/patches/bcm43455c0/7_45_265/nexmon/Makefile
+index 8cb20557..6dbec89b 100644
+--- a/patches/bcm43455c0/7_45_265/nexmon/Makefile
++++ b/patches/bcm43455c0/7_45_265/nexmon/Makefile
+@@ -12,7 +12,7 @@ OBJS=$(addprefix obj/,$(notdir $(LOCAL_SRCS:.c=.o)) $(notdir $(COMMON_SRCS:.c=.o
+ KERNEL_VERSION = $(shell uname -r | sed 's/\([0-9]\+\.[0-9]\+\)\..*/\1/')
+ DRIVER_FOLDER_NAME = $(NEXMON_ROOT)/patches/driver/brcmfmac_$(KERNEL_VERSION).y-nexmon
+ 
+-CFLAGS= \
++CFLAGS= -std=gnu17 \
+ 	-fplugin=$(CCPLUGIN) \
+ 	-fplugin-arg-nexmon-objfile=$@ \
+ 	-fplugin-arg-nexmon-prefile=gen/nexmon.pre \

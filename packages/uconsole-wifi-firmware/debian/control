@@ -1,0 +1,24 @@
+Source: uconsole-wifi-firmware
+Section: non-free-firmware/kernel
+Priority: optional
+Maintainer: Gabor Somogyi <18561820+gaborgsomogyi@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13), gawk, gcc-arm-none-eabi, libgmp-dev, qpdf, xxd
+Standards-Version: 4.7.2
+Homepage: https://github.com/gaborgsomogyi-uconsole/kali
+Rules-Requires-Root: no
+
+Package: uconsole-wifi-firmware
+Architecture: all
+Depends: firmware-nexmon, ${misc:Depends}
+Description: Wi-Fi firmware with monitor mode for the ClockworkPi uConsole
+ The program that runs in the uConsole's Wi-Fi chip, the BCM43455 of its
+ Raspberry Pi CM4: the vendor's firmware 7.45.265 with nexmon's changes,
+ which add monitor mode and packet injection.
+ .
+ Kali's firmware-nexmon has nexmon's changes on the vendor's firmware
+ 7.45.206 of March 2020, which lacks the corrections for FragAttacks,
+ weaknesses through which someone within radio range can slip data into a
+ protected Wi-Fi connection. This package puts its file next to the ones
+ of firmware-nexmon as one more alternative and goes before them. A choice
+ made with update-alternatives stays. The chip gets the firmware at the
+ next start.

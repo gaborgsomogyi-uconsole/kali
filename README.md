@@ -14,7 +14,7 @@ DKMS can't build modules such as Kali's nexmon Wi-Fi driver.
 Here the uConsole kernel, Raspberry Pi's kernel with the community's
 uConsole drivers on top, is built as standard `linux-image` and
 `linux-headers` packages, which raspi-firmware's hooks install like Kali's
-own kernels. Six packages the uConsole needs and Kali lacks are built
+own kernels. Seven packages the uConsole needs and Kali lacks are built
 alongside: `pinctrl`, Raspberry Pi's tool that switches the GPIO lines,
 through which the uConsole switches its speaker amplifier and the power of
 its 4G extension; `uconsole-audio`, which switches the sound between the
@@ -23,9 +23,12 @@ uConsole works and says in plain words what does not, by itself after
 every apt run; `uconsole-defaults`, the desktop's default settings for
 the uConsole; `uconsole-encrypt`, which encrypts the system in place
 against loss or theft, and can unlock it with a FIDO2 security key as
-well as with the passphrase; and `brcmfmac-nexmon-dkms`, Kali's nexmon Wi-Fi
+well as with the passphrase; `brcmfmac-nexmon-dkms`, Kali's nexmon Wi-Fi
 driver, for monitor mode and packet injection on the uConsole's own
-Wi-Fi, in a version that builds for the kernel. All of them are published in a signed apt repository, from
+Wi-Fi, in a version that builds for the kernel; and
+`uconsole-wifi-firmware`, the program that runs in the Wi-Fi chip itself,
+in a version that does both and has the vendor's later security
+corrections. All of them are published in a signed apt repository, from
 which the image gets them and the uConsole later gets new versions.
 
 ## What is where
@@ -33,7 +36,7 @@ which the image gets them and the uConsole later gets new versions.
 | Folder | What it does |
 |---|---|
 | [kernel/](kernel/) | Builds the kernel packages from a pinned source, patches and configuration, and checks them |
-| [packages/](packages/) | Builds the support packages, `pinctrl`, `brcmfmac-nexmon-dkms`, `uconsole-audio`, `uconsole-check`, `uconsole-defaults` and `uconsole-encrypt`, and checks them |
+| [packages/](packages/) | Builds the support packages, `pinctrl`, `brcmfmac-nexmon-dkms`, `uconsole-audio`, `uconsole-check`, `uconsole-defaults`, `uconsole-encrypt` and `uconsole-wifi-firmware`, and checks them |
 | [image/](image/) | Turns the official Kali image into the uConsole image with those packages, checks the result, and publishes releases |
 | [apt/](apt/) | Makes the signed apt repository from which a uConsole installs and upgrades the kernel and support packages, with a list of candidates to try before a release, and tests it |
 

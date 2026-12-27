@@ -22,6 +22,7 @@ Dockerfile text eol=lf
 /packages/uconsole-encrypt/*.preset text eol=lf
 /packages/uconsole-encrypt/initramfs/** text eol=lf
 /packages/uconsole-encrypt/tests/** text eol=lf
+/packages/uconsole-wifi-firmware/tests/** text eol=lf
 # Unified patches keep upstream indentation and blank context lines.
 *.patch text eol=lf whitespace=-blank-at-eol,-space-before-tab
 # cmd.exe needs CRLF.

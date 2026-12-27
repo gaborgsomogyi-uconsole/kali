@@ -11,7 +11,7 @@ Wi-Fi driver package away. It replaces Kali's kernels
 with the uConsole kernel from its signed apt repository
 ([`../../apt`](../../apt)), installs the support packages `pinctrl`,
 `brcmfmac-nexmon-dkms`, `uconsole-audio`, `uconsole-check`,
-`uconsole-defaults` and `uconsole-encrypt` from there,
+`uconsole-defaults`, `uconsole-encrypt` and `uconsole-wifi-firmware` from there,
 adds the hardware overlays, sets the screen rotation and, with
 `--with-4g`, adds support for the 4G extension. `uconsole-defaults` sets
 the desktop's defaults for the uConsole without changing Kali's own

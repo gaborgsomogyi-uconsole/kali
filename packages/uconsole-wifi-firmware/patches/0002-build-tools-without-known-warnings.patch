@@ -1,0 +1,61 @@
+Leaves out three kinds of compiler warnings about the tools that build the
+firmware; none of them is about the firmware itself:
+
+- the plugin's: GCC's own header plugin-version.h defines a variable that
+  the plugin does not use;
+- _BSD_SOURCE is glibc's old name of _DEFAULT_SOURCE;
+- the disassembler of the ROM's corrections has cases that fall through.
+  What it makes of the corrections is compared with the vendor's table,
+  all of it, by tests/check-firmware.py.
+
+diff --git a/buildtools/flash_patch_extractor/Makefile b/buildtools/flash_patch_extractor/Makefile
+index 88b0633e..2be478ab 100644
+--- a/buildtools/flash_patch_extractor/Makefile
++++ b/buildtools/flash_patch_extractor/Makefile
+@@ -7,16 +7,16 @@ endif
+ 
+ fpext.o : fpext.c
+ ifeq ($(HOSTUNAME),Darwin)
+-	gcc-mp-5 -std=c99 -Wall -Wno-unused-result -O0 -D_BSD_SOURCE -o $@ -c $<
++	gcc-mp-5 -std=c99 -Wall -Wno-unused-result -O0 -D_DEFAULT_SOURCE -o $@ -c $<
+ else
+-	gcc -rdynamic -std=c99 -Wall -Wno-unused-result -O0 -D_BSD_SOURCE -o $@ -c $<
++	gcc -rdynamic -std=c99 -Wall -Wno-unused-result -O0 -D_DEFAULT_SOURCE -o $@ -c $<
+ endif
+ 
+ darm/%.o: darm/%.c
+ ifeq ($(HOSTUNAME),Darwin)
+-	gcc-mp-5 -std=c99 -Wall -O2 -Wextra -Wno-missing-field-initializers -o $@ -c $^
++	gcc-mp-5 -std=c99 -Wall -O2 -Wextra -Wno-missing-field-initializers -Wno-implicit-fallthrough -o $@ -c $^
+ else
+-	gcc -rdynamic -std=c99 -Wall -O2 -Wextra -Wno-missing-field-initializers -o $@ -c $^
++	gcc -rdynamic -std=c99 -Wall -O2 -Wextra -Wno-missing-field-initializers -Wno-implicit-fallthrough -o $@ -c $^
+ endif
+ 
+ clean: FORCE
+diff --git a/buildtools/gcc-nexmon-plugin-arm/Makefile b/buildtools/gcc-nexmon-plugin-arm/Makefile
+index f18c3a31..ecf8afb2 100644
+--- a/buildtools/gcc-nexmon-plugin-arm/Makefile
++++ b/buildtools/gcc-nexmon-plugin-arm/Makefile
+@@ -6,7 +6,7 @@ nexmon.so: nexmon.o
+ 	g++ -shared -o $@ $<
+ 
+ nexmon.o: ../gcc-nexmon-plugin/nexmon.c
+-	g++ -std=c++11 -Wall -fno-rtti -Wno-literal-suffix -fPIC -I$(PLUGIN_DIR)/include -c -o $@ $<
++	g++ -std=c++11 -Wall -fno-rtti -Wno-literal-suffix -Wno-unused-variable -fPIC -I$(PLUGIN_DIR)/include -c -o $@ $<
+ 
+ clean:
+ 	rm -f *.o *.so
+diff --git a/buildtools/gcc-nexmon-plugin/Makefile b/buildtools/gcc-nexmon-plugin/Makefile
+index f18c3a31..ecf8afb2 100644
+--- a/buildtools/gcc-nexmon-plugin/Makefile
++++ b/buildtools/gcc-nexmon-plugin/Makefile
+@@ -6,7 +6,7 @@ nexmon.so: nexmon.o
+ 	g++ -shared -o $@ $<
+ 
+ nexmon.o: ../gcc-nexmon-plugin/nexmon.c
+-	g++ -std=c++11 -Wall -fno-rtti -Wno-literal-suffix -fPIC -I$(PLUGIN_DIR)/include -c -o $@ $<
++	g++ -std=c++11 -Wall -fno-rtti -Wno-literal-suffix -Wno-unused-variable -fPIC -I$(PLUGIN_DIR)/include -c -o $@ $<
+ 
+ clean:
+ 	rm -f *.o *.so

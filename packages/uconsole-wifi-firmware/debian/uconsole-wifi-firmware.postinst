@@ -1,0 +1,11 @@
+#!/bin/sh
+set -e
+
+# firmware-nexmon offers its two files for the chip as alternatives, with
+# the priorities 50 and 10. The driver loads the one that is chosen.
+if [ "$1" = configure ]; then
+	update-alternatives --install /lib/firmware/cypress/cyfmac43455-sdio.bin cyfmac43455-sdio.bin \
+		/lib/firmware/cypress/cyfmac43455-sdio-nexmon.bin 60
+fi
+
+#DEBHELPER#

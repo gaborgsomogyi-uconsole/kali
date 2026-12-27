@@ -13,6 +13,7 @@ repository ([`../apt`](../apt)) publishes them, and the image build
 | `uconsole-check` | Checks that the uConsole works and says in plain words what does not, and how to fix it; see [uconsole-check](#uconsole-check). | [uconsole-check/uconsole-check](uconsole-check/uconsole-check) |
 | `uconsole-defaults` | The desktop's default settings for the uConsole: the window manager's vsync method is XPresent, the screen saver does not start by itself, and the screen does not go dark or dim. NetworkManager leaves USB Wi-Fi adapters alone, for monitor mode and packet injection, and apt leaves Kali's own nexmon driver package alone; see [uconsole-defaults](#uconsole-defaults). | [uconsole-defaults](uconsole-defaults) |
 | `uconsole-encrypt` | Encrypts the uConsole's system in place, at the next start, with a passphrase it then asks for at every start, so that a lost or stolen uConsole gives nothing away while it is switched off. A FIDO2 security key, with its PIN and a touch, can unlock it as well; see [uconsole-encrypt](#uconsole-encrypt). | [uconsole-encrypt](uconsole-encrypt) |
+| `uconsole-wifi-firmware` | The program that runs in the uConsole's Wi-Fi chip: the vendor's firmware 7.45.265 with nexmon's monitor mode and packet injection. It takes the place of Kali's, which is from 2020 and lacks the vendor's later security corrections; see [uconsole-wifi-firmware](#uconsole-wifi-firmware). | The vendor's file and nexmon's changes at the commit in [uconsole-wifi-firmware/source.env](uconsole-wifi-firmware/source.env), with the patches in [uconsole-wifi-firmware/patches](uconsole-wifi-firmware/patches) |
 
 Kali starts a newly installed service only if a systemd preset enables
 it: its `base-files` package disables every other one
@@ -57,6 +58,10 @@ about every 12 seconds. A router asks a device only for what the device
 offered when it joined. The firmware has a setting for that, `rrm`, and
 the driver empties it. The uConsole then chooses its access point by
 itself.
+
+The driver runs on the uConsole. The program that runs in the Wi-Fi chip,
+the firmware, is a package of its own,
+[uconsole-wifi-firmware](#uconsole-wifi-firmware).
 
 The uConsole kernel's packages name older versions in their `Breaks`
 field, so apt upgrades the driver before it installs a kernel it would not
@@ -127,6 +132,54 @@ brcmfmac-nexmon-dkms=<version>` still installs a version of Kali's that
 is asked for by its number. The file is a configuration file too: dpkg
 does not bring it back once it is deleted, unless it is told to
 (`--force-confmiss`).
+
+The package recommends [uconsole-wifi-firmware](#uconsole-wifi-firmware),
+so apt installs that one along with it.
+
+## uconsole-wifi-firmware
+
+The uConsole's Wi-Fi chip, the BCM43455 of the CM4, is a small computer of
+its own. The driver loads its program, the firmware, from a file into the
+chip at every start; nothing is written into the chip for good. The
+vendor (Broadcom, then Cypress, now Infineon) gives out the firmware as a
+file without source. nexmon, open source from TU Darmstadt's Secure Mobile
+Networking Lab, hooks into it at a few places and adds monitor mode and
+packet injection.
+
+Kali's `firmware-nexmon` has nexmon's changes on the vendor's version
+7.45.206 of March 2020. In May 2021 weaknesses became known in the Wi-Fi
+standard and in every Wi-Fi device that was tried,
+[FragAttacks](https://www.fragattacks.com/), through which someone within
+radio range can slip data into a protected connection. The vendor's
+corrections came with version 7.45.234
+([linux-firmware](https://gitlab.com/kernel-firmware/linux-firmware/-/commit/f97e316775237ca5d46a4bc0614a3073ebec5a9e)).
+This package has nexmon's changes on the vendor's 7.45.265 of August 2023,
+a later version of the same line and the file that Raspberry Pi OS has.
+The changes are the same code as in Kali's file, at other addresses; the
+pwnagotchi project moved them
+([jayofelony/nexmon](https://github.com/jayofelony/nexmon)).
+
+| File in `/lib/firmware/cypress` | From | Priority |
+|---|---|---|
+| `cyfmac43455-sdio-nexmon.bin` | this package: 7.45.265 with monitor mode | 60 |
+| `cyfmac43455-sdio-standard.bin` | `firmware-nexmon`: 7.45.206 with monitor mode | 50 |
+| `cyfmac43455-sdio-minimal.bin` | `firmware-nexmon`: the vendor's 7.45.241, without monitor mode | 10 |
+
+The files are alternatives of one another (`update-alternatives`), and the
+driver gets the one with the highest priority, from the next start on.
+To choose another one, and to leave the choice to the priorities again:
+
+```
+sudo update-alternatives --config cyfmac43455-sdio.bin
+sudo update-alternatives --auto cyfmac43455-sdio.bin
+```
+
+Kali's package stays as it is: it has the links by which the driver finds
+the file for each board, and the settings that go with the chip. When this
+package is removed, the driver gets Kali's file again. The kernel log
+names the firmware that runs: `journalctl -k -b | grep Firmware`.
+
+The package's `copyright` file has the vendor's licence and nexmon's.
 
 ## uconsole-encrypt
 
@@ -513,6 +566,18 @@ give the same package byte for byte. Then:
   ([start-up.c](brcmfmac-nexmon-dkms/tests/start-up.c)): the firmware must
   offer no radio measurements afterwards, and firmware that has none must
   not stop the driver.
+- **The Wi-Fi firmware:** compared with the vendor's own files by
+  [check-firmware.py](uconsole-wifi-firmware/tests/check-firmware.py). At
+  every place that nexmon's changes take hold of, the vendor's 7.45.265
+  has to hold the same code as the 7.45.206 that the changes were made
+  for; the vendor's 255 corrections of the chip's ROM, its microcode and
+  its template RAM have to be in the built file unchanged, and everything
+  else has to be the vendor's, byte for byte. Whether it works shows on
+  the hardware only.
+- **uconsole-wifi-firmware with Kali's `firmware-nexmon`:** the name by
+  which the driver asks for a CM4's firmware leads to this package's file,
+  a choice made by hand stays when the package is upgraded, and without
+  the package the name leads to Kali's file again.
 - **The pinctrl binary:** an arm64 executable that loads only libc6's
   libraries: libc, and the dynamic linker, which on arm64 holds the stack
   protector's guard value. It is built with Debian's hardening flags:

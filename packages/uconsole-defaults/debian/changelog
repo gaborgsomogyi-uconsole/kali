@@ -1,3 +1,11 @@
+uconsole-defaults (1.3) kali; urgency=medium
+
+  * Recommends uconsole-wifi-firmware, so that a uConsole gets it with its
+    next upgrade: the Wi-Fi firmware of Kali's firmware-nexmon lacks the
+    vendor's corrections for FragAttacks.
+
+ -- Gabor Somogyi <18561820+gaborgsomogyi@users.noreply.github.com>  Sun, 27 Dec 2026 00:53:00 +0000
+
 uconsole-defaults (1.2) kali; urgency=medium
 
   * An apt preference keeps Kali's own brcmfmac-nexmon-dkms away. Kali

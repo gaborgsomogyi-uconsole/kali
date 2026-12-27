@@ -10,6 +10,7 @@ Rules-Requires-Root: no
 Package: uconsole-defaults
 Architecture: all
 Depends: ${misc:Depends}
+Recommends: uconsole-wifi-firmware
 Description: desktop, network and apt defaults for the ClockworkPi uConsole
  Default settings of the Xfce desktop on the uConsole; a user's own
  settings still come first:

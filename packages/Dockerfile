@@ -8,7 +8,10 @@
 # uconsole-defaults with xfconf's own settings service; xfconf-query needs
 # libxfconf-0-3, which xfconf only recommends. udev checks its udev rule.
 # dh-dkms packages the nexmon Wi-Fi driver, and Kali's own kernel headers
-# (Linux 7.3) are there to build that driver once as a check.
+# (Linux 7.3) are there to build that driver once as a check. The compiler
+# for the Wi-Fi chip's own processor (gcc-arm-none-eabi), gawk, libgmp-dev,
+# qpdf and xxd build the Wi-Fi firmware, and Kali's firmware-nexmon is
+# there to try the package with it.
 FROM kalilinux/kali-rolling@sha256:cfd1eff8ffa42665ba7f0d3aa34669f9d9e76cecddc8b01ab0c1117c8f6c6a30
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -21,13 +24,19 @@ RUN apt-get update \
 		dbus-daemon \
 		debhelper \
 		dh-dkms \
+		firmware-nexmon \
+		gawk \
+		gcc-arm-none-eabi \
 		git \
 		kmod \
+		libgmp-dev \
 		libxfconf-0-3 \
 		linux-headers-arm64 \
 		python3 \
+		qpdf \
 		udev \
 		xfconf \
+		xxd \
 	&& rm -rf /var/lib/apt/lists/*
 
 WORKDIR /build
