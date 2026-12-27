@@ -8,7 +8,7 @@ repository ([`../apt`](../apt)) publishes them, and the image build
 | Package | What it does | Built from |
 |---|---|---|
 | `pinctrl` | Shows and switches the GPIO lines of a Raspberry Pi. The uConsole switches its speaker amplifier and the power of its 4G extension through GPIO lines, and ClockworkPi's helper for the 4G extension (`uconsole-4g-cm4`) calls `pinctrl`. | Raspberry Pi's [utils](https://github.com/raspberrypi/utils) at the commit in [pinctrl/source.env](pinctrl/source.env), packaged by [pinctrl/debian](pinctrl/debian) |
-| `brcmfmac-nexmon-dkms` | Kali's nexmon Wi-Fi driver for the uConsole's own Wi-Fi, which gives it monitor mode and packet injection, in a version that also builds for Linux 7.3. DKMS builds it for each kernel. It takes the place of Kali's own package, whose later versions `uconsole-defaults` keeps away; see [brcmfmac-nexmon-dkms](#brcmfmac-nexmon-dkms). | Kali's [packaging of it](https://gitlab.com/kalilinux/packages/brcmfmac-nexmon-dkms) at the commit in [brcmfmac-nexmon-dkms/source.env](brcmfmac-nexmon-dkms/source.env), with the patches in [brcmfmac-nexmon-dkms/patches](brcmfmac-nexmon-dkms/patches) |
+| `brcmfmac-nexmon-dkms` | Kali's nexmon Wi-Fi driver for the uConsole's own Wi-Fi, which gives it monitor mode and packet injection, in a version that also builds for Linux 7.3 and keeps the Wi-Fi up near a mesh router. DKMS builds it for each kernel. It takes the place of Kali's own package, whose later versions `uconsole-defaults` keeps away; see [brcmfmac-nexmon-dkms](#brcmfmac-nexmon-dkms). | Kali's [packaging of it](https://gitlab.com/kalilinux/packages/brcmfmac-nexmon-dkms) at the commit in [brcmfmac-nexmon-dkms/source.env](brcmfmac-nexmon-dkms/source.env), with the patches in [brcmfmac-nexmon-dkms/patches](brcmfmac-nexmon-dkms/patches) |
 | `uconsole-audio` | A service that switches the sound between the speaker and the headphone jack: GPIO 10 reads the jack (high with headphones plugged in), GPIO 11 switches the speaker amplifier. It checks the jack every second; when it stops, as at shutdown, it switches the amplifier off, which keeps the speaker from popping. | [uconsole-audio/uconsole-audio](uconsole-audio/uconsole-audio), with the GPIO lines of ClockworkPi's `clockworkpi-audio` |
 | `uconsole-check` | Checks that the uConsole works and says in plain words what does not, and how to fix it; see [uconsole-check](#uconsole-check). | [uconsole-check/uconsole-check](uconsole-check/uconsole-check) |
 | `uconsole-defaults` | The desktop's default settings for the uConsole: the window manager's vsync method is XPresent, the screen saver does not start by itself, and the screen does not go dark or dim. NetworkManager leaves USB Wi-Fi adapters alone, for monitor mode and packet injection, and apt leaves Kali's own nexmon driver package alone; see [uconsole-defaults](#uconsole-defaults). | [uconsole-defaults](uconsole-defaults) |
@@ -37,13 +37,26 @@ Kali's nexmon driver is Broadcom's brcmfmac driver with nexmon's changes,
 built by DKMS. Its 6.12.5 does not build for Linux 7.3: cfg80211, the
 kernel's wireless configuration layer, declares many of the operations a
 driver provides differently, and Linux 7.3 no longer has some of the
-timer and string functions the driver calls. Two patches go on top of
+timer and string functions the driver calls. Near the router of a mesh
+the Wi-Fi also drops out again and again. Three patches go on top of
 Kali's 6.12.5:
 
 | Patch | What it does |
 |---|---|
 | [0001-build-for-linux-7.3.patch](brcmfmac-nexmon-dkms/patches/0001-build-for-linux-7.3.patch) | Adapters with cfg80211's new declarations call the driver's own functions, each from the kernel release that changed the declaration, and the driver calls `timer_container_of()`, `timer_delete_sync()` and `strscpy()`. Built for Linux 6.12.123 the module's code is the same as without the patch, apart from the two functions that name interfaces, where `strscpy()` replaces `strncpy()`. |
-| [0002-uconsole-package.patch](brcmfmac-nexmon-dkms/patches/0002-uconsole-package.patch) | Version `6.12.5+uconsole1` and the maintainer of these packages, with Kali's changelog kept below |
+| [0002-uconsole-package.patch](brcmfmac-nexmon-dkms/patches/0002-uconsole-package.patch) | Version `6.12.5+uconsole2` and the maintainer of these packages, with Kali's changelog kept below |
+| [0003-offer-no-radio-measurements.patch](brcmfmac-nexmon-dkms/patches/0003-offer-no-radio-measurements.patch) | The driver tells the Wi-Fi firmware to offer an access point no radio measurements (802.11k), each time it has loaded it. |
+
+The third patch is for the router of a mesh. It asks a device how well
+the device hears the access points around it, to move it to a better one.
+The program that runs in the Wi-Fi chip, the firmware 7.45.206 of Kali's
+`firmware-nexmon`, crashes on such a request
+([raspberrypi/linux#3849](https://github.com/raspberrypi/linux/issues/3849)).
+The driver loads it again, the router asks again, and the Wi-Fi drops out
+about every 12 seconds. A router asks a device only for what the device
+offered when it joined. The firmware has a setting for that, `rrm`, and
+the driver empties it. The uConsole then chooses its access point by
+itself.
 
 The uConsole kernel's packages name older versions in their `Breaks`
 field, so apt upgrades the driver before it installs a kernel it would not
@@ -477,7 +490,7 @@ Each package is built twice, in two folders, and the two builds have to
 give the same package byte for byte. Then:
 
 - **Versions:** the commit checked out is the one in `source.env`, and
-  brcmfmac-nexmon-dkms is `6.12.5+uconsole1`. pinctrl's version is that
+  brcmfmac-nexmon-dkms is `6.12.5+uconsole2`. pinctrl's version is that
   commit's date (`20261215-1` for a commit of 2026-12-15), as Raspberry Pi OS versions its `raspi-utils`. The
   changelog entry names the same commit and is not dated in the future,
   which would keep build times in the packages.
@@ -494,7 +507,12 @@ give the same package byte for byte. Then:
   patch does not compile there; the build does not try that. Symbols the
   module leaves unresolved are reported
   only, as they depend on the kernel's configuration; the image build
-  builds it for the uConsole kernel with DKMS.
+  builds it for the uConsole kernel with DKMS. The function that sets the
+  Wi-Fi firmware up after each load is taken from the packaged source and
+  runs against a stand-in for the firmware
+  ([start-up.c](brcmfmac-nexmon-dkms/tests/start-up.c)): the firmware must
+  offer no radio measurements afterwards, and firmware that has none must
+  not stop the driver.
 - **The pinctrl binary:** an arm64 executable that loads only libc6's
   libraries: libc, and the dynamic linker, which on arm64 holds the stack
   protector's guard value. It is built with Debian's hardening flags:

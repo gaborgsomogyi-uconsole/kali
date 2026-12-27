@@ -272,7 +272,7 @@ rm -rf "$X"
 
 log "Checking brcmfmac-nexmon-dkms"
 NEXMON_DEB="$WORK/a/brcmfmac-nexmon-dkms_${NEXMON_VERSION}_all.deb"
-expect "brcmfmac-nexmon-dkms's version" "6.12.5+uconsole1" "$NEXMON_VERSION"
+expect "brcmfmac-nexmon-dkms's version" "6.12.5+uconsole2" "$NEXMON_VERSION"
 expect "brcmfmac-nexmon-dkms's control fields" \
 	"$(printf '%s\n' "Package: brcmfmac-nexmon-dkms" "Version: $NEXMON_VERSION" "Architecture: all" "Maintainer: $MAINTAINER")" \
 	"$(dpkg-deb -f "$NEXMON_DEB" Package Version Architecture Maintainer)"
@@ -286,6 +286,23 @@ expect "The DKMS module's version" "PACKAGE_VERSION=\"$NEXMON_VERSION\"" "$(grep
 	LC_ALL=C sort | xargs sha256sum) >"$X/expected.sums"
 (cd "$NEXMON_SRC" && sha256sum -c --quiet "$X/expected.sums") || fail "the packaged nexmon source differs from the patched one"
 echo "The packaged source is the patched one: $(wc -l <"$X/expected.sums") files"
+# The driver sets the Wi-Fi firmware up each time it has loaded it. The
+# function that does it runs here against a stand-in for the firmware.
+mkdir "$X/start-up"
+{
+	grep -hE '^#define[[:space:]]+BRCMF_(DCMD_SMLEN|RRM_CAP_LEN|C_GET_REVINFO|C_SET_SCAN_[A-Z_]+|DEFAULT_SCAN_[A-Z_]+)[[:space:]]' \
+		"$NEXMON_SRC/core.h" "$NEXMON_SRC/fwil.h" "$NEXMON_SRC/common.c"
+	sed -n '/^struct brcmf_rev_info {/,/^};/p' "$NEXMON_SRC/core.h"
+	sed -n '/^struct brcmf_rev_info_le {/,/^};/p' "$NEXMON_SRC/fwil_types.h"
+} >"$X/start-up/definitions.h"
+sed -n '/^int brcmf_c_preinit_dcmds(/,/^}/p' "$NEXMON_SRC/common.c" >"$X/start-up/preinit.c"
+gcc -Wall -Wno-pointer-sign -Werror -I "$X/start-up" -o "$X/start-up/start-up" \
+	"$SRC/brcmfmac-nexmon-dkms/tests/start-up.c"
+expect "The radio measurements that the Wi-Fi firmware offers once the driver has set it up" "$(cat <<'EOF'
+with measurements: result 0, offers 00 00 00 00 00
+without measurements: result 0
+EOF
+)" "$("$X/start-up/start-up")"
 # The driver has to build for the builder's Kali kernel, Linux 7.3.
 # Kali's 6.12.5 without the first patch does not compile there, which is
 # not tried here. Unresolved symbols are reported as warnings only, as

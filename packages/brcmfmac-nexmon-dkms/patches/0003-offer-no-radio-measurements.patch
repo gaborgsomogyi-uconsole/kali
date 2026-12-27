@@ -1,0 +1,50 @@
+Offer the access point no radio measurements (802.11k)
+
+The router of a mesh asks a device for radio measurements, to move it to
+another unit. The firmware 7.45.206 of Kali's firmware-nexmon crashes on
+such a request (raspberrypi/linux issue 3849), the driver loads it again,
+and the router asks again, about every 12 seconds.
+
+A router asks a device for what the device offered when it joined. The
+firmware keeps that list in its variable "rrm": neighbor report, beacon
+passive and active, statistics, transmit stream and AP channel report.
+The driver empties it each time it has loaded the firmware. wpa_supplicant,
+which answers such requests too, looks at what the firmware offered, and
+takes no part either. Firmware without measurements does not know the
+variable.
+
+Broadcom's own driver for Android sets the variable in the same way: five
+octets, while the radio is down (dhd_config.c of dhd43752p). Here the
+radio is still down too, as the driver switches it on later, in
+brcmf_config_dongle().
+---
+diff --git a/common.c b/common.c
+index 5c84944..8d1ca35 100644
+--- a/common.c
++++ b/common.c
+@@ -27,6 +27,9 @@ MODULE_DESCRIPTION("Broadcom 802.11 wireless LAN fullmac driver.");
+ MODULE_LICENSE("Dual BSD/GPL");
+ MODULE_VERSION("6.12.2-nexmon");
+ 
++/* The capabilities in an RM Enabled Capabilities element */
++#define BRCMF_RRM_CAP_LEN		5
++
+ #define BRCMF_DEFAULT_SCAN_CHANNEL_TIME	40
+ #define BRCMF_DEFAULT_SCAN_UNASSOC_TIME	40
+ 
+@@ -359,6 +362,15 @@ int brcmf_c_preinit_dcmds(struct brcmf_if *ifp)
+ 
+ 	/* Enable tx beamforming, errors can be ignored (not supported) */
+ 	(void)brcmf_fil_iovar_int_set(ifp, "txbf", 1);
++
++	/* Offer the access point no radio measurements (802.11k), errors can
++	 * be ignored (not supported): the firmware 7.45.206 crashes when it is
++	 * asked for one. wpa_supplicant takes part in them only where the
++	 * firmware offers them. Broadcom's driver for Android sets this with
++	 * the radio down, as it is here.
++	 */
++	memset(buf, 0, sizeof(buf));
++	(void)brcmf_fil_iovar_data_set(ifp, "rrm", buf, BRCMF_RRM_CAP_LEN);
+ done:
+ 	return err;
+ }

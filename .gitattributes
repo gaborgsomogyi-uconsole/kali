@@ -8,6 +8,7 @@ Dockerfile text eol=lf
 .dockerignore text eol=lf
 # Debian packaging and the files it puts into packages as they are.
 /packages/*/debian/** text eol=lf
+/packages/brcmfmac-nexmon-dkms/tests/** text eol=lf
 /packages/uconsole-audio/uconsole-audio text eol=lf
 /packages/uconsole-audio/*.preset text eol=lf
 /packages/uconsole-check/uconsole-check text eol=lf

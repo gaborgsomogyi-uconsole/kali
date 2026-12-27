@@ -71,24 +71,6 @@ were tried.
   `/etc/X11/Xsession.d` without defining `has_option`, which four of them
   call, so a login skips the user's X resources, `~/.xsession` and
   ssh-agent. The fix belongs in Kali.
-- The uConsole's own Wi-Fi drops out again and again near some mesh
-  routers: its firmware (Kali's nexmon 7.45.206) crashes when the access
-  point asks it for a radio measurement (802.11k), which a mesh does to
-  move a device to another unit. The driver starts the firmware again, the
-  router asks again, and so on, about every 12 seconds. `uconsole-check`
-  counts the crashes at every start. The vendor corrected this in later
-  firmware ([raspberrypi/linux#3849](https://github.com/raspberrypi/linux/issues/3849)),
-  but nexmon's monitor mode exists for no later one. Two things help:
-  switching the mesh off for the uConsole in the router; or switching to
-  the vendor's firmware, which is installed too and has no monitor mode,
-  and then restarting:
-
-  ```
-  sudo update-alternatives --set cyfmac43455-sdio.bin /lib/firmware/cypress/cyfmac43455-sdio-minimal.bin
-  ```
-
-  Not known yet is whether the driver can switch the measurements off in
-  the nexmon firmware, which would keep both.
 - Monitor mode on the uConsole's own Wi-Fi works only with wlan0
   disconnected: Kali's nexmon firmware 7.45.206 halts as soon as monitor
   mode comes up while wlan0 is connected (here to a 5 GHz access point,
