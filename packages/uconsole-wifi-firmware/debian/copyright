@@ -3,8 +3,8 @@ Upstream-Name: nexmon
 Source: https://github.com/jayofelony/nexmon
 Comment: The package's one file is the vendor's firmware with nexmon's
  changes in it. The changes' source is at the address above, at the commit
- that the changelog names; the steps that build the file from it are in
- https://github.com/gaborgsomogyi-uconsole/kali, in
+ that the changelog names; the patches on top of it and the steps that
+ build the file are in https://github.com/gaborgsomogyi-uconsole/kali, in
  packages/uconsole-wifi-firmware.
 
 Files: *

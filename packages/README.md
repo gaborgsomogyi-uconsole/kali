@@ -157,7 +157,24 @@ This package has nexmon's changes on the vendor's 7.45.265 of August 2023,
 a later version of the same line and the file that Raspberry Pi OS has.
 The changes are the same code as in Kali's file, at other addresses; the
 pwnagotchi project moved them
-([jayofelony/nexmon](https://github.com/jayofelony/nexmon)).
+([jayofelony/nexmon](https://github.com/jayofelony/nexmon)). Three patches
+go on top:
+
+| Patch | What it does |
+|---|---|
+| [0001-build-with-gcc-15.patch](uconsole-wifi-firmware/patches/0001-build-with-gcc-15.patch) | The compiler takes the C dialect that nexmon is written in; GCC 15's own choice is a later one. |
+| [0002-build-tools-without-known-warnings.patch](uconsole-wifi-firmware/patches/0002-build-tools-without-known-warnings.patch) | Three known kinds of compiler warnings about the tools that build the firmware are left out. |
+| [0003-inject-every-frame-of-a-chain.patch](uconsole-wifi-firmware/patches/0003-inject-every-frame-of-a-chain.patch) | Every frame that a program injects is sent, also when several come together. |
+
+The third patch is for packet injection. A program such as `aireplay-ng`
+sends several frames in quick succession, and they reach the chip
+together, one linked to the next. nexmon takes only the first one. The
+others stay linked to it, and the firmware stops at the second; the Wi-Fi
+is gone until the driver has loaded the firmware again. Kali's 7.45.206
+does the same, and
+[seemoo-lab/nexmon#383](https://github.com/seemoo-lab/nexmon/issues/383)
+reports it for an older version. With the patch nexmon takes each frame
+off the chain and sends it on its own.
 
 | File in `/lib/firmware/cypress` | From | Priority |
 |---|---|---|
@@ -572,8 +589,16 @@ give the same package byte for byte. Then:
   has to hold the same code as the 7.45.206 that the changes were made
   for; the vendor's 255 corrections of the chip's ROM, its microcode and
   its template RAM have to be in the built file unchanged, and everything
-  else has to be the vendor's, byte for byte. Whether it works shows on
-  the hardware only.
+  else has to be the vendor's, byte for byte.
+- **Packet injection in the Wi-Fi firmware:** the built file's own code
+  runs in an emulator of the chip's processor
+  ([check-injection.py](uconsole-wifi-firmware/tests/check-injection.py))
+  and gets frames as the driver hands them over: one to inject, the four
+  that `aireplay-ng`'s injection test sends together, an ordinary frame
+  between two to inject, and ordinary frames with monitor mode off. Each
+  frame to inject has to come out on its own, once and in its order, and
+  the ordinary ones have to go the vendor's way. What the radio makes of
+  them shows on the hardware only.
 - **uconsole-wifi-firmware with Kali's `firmware-nexmon`:** the name by
   which the driver asks for a CM4's firmware leads to this package's file,
   a choice made by hand stays when the package is upgraded, and without

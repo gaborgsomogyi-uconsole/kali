@@ -1,3 +1,12 @@
+uconsole-wifi-firmware (7.45.265+uconsole2) kali; urgency=medium
+
+  * Packet injection: every frame that a program sends is sent. nexmon at
+    commit 835d784368402b2d650806cc6d536b1f8c7979b8 takes only the first of
+    the frames that reach the chip together, and the firmware stops at the
+    second, as with aireplay-ng's injection test.
+
+ -- Gabor Somogyi <18561820+gaborgsomogyi@users.noreply.github.com>  Sun, 27 Dec 2026 16:20:07 +0000
+
 uconsole-wifi-firmware (7.45.265+uconsole1) kali; urgency=medium
 
   * First release: nexmon's monitor mode and packet injection on the

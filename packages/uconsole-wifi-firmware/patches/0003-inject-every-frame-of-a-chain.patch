@@ -1,0 +1,57 @@
+Sends every frame that a program injects, each on its own.
+
+The frames that the driver sends in quick succession, such as those of
+aireplay-ng, reach the firmware together, as a chain of packets in which
+each holds the number of the next. nexmon's hook takes only the first one
+and leaves its link in place. The send queue follows the link and takes
+the second packet out, which was never put in, and the firmware stops.
+
+The hook goes through the chain as the vendor's own wl_send does, which it
+stands in front of. tests/check-injection.py sends such chains through the
+built file.
+
+diff --git a/patches/bcm43455c0/7_45_265/nexmon/src/injection.c b/patches/bcm43455c0/7_45_265/nexmon/src/injection.c
+index 8f585876..5df0496c 100644
+--- a/patches/bcm43455c0/7_45_265/nexmon/src/injection.c
++++ b/patches/bcm43455c0/7_45_265/nexmon/src/injection.c
+@@ -87,17 +87,37 @@ inject_frame(struct wl_info *wl, sk_buff *p) {
+     return 0;
+ }
+ 
++// The firmware's packets by their number. The pointer to this table is at an
++// address that the ROM sets.
++#define PACKETS (*(struct sk_buff ***) 0x1986C0)
++
+ int
+ wl_send_hook(struct hndrte_dev *src, struct hndrte_dev *dev, struct sk_buff *p)
+ {
+     struct wl_info *wl = (struct wl_info *) dev->softc;
+     struct wlc_info *wlc = wl->wlc;
++    int ret = 0;
+ 
+-    if (wlc->monitor && p != 0 && p->data != 0 && ((short *) p->data)[0] == 0) {
+-        return inject_frame(wl, p);
+-    } else {
++    if (!wlc->monitor) {
+         return wl_send(src, dev, p);
+     }
++
++    // Frames that the driver sends in quick succession come as a chain:
++    // field16 holds the number of the next packet, 0 in the last one. Each
++    // packet is unlinked before it goes on: the send queue follows a link.
++    while (p != 0) {
++        struct sk_buff *next = PACKETS[p->field16];
++
++        p->field16 = 0;
++        if (p->data != 0 && ((short *) p->data)[0] == 0) {
++            ret |= inject_frame(wl, p);
++        } else {
++            ret |= wl_send(src, dev, p);
++        }
++        p = next;
++    }
++
++    return ret;
+ }
+ 
+ __attribute__((at(0x200E20, "", CHIP_VER_BCM43455c0, FW_VER_7_45_265)))

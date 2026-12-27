@@ -17,15 +17,15 @@
 # give the same package byte for byte. Then the packages are checked:
 # their control fields and files, pinctrl run on the CPU it is built for,
 # the nexmon driver built for the builder's Kali kernel headers, the Wi-Fi
-# firmware against the vendor's files and with Kali's firmware-nexmon,
-# uconsole-audio's switching script against a stand-in pinctrl,
-# uconsole-check against the test systems of its tests,
-# uconsole-defaults with xfconf's own settings service, and
-# uconsole-encrypt's command against the test systems of its tests and its
-# initramfs hook against stand-in hook functions. The encryption itself,
-# and the unlocking with a security key, which need loop devices and
-# device-mapper, are tested by the wrappers in a privileged container of
-# their own (uconsole-encrypt/tests).
+# firmware against the vendor's files, with frames sent through it in an
+# emulator, and with Kali's firmware-nexmon, uconsole-audio's switching
+# script against a stand-in pinctrl, uconsole-check against the test
+# systems of its tests, uconsole-defaults with xfconf's own settings
+# service, and uconsole-encrypt's command against the test systems of its
+# tests and its initramfs hook against stand-in hook functions. The
+# encryption itself, and the unlocking with a security key, which need
+# loop devices and device-mapper, are tested by the wrappers in a
+# privileged container of their own (uconsole-encrypt/tests).
 set -euo pipefail
 
 SRC=/src
@@ -919,6 +919,9 @@ NEXMON_FILE=/usr/lib/firmware/cypress/cyfmac43455-sdio-nexmon.bin
 log "Checking the Wi-Fi firmware against the vendor's files"
 python3 -I "$SRC/uconsole-wifi-firmware/tests/check-firmware.py" "$WORK/wifi/firmwares/bcm43455c0" "$X$NEXMON_FILE" \
 	"$WIFI_FIRMWARE_COMMIT" || fail "the Wi-Fi firmware is not as it should be, see above"
+log "Sending frames through the Wi-Fi firmware in an emulator"
+python3 -I "$SRC/uconsole-wifi-firmware/tests/check-injection.py" "$X$NEXMON_FILE" ||
+	fail "the Wi-Fi firmware does not send the frames as it should, see above"
 FILE_SUM="$(sha256sum <"$X$NEXMON_FILE")"
 rm -rf "$X"
 # With Kali's firmware-nexmon, as on a uConsole. On a CM4 the driver asks
