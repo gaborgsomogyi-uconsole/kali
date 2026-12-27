@@ -548,9 +548,10 @@ runs in a container of Kali rolling for arm64; on an x86 host Docker runs
 it under qemu emulation, which Docker Desktop has set up already and
 Docker Engine on Linux gets with
 `docker run --privileged --rm tonistiigi/binfmt --install arm64`. A
-build takes about six minutes on an x86 Windows PC, most of it
-uconsole-check's tests under emulation; the first one takes about two
-minutes more, to install the build tools in the container.
+build takes about half an hour on an x86 Windows PC, more than half of it
+the tests of uconsole-check and uconsole-encrypt under emulation; the
+first one takes a few minutes more, to install the build tools in the
+container.
 Docker Desktop may ask whether it may share this folder and the output
 folder with the container; the build waits until you answer yes.
 
