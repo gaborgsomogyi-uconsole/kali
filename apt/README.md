@@ -3,7 +3,8 @@
 This folder makes the signed apt repository from which a uConsole installs
 and upgrades the uConsole kernel, built in [`../kernel`](../kernel), and
 the support packages `pinctrl`, `brcmfmac-nexmon-dkms`, `uconsole-audio`,
-`uconsole-check`, `uconsole-defaults` and `uconsole-encrypt`, built in [`../packages`](../packages). A uConsole is set up for the repository with
+`uconsole-check`, `uconsole-defaults`, `uconsole-encrypt` and
+`uconsole-wifi-firmware`, built in [`../packages`](../packages). A uConsole is set up for the repository with
 one package; from then on `apt upgrade` brings each new kernel version.
 
 The repository has two lists. `kali` is the released one, which every
@@ -23,7 +24,7 @@ the GitHub Pages of
 curl -fLO https://gaborgsomogyi-uconsole.github.io/apt/gaborgsomogyi-uconsole-archive-keyring.deb
 sudo apt install ./gaborgsomogyi-uconsole-archive-keyring.deb
 sudo apt update
-sudo apt install linux-image-uconsole-rpi-v8 linux-headers-uconsole-rpi-v8 pinctrl brcmfmac-nexmon-dkms uconsole-audio uconsole-check uconsole-defaults uconsole-encrypt
+sudo apt install linux-image-uconsole-rpi-v8 linux-headers-uconsole-rpi-v8 pinctrl brcmfmac-nexmon-dkms uconsole-audio uconsole-check uconsole-defaults uconsole-encrypt uconsole-wifi-firmware
 ```
 
 Images built with [`../image`](../image) have this done already. The
@@ -37,8 +38,9 @@ keeps it back, as it installs no new packages. `pinctrl` switches the
 uConsole's GPIO lines, `uconsole-audio` switches the sound between the
 speaker and the headphones, `uconsole-check` checks that the uConsole
 works, by itself after every apt run, `uconsole-defaults` sets the
-desktop's defaults for the uConsole, and `uconsole-encrypt` encrypts the
-system in place when asked; see [`../packages`](../packages).
+desktop's defaults for the uConsole, `uconsole-encrypt` encrypts the
+system in place when asked, and `uconsole-wifi-firmware` is the program of
+the Wi-Fi chip; see [`../packages`](../packages).
 
 ### Trying a candidate
 
@@ -84,12 +86,13 @@ kernel candidate has none that is tested, see [Open work](#open-work).
 |---|---|
 | `linux-image-<release>`, `linux-headers-<release>` | The newest two kernel versions (`REPO_KEEP_KERNELS`), so the one before stays installable |
 | `linux-image-uconsole-rpi-v8`, `linux-headers-uconsole-rpi-v8` | The newest |
-| `pinctrl`, `uconsole-audio`, `uconsole-check`, `uconsole-defaults`, `uconsole-encrypt` | The newest |
+| `pinctrl`, `brcmfmac-nexmon-dkms`, `uconsole-audio`, `uconsole-check`, `uconsole-defaults`, `uconsole-encrypt`, `uconsole-wifi-firmware` | The newest |
 | `gaborgsomogyi-uconsole-archive-keyring`, `gaborgsomogyi-uconsole-proposed` | The newest |
 
 That is the released list. The candidates' list holds the packages that
-are published and not released: a newer version of a package above, or a
-newer kernel with its meta packages. It is empty between two releases.
+are published and not released: a newer version of a package above, a
+newer kernel with its meta packages, or a support package that is new. It
+is empty between two releases.
 
 `linux-libc-dev`, which the kernel build makes too, stays out: Kali has
 its own package of that name, and ours would compete with it.
@@ -302,6 +305,10 @@ Then on stand-in packages, the way of a package through the two lists:
   again.
 - A newer version of one of the tool's own packages takes the place of the
   published one in the released list, which is then signed again.
+- A support package that is new, on a repository from before `repo.env`
+  named it: `propose` makes it a candidate, which apt knows from the
+  candidates' list alone, `release` brings it into the released list, and
+  `withdraw` leaves it in no list.
 - `propose` on a published repository from before the candidates' list,
   with one list and no ledger: it gets the candidates' list, the package
   that switches that list on, and the ledger, and keeps every package it
@@ -319,8 +326,9 @@ Then on stand-in packages, the way of a package through the two lists:
   from, a released package that was no candidate, a released list that
   changed where the step leaves it, candidates left after a release, a
   kept list with other files than the published ones, a ledger that lost a
-  line, a candidates' list without `NotAutomatic`, and a package file
-  that no index names.
+  line, a candidates' list without `NotAutomatic`, a package file that no
+  index names, and a first repository or a release without a support
+  package that `repo.env` names.
 
 With `--previous` naming the copy of the published repository, `test` also
 makes the repository that `upgrade-test` then uses: the published packages
@@ -355,10 +363,13 @@ removing any package, and checks that `/usr/bin/pinctrl` belongs to the
 enabled. Where the repository has candidates of installed packages, it
 installs the package that switches their list on, and checks that
 `apt full-upgrade` leaves those packages alone, that
-`apt install -t kali-proposed` installs the candidates and removes no
-package, that going back to the released versions works, and that the
-candidates install once more; `/boot/firmware` has to hold the new kernel
-after each step. Where uconsole-defaults has the apt preference that keeps
+`apt install -t kali-proposed` installs the candidates, new support
+packages among them, and removes no package, that going back to the
+released versions works, and that the candidates install once more;
+`/boot/firmware` has to hold the new kernel after each step. Where
+uconsole-wifi-firmware is installed, the name by which the driver asks for
+a CM4's firmware has to lead to its file, and to firmware-nexmon's while
+the package is removed. Where uconsole-defaults has the apt preference that keeps
 Kali's own nexmon Wi-Fi driver package away, it gives apt a local archive
 with the Release fields of Kali's, which holds a stand-in with a higher
 version than the repository's package. With the preference apt refuses

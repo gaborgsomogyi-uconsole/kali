@@ -966,9 +966,13 @@ check_site() { # <site folder> <public key> <step>
 	expected="$(tr ' ' '\n' <<<"$REPO_KERNEL_PACKAGES" | sort)"
 	expect "The meta packages of REPO_KERNEL_PACKAGES in the released list" "$expected" \
 		"$(awk '/^Package: / {print $2}' "$site/$INDEX_DIR/Packages" | grep -x -F "$expected" | sort -u)"
-	expected="$(tr ' ' '\n' <<<"$REPO_SUPPORT_PACKAGES" | sort)"
-	expect "The support packages of REPO_SUPPORT_PACKAGES in the released list" "$expected" \
-		"$(awk '/^Package: / {print $2}' "$site/$INDEX_DIR/Packages" | grep -x -F "$expected" | sort -u)"
+	# A support package that is new is a candidate first: propose does not
+	# leave it in the released list yet, and withdraw leaves it in none.
+	if [ "$step" = build ] || [ "$step" = release ]; then
+		expected="$(tr ' ' '\n' <<<"$REPO_SUPPORT_PACKAGES" | sort)"
+		expect "The support packages of REPO_SUPPORT_PACKAGES in the released list" "$expected" \
+			"$(awk '/^Package: / {print $2}' "$site/$INDEX_DIR/Packages" | grep -x -F "$expected" | sort -u)"
+	fi
 
 	# The tool's own packages: the keyring package holds the public key
 	# and the released list's source entry, the other one the candidates'
@@ -1138,15 +1142,16 @@ check_apt() { # <site folder> <public key>
 		fail "apt-get update reported the lines above"
 	fi
 	echo "apt-get update: the repository and its signature are accepted"
-	# apt's candidate for a meta package and for each support package is the
-	# version in the pool, and what apt downloads is the pool's file. A
-	# package of architecture all goes by its plain name.
+	# apt's candidate for a meta package and for each released support
+	# package is the version in the pool, and what apt downloads is the
+	# pool's file. A package of architecture all goes by its plain name.
 	deb="$(ls "$site/$POOL_DIR"/linux-image-[!0-9]*.deb | head -n 1)"
 	meta="$(dpkg-deb -f "$deb" Package)"
 	targets=("$KEYRING_PACKAGE")
 	names=("$KEYRING_PACKAGE")
 	for pkg in "$meta" $REPO_SUPPORT_PACKAGES; do
-		deb="$(ls "$site/$POOL_DIR/${pkg}"_*.deb)"
+		deb="$(package_files "$site/$POOL_DIR" | grep "/${pkg}_" || true)"
+		[ -n "$deb" ] || continue
 		target="$pkg"
 		[ "$(dpkg-deb -f "$deb" Architecture)" = all ] || target="$pkg:$REPO_ARCHITECTURES"
 		expect "apt's candidate for $target" "$(dpkg-deb -f "$deb" Version)" \
@@ -1190,8 +1195,9 @@ check_apt() { # <site folder> <public key>
 # The candidates' list, as apt sees it through the entry of the package
 # that switches it on. Without that entry apt knows no candidate. With it,
 # apt knows each candidate at the priority 1, below every other version,
-# so that the version it would install stays the released one; asked for
-# the list by name, it downloads the candidate, which is the pool's file.
+# so that the version it would install stays the released one, or is the
+# candidate where no version is released; asked for the list by name, it
+# downloads the candidate, which is the pool's file.
 # And apt refuses the list once it is tampered with, as it refuses the
 # released one.
 check_apt_candidates() { # <site folder>: run by check_apt, on its server and its sources
@@ -1229,7 +1235,7 @@ check_apt_candidates() { # <site folder>: run by check_apt, on its server and it
 		[ "$(dpkg-deb -f "$deb" Architecture)" = all ] || target="$pkg:$REPO_ARCHITECTURES"
 		released="$(newest_version "$site/$POOL_DIR" "$pkg")"
 		expect "apt's versions of $target, with their priorities" \
-			"$(printf '%s\n' "$version 1" ${released:+"$released 500"} "candidate ${released:-(none)}" | sort)" \
+			"$(printf '%s\n' "$version 1" ${released:+"$released 500"} "candidate ${released:-$version}" | sort)" \
 			"$(apt_versions "$target")"
 		(cd "$APT_TEST/download-proposed" && apt_test download -t "$REPO_PROPOSED_SUITE" "$target" >/dev/null 2>&1) ||
 			fail "apt-get download -t $REPO_PROPOSED_SUITE $target failed"
@@ -1354,7 +1360,7 @@ versions_in() { # <folder> <package pattern>: the versions of the packages there
 # a package into the released list in another way.
 check_candidates() {
 	local tmp flavour first second third v kind pkg f other
-	local k0 s0 k1 s1 b p r w n meta_image meta_headers candidates released_before identical
+	local k0 s0 k1 s1 b p r w n meta_image meta_headers candidates released_before identical last
 	log "Checking the way of a package through the candidates' list, with stand-in packages"
 	tmp="$(mktemp -d)"
 	TEST_TMP="$tmp"
@@ -1557,6 +1563,48 @@ check_candidates() {
 		"$(described "$p/site/$POOL_DIR" | grep -v "^$PROPOSED_PACKAGE ")" \
 		"$(described "$tmp/own/site/$POOL_DIR" | grep -v "^$PROPOSED_PACKAGE ")"
 
+	# A support package that is new: the published repository was made when
+	# repo.env did not name it. It is a candidate first, apt knows it from
+	# the candidates' list alone, the release brings it into the released
+	# list, and a withdrawal leaves it in no list.
+	last="${REPO_SUPPORT_PACKAGES##* }"
+	mkdir "$tmp/src-before"
+	sed "s/^REPO_SUPPORT_PACKAGES=.*/REPO_SUPPORT_PACKAGES=\"${REPO_SUPPORT_PACKAGES% *}\"/" "$SRC/repo.env" >"$tmp/src-before/repo.env"
+	cp -a "$s0" "$tmp/support-before"
+	rm "$tmp/support-before/${last}_1.0_arm64.deb"
+	TEST_SRC="$tmp/src-before" done_by_tool "A repository from before the support package $last" \
+		"$k0" "$tmp/support-before" - "$tmp/new-before" build
+	done_by_tool "The new support package" "$k0" "$s0" "$tmp/new-before/site" "$tmp/new-proposed" propose
+	passes "The repository with a new support package as a candidate" "$k0" "$s0" "$tmp/new-before/site" \
+		"$tmp/new-proposed/site" propose
+	expect "Its candidates" "$last 1.0" "$(described "$tmp/new-proposed/site/$PROPOSED_POOL_DIR" | cut -d' ' -f1,2)"
+	(check_apt "$tmp/new-proposed/site" "$TEST_PUB") >"$tmp/check.log" 2>&1 || {
+		cat "$tmp/check.log"
+		fail "the apt checks stopped on the repository with a new support package"
+	}
+	expect "The released packages that the apt checks looked at" \
+		"$(printf '%s\n' "$meta_image" ${REPO_SUPPORT_PACKAGES% *} | sort)" \
+		"$(sed -n "s/^apt's candidate for \([^:]*\).*/\1/p" "$tmp/check.log" | sort)"
+	expect "What apt knows of the new support package, on a uConsole without it" \
+		"apt's versions of $last:$REPO_ARCHITECTURES, with their priorities: as expected" \
+		"$(grep "^apt's versions of $last:" "$tmp/check.log")"
+	done_by_tool "The release of the new support package" "$tmp/none" "$tmp/none" "$tmp/new-proposed/site" \
+		"$tmp/new-released" release
+	passes "The repository after that release" "$tmp/none" "$tmp/none" "$tmp/new-proposed/site" "$tmp/new-released/site" release
+	expect "Versions of $last in the released list after that release" "1.0" \
+		"$(versions_in "$tmp/new-released/site/$POOL_DIR" "^$last\$")"
+	done_by_tool "The withdrawal of the new support package" "$tmp/none" "$tmp/none" "$tmp/new-proposed/site" \
+		"$tmp/new-withdrawn" withdraw
+	passes "The repository after that withdrawal" "$tmp/none" "$tmp/none" "$tmp/new-proposed/site" "$tmp/new-withdrawn/site" withdraw
+	expect "Versions of $last in both lists after that withdrawal" "" \
+		"$(versions_in "$tmp/new-withdrawn/site/$POOL_DIR" "^$last\$")$(versions_in "$tmp/new-withdrawn/site/$PROPOSED_POOL_DIR" "^$last\$")"
+	stops "A first repository without a support package that repo.env names" \
+		"The support packages of REPO_SUPPORT_PACKAGES in the released list" \
+		"$k0" "$tmp/support-before" - "$tmp/new-before/site" build
+	stops "A release after which a support package that repo.env names is in no list" \
+		"The support packages of REPO_SUPPORT_PACKAGES in the released list" \
+		"$tmp/none" "$tmp/none" "$tmp/new-before/site" "$tmp/new-before/site" release
+
 	# A published repository from before the candidates' list: one list,
 	# without the package that switches the other one on, without a
 	# ledger. propose gives it the candidates' list, that package and the
@@ -1730,7 +1778,7 @@ PYTHON
 }
 
 cmd_test() {
-	local site pub step base deb name
+	local site pub step base deb name published
 	TEST_PASS=throwaway-test-passphrase
 	if [ "${1:-}" = --site ]; then
 		step="${2:-}"
@@ -1794,8 +1842,17 @@ cmd_test() {
 				cp "$deb" /tmp/t/kernel/
 			fi
 		done < <(package_files "$PREVIOUS_DIR/$POOL_DIR")
+		# A support package that is new is not published yet: the first
+		# repository is made as when repo.env did not name it.
+		published=""
+		for name in $REPO_SUPPORT_PACKAGES; do
+			[ -z "$(package_files /tmp/t/support | grep "/${name}_" || true)" ] || published+=" $name"
+		done
+		mkdir /tmp/t/src
+		sed "s/^REPO_SUPPORT_PACKAGES=.*/REPO_SUPPORT_PACKAGES=\"${published# }\"/" "$SRC/repo.env" >/tmp/t/src/repo.env
 		base=/tmp/t/base
-		done_by_tool "The published packages, as a repository of the throwaway key" /tmp/t/kernel /tmp/t/support - "$base" build
+		TEST_SRC=/tmp/t/src done_by_tool "The published packages, as a repository of the throwaway key" \
+			/tmp/t/kernel /tmp/t/support - "$base" build
 		if tool "$PACKAGES_DIR" "$SUPPORT_DIR" "$base/site" /tmp/t/rehearsal propose; then
 			site=/tmp/t/rehearsal/site
 			(PREVIOUS_DIR="$base/site" check_site "$site" "$pub" propose)

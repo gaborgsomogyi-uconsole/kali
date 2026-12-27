@@ -26,6 +26,8 @@
 #  - apt keeps the repository's nexmon Wi-Fi driver package also when
 #    Kali's archive has a higher version of it, which a stand-in archive
 #    shows, and uconsole-check tells of that version;
+#  - where uconsole-wifi-firmware is installed, the driver gets its file on
+#    a CM4, and Kali's again once the package is removed;
 #  - where uconsole-encrypt can unlock with a security key, the initramfs
 #    that its hook builds for a system with one lets cryptsetup load
 #    systemd's plugin for the key's token, and libfido2 through it.
@@ -412,7 +414,12 @@ echo "== Installing the support packages =="
 # on Kali takes the package's systemd preset (policy-rc.d keeps it from
 # starting in the chroot), and the pinctrl that uconsole-audio and the 4G
 # extension's helper call is the package's.
-read -r -a SUPPORT <<<"$REPO_SUPPORT_PACKAGES"
+# A support package that is new is not released yet: it comes with the
+# candidates below.
+SUPPORT=()
+for p in $REPO_SUPPORT_PACKAGES; do
+	[ -z "$(compgen -G "/site/pool/$REPO_COMPONENT/${p}_*.deb")" ] || SUPPORT+=("$p")
+done
 simulate apt-get -s install "${SUPPORT[@]}"
 expect "Packages installing them removes" "" "$(grep -E '^(Purg|Remv) ' <<<"$SIM" || true)"
 apt_get install -y "${SUPPORT[@]}"
@@ -447,12 +454,20 @@ installed_packages() {
 	chroot "$R" dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' | awk '$1 == "ii" {print $2}' | sort
 }
 CANDIDATES="" # "<package> <installed version> <candidate's version>" lines
+NEW_NAMES=()   # the candidates that are new support packages
+NEW_VERSIONS="" # "<package> <candidate's version>" lines of them
 for deb in /site/pool/proposed/*.deb; do
 	[ -f "$deb" ] || continue
 	p="$(dpkg-deb -f "$deb" Package)"
 	v="$(installed_version "$p")"
-	[ -z "$v" ] || CANDIDATES+="$p $v $(dpkg-deb -f "$deb" Version)"$'\n'
+	if [ -n "$v" ]; then
+		CANDIDATES+="$p $v $(dpkg-deb -f "$deb" Version)"$'\n'
+	elif [[ " $REPO_SUPPORT_PACKAGES " == *" $p "* ]]; then
+		NEW_NAMES+=("$p")
+		NEW_VERSIONS+="$p $(dpkg-deb -f "$deb" Version)"$'\n'
+	fi
 done
+NEW_VERSIONS="$(sort <<<"${NEW_VERSIONS%$'\n'}")"
 CANDIDATES="$(sort <<<"${CANDIDATES%$'\n'}")"
 if [ -z "$CANDIDATES" ]; then
 	echo "The repository has no candidate of an installed package: nothing to check"
@@ -461,6 +476,10 @@ else
 	sed 's/^/  /' <<<"$CANDIDATES"
 	mapfile -t NAMES < <(cut -d' ' -f1 <<<"$CANDIDATES")
 	mapfile -t RELEASED < <(awk '{print $1 "=" $2}' <<<"$CANDIDATES")
+	if [ -n "$NEW_VERSIONS" ]; then
+		echo "Candidates that are new support packages:"
+		sed 's/^/  /' <<<"$NEW_VERSIONS"
+	fi
 	candidate_versions() { # "<package> <installed version>" of each package that has a candidate
 		local p
 		for p in "${NAMES[@]}"; do
@@ -495,12 +514,14 @@ else
 	expect "What apt full-upgrade does to those packages, with the candidates' list switched on" "" "$(candidate_actions)"
 
 	BEFORE="$(installed_packages)"
-	simulate apt-get -s install -t "$REPO_PROPOSED_SUITE" "${NAMES[@]}"
+	simulate apt-get -s install -t "$REPO_PROPOSED_SUITE" "${NAMES[@]}" "${NEW_NAMES[@]}"
 	expect "Packages that installing the candidates removes" "" "$(grep -E '^(Purg|Remv) ' <<<"$SIM" || true)"
 	expect "What installing the candidates does to their packages" \
 		"$(awk '{print "Inst " $1 " " $3}' <<<"$CANDIDATES")" "$(candidate_actions)"
-	apt_get install -y -t "$REPO_PROPOSED_SUITE" "${NAMES[@]}"
+	apt_get install -y -t "$REPO_PROPOSED_SUITE" "${NAMES[@]}" "${NEW_NAMES[@]}"
 	expect "Installed versions with the candidates" "$(cut -d' ' -f1,3 <<<"$CANDIDATES")" "$(candidate_versions)"
+	expect "Installed versions of the new support packages" "$NEW_VERSIONS" \
+		"$(for p in "${NEW_NAMES[@]}"; do echo "$p $(installed_version "$p")"; done | sort)"
 	expect "Packages that are no longer installed" "" "$(comm -23 <(echo "$BEFORE") <(installed_packages))"
 	KREL="$NEW_KREL" check_boot_firmware || fail "/boot/firmware does not hold $NEW_KREL with the candidates installed"
 
@@ -586,6 +607,27 @@ if dpkg --compare-versions "$DEFAULTS_VERSION" ge 1.2; then
 	apt_get update >/dev/null 2>&1 || fail "apt-get update failed without the stand-in archive"
 else
 	echo "uconsole-defaults $DEFAULTS_VERSION does not keep Kali's package away: nothing to check"
+fi
+
+echo "== The Wi-Fi firmware of a CM4 =="
+# On a CM4 the driver asks for the firmware by the board's name, which
+# firmware-nexmon links to the file that update-alternatives chooses.
+# uconsole-wifi-firmware's goes before firmware-nexmon's own two.
+FIRMWARE=uconsole-wifi-firmware
+CM4_FIRMWARE="/lib/firmware/brcm/brcmfmac43455-sdio.raspberrypi,4-compute-module.bin"
+FIRMWARE_VERSION="$(installed_version "$FIRMWARE")"
+if [ -n "$FIRMWARE_VERSION" ]; then
+	expect "The file that the driver gets with $FIRMWARE $FIRMWARE_VERSION" \
+		"/usr/lib/firmware/cypress/cyfmac43455-sdio-nexmon.bin" "$(chroot "$R" readlink -f "$CM4_FIRMWARE")"
+	expect "Files of $FIRMWARE that are not as in the package" "" "$(chroot "$R" dpkg --verify "$FIRMWARE" || true)"
+	apt_get remove -y "$FIRMWARE" >/dev/null
+	expect "The file that the driver gets without the package: firmware-nexmon's" \
+		"/usr/lib/firmware/cypress/cyfmac43455-sdio-standard.bin" "$(chroot "$R" readlink -f "$CM4_FIRMWARE")"
+	apt_get install -y "$FIRMWARE=$FIRMWARE_VERSION" >/dev/null
+	expect "The file that the driver gets with the package installed again" \
+		"/usr/lib/firmware/cypress/cyfmac43455-sdio-nexmon.bin" "$(chroot "$R" readlink -f "$CM4_FIRMWARE")"
+else
+	echo "$FIRMWARE is not installed: nothing to check"
 fi
 
 echo "== A security key's parts in an initramfs =="
