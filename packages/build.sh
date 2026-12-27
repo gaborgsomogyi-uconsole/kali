@@ -14,9 +14,9 @@ usage() {
 Usage: $0 [--out DIR]
 
 Builds the uConsole's support packages for arm64 in a Docker container:
-pinctrl, from the source pinned in pinctrl/source.env, brcmfmac-nexmon-dkms,
-from the source pinned in brcmfmac-nexmon-dkms/source.env, and
-uconsole-audio, uconsole-check, uconsole-defaults and uconsole-encrypt.
+pinctrl, brcmfmac-nexmon-dkms and uconsole-wifi-firmware, each from the
+source pinned in the source.env of its folder, and uconsole-audio,
+uconsole-check, uconsole-defaults and uconsole-encrypt.
 Then it tests uconsole-encrypt's encryption on loop devices, in a
 privileged container.
 The packages, logs and build info go to the output folder, default:
