@@ -706,9 +706,15 @@ sign_site() { # <site folder> <key fingerprint> [gpg options]
 }
 
 write_web_page() { # <site folder> <key fingerprint>
-	local fpr metas
+	local fpr metas support pkg
 	fpr="$(sed -E 's/(.{4})/\1 /g; s/ $//' <<<"$2")"
 	metas="$(cd "$1/$POOL_DIR" && ls | sed -n -E 's/^(linux-(image|headers)-[^0-9_][^_]*)_.*/\1/p' | sort -u | tr '\n' ' ')"
+	# The support packages that are released: one that is new is a candidate
+	# first, and apt installs nothing when it does not find one of the names.
+	support=""
+	for pkg in $REPO_SUPPORT_PACKAGES; do
+		[ -z "$(package_files "$1/$POOL_DIR" | grep "/${pkg}_" || true)" ] || support+=" $pkg"
+	done
 	cat >"$1/index.html" <<EOF
 <!DOCTYPE html>
 <html lang="en">
@@ -723,7 +729,7 @@ write_web_page() { # <site folder> <key fingerprint>
 <pre>curl -fLO $REPO_URL/$KEYRING_PACKAGE.deb
 sudo apt install ./$KEYRING_PACKAGE.deb
 sudo apt update
-sudo apt install ${metas% } $REPO_SUPPORT_PACKAGES</pre>
+sudo apt install ${metas% }$support</pre>
 <p>The first package installs the key that signs this repository and the
 repository's apt source entry. Key fingerprint: <code>$fpr</code></p>
 <h2>Candidates</h2>
@@ -973,6 +979,14 @@ check_site() { # <site folder> <public key> <step>
 		expect "The support packages of REPO_SUPPORT_PACKAGES in the released list" "$expected" \
 			"$(awk '/^Package: / {print $2}' "$site/$INDEX_DIR/Packages" | grep -x -F "$expected" | sort -u)"
 	fi
+
+	# The web page's command is for the packages of the released list: the
+	# meta packages, without the kernel versions that they bring, and the
+	# support packages.
+	expect "The packages in the web page's command" \
+		"$(awk '/^Package: / {print $2}' "$site/$INDEX_DIR/Packages" | grep -v -E '^linux-(image|headers)-[0-9]' |
+			grep -v -x -e "$KEYRING_PACKAGE" -e "$PROPOSED_PACKAGE" | sort -u)" \
+		"$(sed -n '/^sudo apt update$/{n;s|^sudo apt install \(.*\)</pre>$|\1|p;q;}' "$site/index.html" | tr ' ' '\n' | sort)"
 
 	# The tool's own packages: the keyring package holds the public key
 	# and the released list's source entry, the other one the candidates'
@@ -1604,6 +1618,10 @@ check_candidates() {
 	stops "A release after which a support package that repo.env names is in no list" \
 		"The support packages of REPO_SUPPORT_PACKAGES in the released list" \
 		"$tmp/none" "$tmp/none" "$tmp/new-before/site" "$tmp/new-before/site" release
+	cp -a "$tmp/new-proposed/site" "$tmp/new-page"
+	cp "$tmp/new-released/site/index.html" "$tmp/new-page/index.html"
+	stops "A web page whose command names a package that is not released" "The packages in the web page's command" \
+		"$k0" "$s0" "$tmp/new-before/site" "$tmp/new-page" propose
 
 	# A published repository from before the candidates' list: one list,
 	# without the package that switches the other one on, without a

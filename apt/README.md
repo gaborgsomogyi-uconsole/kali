@@ -120,7 +120,7 @@ The published files:
 | `published.sha256` | Every package file that the repository ever held, with its SHA256 |
 | `gaborgsomogyi-uconsole-archive-keyring.deb` | The keyring package under a name without version, for the first download |
 | `signing-key.asc` | The public key |
-| `index.html` | A page with the commands above and the key's fingerprint |
+| `index.html` | A page with the commands above, for the packages that are released, and the key's fingerprint |
 | `.gitattributes` | Tells git to keep every file as it is in every checkout |
 
 A package version stands for one file, for good. apt tells packages apart
@@ -263,6 +263,9 @@ On the repository that `build` makes of the packages given:
   configuration file.
 - `published.sha256` names every package file with its SHA256, each name
   once.
+- The web page's command names the meta packages and the support packages
+  of the released list, and no other package: with a name that apt does
+  not find, it would install nothing.
 - `InRelease` and `Release.gpg` of both lists carry valid signatures of
   the key, checked with gpg.
 - apt, with sqv as on the uConsole, accepts the repository from a web
@@ -327,8 +330,9 @@ Then on stand-in packages, the way of a package through the two lists:
   changed where the step leaves it, candidates left after a release, a
   kept list with other files than the published ones, a ledger that lost a
   line, a candidates' list without `NotAutomatic`, a package file that no
-  index names, and a first repository or a release without a support
-  package that `repo.env` names.
+  index names, a first repository or a release without a support package
+  that `repo.env` names, and a web page whose command names a package
+  that is not released.
 
 With `--previous` naming the copy of the published repository, `test` also
 makes the repository that `upgrade-test` then uses: the published packages
