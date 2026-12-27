@@ -698,13 +698,23 @@ if [ -n "${KALI_KERNEL_PKGS// /}" ]; then
 	chroot "$MNT" apt-get purge -y $KALI_KERNEL_PKGS
 fi
 
-echo "== Keeping Kali's kernels from coming back =="
-# Pinned by origin, so only Kali's kernel packages are refused; the
-# uConsole kernel packages have other origins. Set before the upgrade, so
-# nothing the upgrade installs can bring one back.
+echo "== Keeping Kali's kernels and its nexmon driver package from coming back =="
+# Pinned by origin, so only Kali's packages are refused; the uConsole's
+# have other origins. Set before the upgrade, so nothing the upgrade
+# installs can bring one back, and so that the upgrade does not install a
+# version of Kali's nexmon Wi-Fi driver that is higher than the uConsole
+# repository's. The driver's file is uconsole-defaults', which takes it
+# over when it is installed.
 cat >"$MNT/etc/apt/preferences.d/uconsole-kernel" <<'EOL'
 # The uConsole kernel replaces Kali's kernels: never install those again.
 Package: linux-image-* linux-headers-* linux-kbuild-*
+Pin: release o=Kali
+Pin-Priority: -1
+EOL
+cat >"$MNT/etc/apt/preferences.d/uconsole-nexmon" <<'EOL'
+# The nexmon Wi-Fi driver for the uConsole kernel comes from the uConsole
+# repository: never install Kali's own package of it.
+Package: brcmfmac-nexmon-dkms
 Pin: release o=Kali
 Pin-Priority: -1
 EOL
@@ -849,7 +859,10 @@ if [ -n "$REMOVED_PKGS" ]; then
 	echo "$REMOVED_PKGS" >&2
 	exit 1
 fi
-apt_get_install install -y "${SUPPORT_INSTALL[@]}"
+# The driver's apt preference is there already: dpkg takes it over without
+# a question when it is uconsole-defaults' own, and keeps it when it is
+# not, which the check of the support packages finds.
+apt_get_install install -y -o Dpkg::Options::=--force-confold "${SUPPORT_INSTALL[@]}"
 rm -rf "$MNT/tmp/uconsole-support"
 
 echo "== Adding uConsole hardware overlays to config.txt =="
@@ -1095,21 +1108,35 @@ if [ -n "$KERNEL_REPO" ]; then
 fi
 
 echo "== Checking the support packages =="
-# Each is installed, from the repository when the kernel came from there.
+# Each is installed, in a version from the repository when the kernel came
+# from there.
+installed_from() { # <package>: the URLs of the repositories that have its installed version
+	# apt-cache policy marks the installed version with *** and lists below
+	# it where that version comes from.
+	chroot "$MNT" apt-cache policy "$1" | awk '$1 == "***" {i = 1; next} NF == 2 {i = 0} i {print $2}'
+}
 for pkg in $SUPPORT_PKGS; do
 	if [ "$(chroot "$MNT" dpkg-query -W -f '${db:Status-Abbrev}' "$pkg" 2>/dev/null)" != "ii " ]; then
 		echo "$pkg is not installed" >&2
 		exit 1
 	fi
 	if [ -n "$KERNEL_REPO" ]; then
-		POLICY="$(chroot "$MNT" apt-cache policy "$pkg")"
-		if ! grep -q -F " $KERNEL_REPO_URL " <<<"$POLICY"; then
-			echo "apt does not take $pkg from $KERNEL_REPO_URL" >&2
+		SOURCES="$(installed_from "$pkg")"
+		if ! grep -q -x -F "$KERNEL_REPO_URL" <<<"$SOURCES"; then
+			echo "The installed $pkg is not from $KERNEL_REPO_URL, but from: ${SOURCES:-no repository}" >&2
 			exit 1
 		fi
 	fi
 done
 echo "Installed$([ -n "$KERNEL_REPO" ] && echo " from $KERNEL_REPO_URL"): $SUPPORT_PKGS"
+# uconsole-defaults' files are as in its package, also the nexmon driver's
+# apt preference, which the build writes before the upgrade.
+CHANGED="$(chroot "$MNT" dpkg --verify uconsole-defaults || true)"
+if [ -n "$CHANGED" ]; then
+	echo "These files of uconsole-defaults are not as in its package:" >&2
+	echo "$CHANGED" >&2
+	exit 1
+fi
 # The pinctrl that uconsole-audio and the 4G extension's helper call is the
 # package's, and uconsole-audio's service starts at boot.
 PINCTRL_OWNER="$(chroot "$MNT" dpkg -S /usr/bin/pinctrl 2>/dev/null || true)"

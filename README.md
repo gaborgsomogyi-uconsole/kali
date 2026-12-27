@@ -71,9 +71,24 @@ were tried.
   `/etc/X11/Xsession.d` without defining `has_option`, which four of them
   call, so a login skips the user's X resources, `~/.xsession` and
   ssh-agent. The fix belongs in Kali.
-- The Wi-Fi firmware (Kali's nexmon 7.45.206) crashed three times in one
-  of six starts of a uConsole, and the driver restarted it each time.
-  `uconsole-check` counts such crashes at every start.
+- The uConsole's own Wi-Fi drops out again and again near some mesh
+  routers: its firmware (Kali's nexmon 7.45.206) crashes when the access
+  point asks it for a radio measurement (802.11k), which a mesh does to
+  move a device to another unit. The driver starts the firmware again, the
+  router asks again, and so on, about every 12 seconds. `uconsole-check`
+  counts the crashes at every start. The vendor corrected this in later
+  firmware ([raspberrypi/linux#3849](https://github.com/raspberrypi/linux/issues/3849)),
+  but nexmon's monitor mode exists for no later one. Two things help:
+  switching the mesh off for the uConsole in the router; or switching to
+  the vendor's firmware, which is installed too and has no monitor mode,
+  and then restarting:
+
+  ```
+  sudo update-alternatives --set cyfmac43455-sdio.bin /lib/firmware/cypress/cyfmac43455-sdio-minimal.bin
+  ```
+
+  Not known yet is whether the driver can switch the measurements off in
+  the nexmon firmware, which would keep both.
 - Monitor mode on the uConsole's own Wi-Fi works only with wlan0
   disconnected: Kali's nexmon firmware 7.45.206 halts as soon as monitor
   mode comes up while wlan0 is connected (here to a 5 GHz access point,
@@ -93,13 +108,6 @@ were tried.
   copy, whose zone systemd cannot name. The fix belongs in Kali;
   `uconsole-check` warns about such a copy and gives the command that
   sets the zone again.
-- An image build does not keep Kali's own nexmon driver package away: it
-  upgrades Kali's packages before it installs `uconsole-defaults`, whose
-  apt preference does that. An image built while Kali's version is higher
-  than the uConsole repository's would get Kali's. The build has to write
-  the preference before the upgrade, as it writes the one for Kali's
-  kernels, and to check that the installed driver package is the
-  repository's.
 - ClockworkPi's 4G helper reports that the modem is off before it is.
 - While an encrypted uConsole waits for its passphrase or a security
   key's PIN for more than about 10 seconds, the kernel logs

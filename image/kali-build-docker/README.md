@@ -5,7 +5,9 @@ Raspberry Pi arm64 image into a uConsole CM4 image. It upgrades every
 package to Kali rolling's current version, so the image is tested as a
 uConsole runs it after its first full upgrade; the upgrade may replace
 packages that were installed only as dependencies, but the build stops
-before it removes one installed for its own sake. It replaces Kali's kernels
+before it removes one installed for its own sake. Before that upgrade it
+sets the apt preferences that keep Kali's kernels and Kali's own nexmon
+Wi-Fi driver package away. It replaces Kali's kernels
 with the uConsole kernel from its signed apt repository
 ([`../../apt`](../../apt)), installs the support packages `pinctrl`,
 `brcmfmac-nexmon-dkms`, `uconsole-audio`, `uconsole-check`,
@@ -37,9 +39,10 @@ repository's keyring package has to carry exactly the key in
 `apt/keyring/signing-key.asc`; it stays installed, so apt on the uConsole
 upgrades the kernel from the repository. When the kernel packages
 name an older version of an installed package as incompatible (their
-`Breaks` field, for example for Kali's nexmon Wi-Fi driver), that package
-is upgraded from Kali's archive along with the kernel; the build stops if
-it would have to be removed instead. It then checks that
+`Breaks` field, as they do Kali's nexmon Wi-Fi driver), that package is
+upgraded along with the kernel, the driver to the uConsole repository's;
+the build stops if it would have to be removed instead. It then checks
+that every support package is installed in the repository's version, that
 raspi-firmware installed that kernel into `/boot/firmware`, that
 reinstalling raspi-firmware works, that every DKMS module is built for
 the kernel, that `uconsole-check --static` finds every installed part as
