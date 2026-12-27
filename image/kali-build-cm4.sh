@@ -1355,6 +1355,27 @@ cat "$MNT/etc/uconsole-image"
 echo "== Clearing bash history =="
 rm -f "$MNT/root/.bash_history"
 
+echo "== Leaving the machine ID and the SSH host keys to the first start =="
+# Every uConsole makes its own at its first start. Upgrading systemd, dbus
+# and openssh-server makes them in the chroot too, and every uConsole
+# installed from the image would share those. /etc/machine-id stays as an
+# empty file, as in Kali's image: systemd takes a missing one for a first
+# boot, on which it sets every service to its preset. The D-Bus copy goes
+# too, because systemd takes the ID from it before it makes a new one.
+: >"$MNT/etc/machine-id"
+rm -f "$MNT/var/lib/dbus/machine-id" "$MNT"/etc/ssh/ssh_host_*
+# What systemd's guide for images says to leave out, NetworkManager's key
+# and the SSH host keys: https://systemd.io/BUILDING_IMAGES/
+for f in "$MNT"/etc/machine-id "$MNT"/var/lib/dbus/machine-id \
+	"$MNT"/var/lib/systemd/random-seed "$MNT"/var/lib/systemd/credential.secret \
+	"$MNT"/var/lib/NetworkManager/secret_key "$MNT"/etc/ssh/ssh_host_*; do
+	if [ -s "$f" ]; then
+		echo "${f#"$MNT"} belongs to a single machine, but the image has it" >&2
+		exit 1
+	fi
+done
+echo "The image has no machine ID and no SSH host keys"
+
 echo "== Writing build info: $(basename "$BUILD_INFO_PATH") =="
 # Same idea as pi-gen's .info file: where the image came from, then the
 # installed packages.
