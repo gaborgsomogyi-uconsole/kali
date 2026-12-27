@@ -18,8 +18,8 @@ set -euo pipefail
 # get committed.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 
-IMG_URL="https://kali.download/arm-images/kali-2026.3/kali-linux-2026.3-raspberry-pi-arm64.img.xz"
-IMG_SHA256="85906ae2758c9cc969553579161ff80bbac1130701b24bc375e6100b73ee4843"
+IMG_URL="https://kali.download/arm-images/kali-2026.4/kali-linux-2026.4-raspberry-pi-arm64.img.xz"
+IMG_SHA256="39cd3d676219df499048758f7479ddec3879855788c41c3e3c4f86a9e1671829"
 # The 4G extension's enable/disable script and service, as ClockworkPi
 # publishes it. Pinned by checksum.
 FOURG_DEB_URL="https://raw.githubusercontent.com/clockworkpi/apt/main/bookworm/pool/main/u/uconsole-4g-util-cm4/uconsole-4g-util-cm4_0.2_arm64.deb"

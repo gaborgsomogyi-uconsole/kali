@@ -141,8 +141,8 @@ Once a build is done, `release.cmd` (Windows) or `release.sh` (Linux,
 macOS) uploads every finished image in the workdir as a GitHub release:
 
 ```
-release.cmd --tag kali-2026.3-uconsole-1 --dry-run   # prepare and show, upload nothing
-release.cmd --tag kali-2026.3-uconsole-1             # create a draft release
+release.cmd --tag kali-2026.4-uconsole-1 --dry-run   # prepare and show, upload nothing
+release.cmd --tag kali-2026.4-uconsole-1             # create a draft release
 ```
 
 - **Draft first.** Without `--publish` the release is a draft: check it on
@@ -191,8 +191,8 @@ Run `release.cmd --help` or `release.sh --help` for every option.
    script needs no image rebuild.
 4. The chroot steps run arm64 programs from the Kali image. On an arm64
    host (Apple Silicon Mac, arm64 Linux) they run natively. On an x86 host
-   they run under qemu emulation; a full build takes about 9 minutes on
-   an x86 Windows PC:
+   they run under qemu emulation; a full build takes about an hour on an
+   x86 Windows PC:
    - Docker Desktop (Windows, Intel Mac) has the emulation set up already.
    - Docker Engine on x86 Linux needs it registered once per boot:
      `docker run --privileged --rm tonistiigi/binfmt --install arm64`.

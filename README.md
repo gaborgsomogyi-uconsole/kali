@@ -74,12 +74,14 @@ were tried.
   `/etc/X11/Xsession.d` without defining `has_option`, which four of them
   call, so a login skips the user's X resources, `~/.xsession` and
   ssh-agent. The fix belongs in Kali.
-- Monitor mode on the uConsole's own Wi-Fi works only with wlan0
-  disconnected: Kali's nexmon firmware 7.45.206 halts as soon as monitor
+- Monitor mode on the uConsole's own Wi-Fi is for use with wlan0
+  disconnected. Kali's nexmon firmware 7.45.206 halts as soon as monitor
   mode comes up while wlan0 is connected (here to a 5 GHz access point,
-  80 MHz wide), and the driver restarts it. The fix belongs in Kali's
-  `firmware-nexmon`. `uconsole-check`'s guided test disconnects wlan0
-  first, and its check says which crashes monitor mode caused.
+  80 MHz wide), and the driver restarts it; whether 7.45.265 in
+  `uconsole-wifi-firmware` halts as well has not been tried.
+  `uconsole-check`'s guided test disconnects wlan0 first, and its check
+  says which crashes monitor mode caused; its texts name Kali's firmware,
+  also where the other one runs.
 - Kali's nexmon driver (`brcmfmac-nexmon-dkms`) allows monitor mode on the
   uConsole's own Wi-Fi once per firmware load: its `brcmf_net_mon_attach`
   registers the monitor interface without the destructor that
