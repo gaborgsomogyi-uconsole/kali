@@ -1,0 +1,31 @@
+/dts-v1/;
+/plugin/;
+
+/*
+ * Adds the uConsole's power chip to the emulated Raspberry Pi 3, with the
+ * bus driver that the overlay clockworkpi-uconsole-cm4 chooses for it. The
+ * bus here is one that the emulated board has. It takes the pins 2 and 3,
+ * so the chip's interrupt is on pin 17 instead of 2.
+ */
+/ {
+	compatible = "brcm,bcm2837";
+
+	fragment@0 {
+		target = <&i2c1>;
+		__overlay__ {
+			compatible = "brcm,bcm2708-i2c";
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "okay";
+
+			pmic@34 {
+				compatible = "x-powers,axp221";
+				reg = <0x34>;
+				interrupt-controller;
+				#interrupt-cells = <1>;
+				interrupt-parent = <&gpio>;
+				interrupts = <17 8>;
+			};
+		};
+	};
+};

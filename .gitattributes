@@ -6,6 +6,7 @@
 *.asc text eol=lf
 Dockerfile text eol=lf
 .dockerignore text eol=lf
+/kernel/power-off-test/** text eol=lf
 # Debian packaging and the files it puts into packages as they are.
 /packages/*/debian/** text eol=lf
 /packages/brcmfmac-nexmon-dkms/tests/** text eol=lf

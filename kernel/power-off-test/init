@@ -1,0 +1,19 @@
+#!/bin/busybox sh
+# Runs on the emulated board: loads the driver of the power chip's bus, as
+# a uConsole's start does, waits for the chip's driver, and gives the
+# command that the kernel's command line names.
+/bin/busybox --install -s /bin
+export PATH=/bin
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev
+insmod /i2c-bcm2708.ko
+n=0
+while [ ! -e /sys/bus/i2c/drivers/axp20x-i2c/1-0034 ] && [ "$n" -lt 20 ]; do
+	sleep 1
+	n=$((n + 1))
+done
+command="$(sed -n 's/.* command=\([a-z]*\).*/\1/p' /proc/cmdline)"
+echo "TEST gives $command" >/dev/kmsg
+sleep 1
+"$command" -f

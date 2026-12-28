@@ -262,6 +262,34 @@ The build stops with an error when one of these fails:
   [check-overlays.sh](check-overlays.sh) does this; it takes any
   linux-image package and lists every combination that fails.
 
+## Testing the power-off
+
+A shutdown ends with an order to the power chip to cut the power. When the
+processor halts before it gives that order, the uConsole stays under power:
+the screen is dark, the light of the power button is on, and the battery
+drains. The test in [power-off-test](power-off-test) starts the kernel of a
+linux-image package on an emulated Raspberry Pi 3 with the uConsole's power
+chip, gives the commands `poweroff` and `halt`, and looks at what the chip
+is told. It needs Docker and no uConsole. From the repository root:
+
+```
+docker build -t uconsole-power-off-test kernel/power-off-test
+docker run --rm --network none -v "${PWD}/kernel/out:/out:ro" uconsole-power-off-test /out/linux-image-7.3.10-uconsole-rpi-v8_7.3.10-6_arm64.deb
+```
+
+It takes less than a minute and ends with PASS or FAIL. The build does not
+run it: run it on every new kernel. 7.3.10-3 fails, 7.3.10-6 passes.
+Whether the real chip obeys shows on the uConsole only: the light goes out
+by itself.
+
+At a power-off the kernel calls what is registered for it by priority, and
+among equals the first to register comes first. Since Linux 7.2 the
+processor's halt has the same priority as the power chip's driver. The halt
+belongs to the watchdog's driver, which is built into the kernel; the power
+chip's driver waits for the driver of its bus, a module, and always comes
+second. The source branch gives the halt a lower priority, so it comes
+last, as it did up to Linux 7.1.
+
 ## Changing the kernel
 
 Edit [source.env](source.env): the source repository and commit, the
@@ -270,7 +298,7 @@ version, raise `KERNEL_PKG_REVISION` so the new packages upgrade the old
 ones.
 
 To move to a newer Raspberry Pi kernel, put the series on the new head of
-`rpi-6.12.y` with `git cherry-pick`, and compare the uConsole files (the
+`rpi-7.3.y` with `git cherry-pick`, and compare the uConsole files (the
 `clockworkpi-*` overlays, `drivers/gpu/drm/panel`,
 `drivers/video/backlight`, `drivers/power/supply/axp20x_*` and
 `drivers/mfd/axp20x.c`) with Rex's branch: they differ only where the new
