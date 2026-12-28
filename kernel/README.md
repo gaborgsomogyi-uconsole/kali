@@ -23,7 +23,7 @@ Everything is set in [source.env](source.env).
 
 | Setting | Value | Why |
 |---|---|---|
-| Source | [gaborgsomogyi-uconsole/linux](https://github.com/gaborgsomogyi-uconsole/linux), branch `uconsole/rpi-7.3.y` at `05e294b9` (Linux 7.3.10) | Raspberry Pi's kernel with the uConsole drivers on top; see [The source branch](#the-source-branch) |
+| Source | [gaborgsomogyi-uconsole/linux](https://github.com/gaborgsomogyi-uconsole/linux), branch `uconsole/rpi-7.3.y` at `4cc3299e` (Linux 7.3.10) | Raspberry Pi's kernel with the uConsole drivers on top; see [The source branch](#the-source-branch) |
 | Configuration | [config/cm4.config](config/cm4.config) | ClockworkPi's configuration for its 6.12.62 kernel, carried over to Linux 6.12.123 and then to this source; see [Configuration](#configuration) |
 | Patch 0001 | [patches/0001-builddeb-install-overlay-readme.patch](patches/0001-builddeb-install-overlay-readme.patch) | Adds the overlays' README to the linux-image package. raspi-firmware's hook copies it with the overlays and fails without it. Only the packaging script changes. |
 | Patch 0002 | [patches/0002-kbuild-compare-gcc-major-version.patch](patches/0002-kbuild-compare-gcc-major-version.patch) | Before an external module build, compares only the GCC major version with the kernel's. DKMS on the uConsole compiles with Kali's gcc, whose version text differs from the cross compiler's in the program name and in the package revision even for the same release. The kernel and its modules do not change. |
@@ -54,6 +54,7 @@ those commits names its original.
 | power: supply: axp20x: uConsole battery and charger changes | The battery reports its energy and its power; the PMIC gets the uConsole's settings at start; the charger switches the VBUS path off and on at each interrupt. Includes "fix voltage_now cache assignment", so the battery reports its voltage |
 | overlays: clockworkpi: describe the battery's voltage curve | Which voltage belongs to which percentage, for the battery of every uConsole and DevTerm; see [The battery's percentage](#the-batterys-percentage) |
 | power: supply: axp20x: take the capacity from the battery's voltage | The percentage comes from the voltage and that curve instead of the PMIC's fuel gauge. The driver leaves the fuel gauge alone: it neither writes a capacity to it nor calibrates it |
+| overlays: clockworkpi: let the PMIC switch off at 2.9 V | The power chip switches the device off when its output falls below 2.9 V, its default. Rex's overlays for the CM3, CM4 and CM4S have 3.3 V, which a short peak of the load reaches at 10 percent, before the desktop shuts the system down |
 
 Rex's branch has changes the series leaves out:
 
@@ -90,16 +91,15 @@ capacity it knows.
 What to expect:
 
 - The percentage is an estimate. The cells that the curve is made from are
-  up to 7 percent off it, and cold or worn cells can be further off. It can
-  move by a few percent when the load changes a lot, and it settles within
-  four minutes.
+  up to 7 percent off it, and other cells, above all cold or worn ones, can
+  be further off: the pair it was tried with shows up to 11 percent more
+  than it has left. The percentage can move by a few percent when the load
+  changes a lot, and it settles within four minutes.
 - The desktop shuts the system down at 2 percent, which is UPower's
   setting. That comes before the power chip switches the uConsole off,
-  which it does when its own output falls to 3.3 V: with the usual 0.9 A
-  that is below 0 percent.
-- A heavy load pulls that voltage down sooner. At 2 A the power chip
-  switches off at about 30 percent, without a shutdown. The percentage is
-  right then: the charge is there, for a lighter load.
+  which it does when its own output is below 2.9 V for half a millisecond:
+  at 2 percent that takes a peak of about 3.3 A, and the uConsole CM4
+  usually takes 0.7 to 0.9 A.
 - The energy, and with it the remaining time, is the percentage of two
   3350 mAh cells. For other cells, set `energy_full_design_uwh` of the
   `clockworkpi-custom-battery` overlay in config.txt.
@@ -257,9 +257,9 @@ The build stops with an error when one of these fails:
   without a driver. The result must also have a battery with everything
   that the percentage from the voltage needs, and a voltage curve that
   falls from 100 to 0 percent; without that the driver shows the power
-  chip's own percentage. [check-overlays.sh](check-overlays.sh) does
-  this; it takes any linux-image package and lists every combination that
-  fails.
+  chip's own percentage. And the power chip must switch off at 2.9 V.
+  [check-overlays.sh](check-overlays.sh) does this; it takes any
+  linux-image package and lists every combination that fails.
 
 ## Changing the kernel
 

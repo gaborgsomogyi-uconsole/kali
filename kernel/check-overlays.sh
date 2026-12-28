@@ -4,7 +4,7 @@
 # OVERLAY_CHECKS names a device tree of the package and the overlays and
 # parameters to apply to it, in the order config.txt loads them. The
 # entry is applied with dtmerge, Raspberry Pi's tool that merges overlays
-# with the overlay code of Raspberry Pi's utilities. Two things are
+# with the overlay code of Raspberry Pi's utilities. Three things are
 # checked in the result:
 #
 # - No pinctrl reference names a node that does not exist. The kernel
@@ -14,6 +14,9 @@
 #   needs to take the percentage from the voltage. Without one of them the
 #   driver shows the percentage of the PMIC's fuel gauge, which is wrong
 #   for any battery whose capacity the PMIC does not know.
+# - The PMIC switches the device off at 2.9 V, its default. At a higher
+#   voltage a short peak of the load does that before the system can shut
+#   down.
 #
 # Usage: check-overlays.sh <linux-image .deb> <work folder>
 #
@@ -135,7 +138,7 @@ if len(batteries) != 1:
     sys.exit(f"ERROR: {entry}: the merged device tree has {len(batteries)} batteries instead of one")
 battery, wrong = batteries[0], []
 for name in ("constant-charge-voltage-max-microvolt", "factory-internal-resistance-micro-ohms",
-             "ocv-capacity-celsius", "ocv-capacity-table-0"):
+             "ocv-capacity-celsius", "ocv-capacity-table-0", "voltage-min-design-microvolt"):
     if name not in battery:
         wrong.append(f"the battery has no {name}")
 if battery.get("phandle") not in [props.get("monitored-battery") for props in nodes.values()]:
@@ -146,12 +149,15 @@ volts, percents = curve[::2], curve[1::2]
 if curve and not (volts == sorted(set(volts), reverse=True) and percents == sorted(set(percents), reverse=True)
                   and len(volts) == len(percents) and percents[0] == 100 and percents[-1] == 0):
     wrong.append("the battery's ocv-capacity-table-0 does not fall from 100 to 0 percent")
+limit = int(battery.get("voltage-min-design-microvolt", "<2900000>").strip("<>"), 0)
+if limit != 2900000:
+    wrong.append(f"the PMIC switches the device off at {limit / 1e6:.1f} V instead of 2.9 V")
 for line in wrong:
     print(f"ERROR: {entry}: {line}", file=sys.stderr)
 if dangling or wrong:
     sys.exit(1)
 print(f"  {entry}: {len(refs)} pinctrl references, each names a node; the battery is full at "
-      f"{volts[0] / 1e6:.3f} V and empty at {volts[-1] / 1e6:.3f} V")
+      f"{volts[0] / 1e6:.3f} V and empty at {volts[-1] / 1e6:.3f} V, and the PMIC switches off at {limit / 1e6:.1f} V")
 PYEOF
 }
 

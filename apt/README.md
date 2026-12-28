@@ -86,7 +86,7 @@ one command, goes back. `sudo apt purge gaborgsomogyi-uconsole-proposed`
 switches the list off.
 
 For a kernel that command names four packages, the two meta packages and
-the two that they bring. From a candidate 7.3.10-4 to the released
+the two that they bring. From a candidate 7.3.10-5 to the released
 7.3.10-3, followed by a restart, it is:
 
 ```
