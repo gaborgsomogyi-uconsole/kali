@@ -11,13 +11,16 @@
 #    image without;
 #  - installing the meta packages brings the new kernel, which upgrades
 #    them on an image built from the repository and moves another image
-#    over to it (carried out);
+#    over to it (carried out). A new kernel version is installed next to
+#    the old one, a new revision of the image's own takes its place, and an
+#    image that has the repository's kernel has nothing to upgrade;
 #  - apt autoremove leaves the old kernel installed, to go back to
 #    (simulated);
 #  - where uconsole-encrypt is installed, an initramfs with only the
 #    modules that the hooks ask for (MODULES=list) lets each installed
 #    kernel load what it needs for Adiantum, uconsole-encrypt's cipher;
-#  - the old kernel is purged and raspi-firmware reinstalled;
+#  - an old kernel of another version is purged, and raspi-firmware
+#    reinstalled;
 #  - the support packages install from the repository;
 #  - the repository's candidates, where it has some: apt takes none by
 #    itself with their list switched on, installs them when it is asked
@@ -301,6 +304,18 @@ expect "Where the meta packages come from" \
 NEW_ACTIONS="$(printf 'Inst %s %s\n' \
 	"linux-headers-$NEW_KREL" "$NEW_VERSION" "linux-headers-$FLAVOUR" "$NEW_VERSION" \
 	"linux-image-$NEW_KREL" "$NEW_VERSION" "linux-image-$FLAVOUR" "$NEW_VERSION" | sort)"
+[ "$OLD_KREL $OLD_IMAGE_VERSION" != "$NEW_KREL $NEW_VERSION" ] || NEW_ACTIONS=""
+if [ "$OLD_KREL" = "$NEW_KREL" ]; then
+	# The packages of the same names: apt-get upgrade upgrades them, and
+	# they take the place of the old ones.
+	NEW_ACTIONS_UPGRADE="$NEW_ACTIONS"
+	KEPT_PACKAGES=""
+else
+	# Packages of new names: apt-get upgrade installs none, and the old
+	# ones stay.
+	NEW_ACTIONS_UPGRADE=""
+	KEPT_PACKAGES="$OLD_KERNEL_PACKAGES"
+fi
 
 echo "== Upgrading from an earlier release's meta packages (simulated) =="
 # Stand-ins for the meta packages of an earlier release, for an image
@@ -327,12 +342,13 @@ expect "The meta packages: installed version, candidate version" \
 	"$(printf '%s\n' "linux-headers-$FLAVOUR $OLD_HEADERS_VERSION $NEW_VERSION" "linux-image-$FLAVOUR $OLD_IMAGE_VERSION $NEW_VERSION")" \
 	"$(meta_versions)"
 simulate apt-get -s upgrade
-expect "apt-get upgrade, which installs no new package, keeps the kernel back" "" "$(kernel_actions)"
+expect "What apt-get upgrade, which installs no new package, does to the kernel packages" \
+	"$NEW_ACTIONS_UPGRADE" "$(kernel_actions)"
 simulate apt -s upgrade
-expect "apt upgrade installs the new kernel" "$NEW_ACTIONS" "$(kernel_actions)"
+expect "What apt upgrade does to the kernel packages" "$NEW_ACTIONS" "$(kernel_actions)"
 expect "apt upgrade, to the installed packages that the new kernel breaks" "$BROKEN_UPGRADES" "$(breaks_actions)"
 simulate apt-get -s full-upgrade
-expect "apt full-upgrade installs the new kernel" "$NEW_ACTIONS" "$(kernel_actions)"
+expect "What apt full-upgrade does to the kernel packages" "$NEW_ACTIONS" "$(kernel_actions)"
 expect "apt full-upgrade, to the installed packages that the new kernel breaks" "$BROKEN_UPGRADES" "$(breaks_actions)"
 if [ "$HAS_META" = 0 ]; then
 	chroot "$R" dpkg --purge "linux-image-$FLAVOUR" "linux-headers-$FLAVOUR"
@@ -355,9 +371,9 @@ apt_get install -y "linux-image-$FLAVOUR" "linux-headers-$FLAVOUR"
 NEW_PACKAGES="$(printf '%s %s\n' \
 	"linux-headers-$NEW_KREL" "$NEW_VERSION" "linux-headers-$FLAVOUR" "$NEW_VERSION" \
 	"linux-image-$NEW_KREL" "$NEW_VERSION" "linux-image-$FLAVOUR" "$NEW_VERSION" | sort)"
-expect "Kernel packages" "$(printf '%s\n' "$OLD_KERNEL_PACKAGES" "$NEW_PACKAGES" | sort)" "$(kernel_packages)"
+expect "Kernel packages" "$(printf '%s\n' "$KEPT_PACKAGES" "$NEW_PACKAGES" | sed '/^$/d' | sort)" "$(kernel_packages)"
 expect "Installed automatically: the new kernel, as a dependency of the meta packages, and what was before" \
-	"$(printf '%s\n' "$OLD_AUTO" "linux-headers-$NEW_KREL" "linux-image-$NEW_KREL" | sed '/^$/d' | sort)" "$(auto_kernel_packages)"
+	"$(printf '%s\n' "$OLD_AUTO" "linux-headers-$NEW_KREL" "linux-image-$NEW_KREL" | sed '/^$/d' | sort -u)" "$(auto_kernel_packages)"
 echo "/boot: $(cd "$R/boot" && ls | tr '\n' ' ')"
 KREL="$NEW_KREL" check_boot_firmware || fail "/boot/firmware does not hold $NEW_KREL"
 breaks_check
@@ -381,7 +397,7 @@ if [ -n "$ENCRYPT_VERSION" ]; then
 	cp -a "$R/etc/initramfs-tools" "$R/tmp/initramfs-list"
 	mkdir -p "$R/tmp/initramfs-list/conf.d"
 	echo MODULES=list >"$R/tmp/initramfs-list/conf.d/zz-modules-list"
-	for krel in "$OLD_KREL" "$NEW_KREL"; do
+	for krel in $(printf '%s\n' "$OLD_KREL" "$NEW_KREL" | sort -u); do
 		chroot "$R" mkinitramfs -d /tmp/initramfs-list -o "/tmp/initramfs-list-$krel.img" "$krel" ||
 			fail "mkinitramfs failed for $krel with MODULES=list"
 		echo "With uconsole-encrypt $ENCRYPT_VERSION, what modprobe finds in the initramfs of $krel:"
@@ -394,11 +410,15 @@ else
 fi
 
 echo "== Removing the old kernel =="
-apt_get purge -y "linux-image-$OLD_KREL" "linux-headers-$OLD_KREL"
-expect "Kernel packages" "$NEW_PACKAGES" "$(kernel_packages)"
-echo "/boot: $(cd "$R/boot" && ls | tr '\n' ' ')"
-echo "Left of $OLD_KREL: $(cd "$R" && ls -d boot/*"$OLD_KREL"* lib/modules/"$OLD_KREL" usr/lib/linux-image-"$OLD_KREL" var/lib/dkms/*/*/"$OLD_KREL" 2>/dev/null | tr '\n' ' ')"
-KREL="$NEW_KREL" check_boot_firmware || fail "/boot/firmware does not hold $NEW_KREL"
+if [ -n "$KEPT_PACKAGES" ]; then
+	apt_get purge -y "linux-image-$OLD_KREL" "linux-headers-$OLD_KREL"
+	expect "Kernel packages" "$NEW_PACKAGES" "$(kernel_packages)"
+	echo "/boot: $(cd "$R/boot" && ls | tr '\n' ' ')"
+	echo "Left of $OLD_KREL: $(cd "$R" && ls -d boot/*"$OLD_KREL"* lib/modules/"$OLD_KREL" usr/lib/linux-image-"$OLD_KREL" var/lib/dkms/*/*/"$OLD_KREL" 2>/dev/null | tr '\n' ' ')"
+	KREL="$NEW_KREL" check_boot_firmware || fail "/boot/firmware does not hold $NEW_KREL"
+else
+	echo "The image has no kernel of another version: nothing to remove"
+fi
 
 echo "== Reinstalling raspi-firmware =="
 configured() { grep -c ' configure raspi-firmware:' "$R/var/log/dpkg.log" || true; }
@@ -444,8 +464,10 @@ echo "== The repository's candidates =="
 # for them by the list's name, apt installs them and removes no package;
 # going back to the released versions works, and so does installing the
 # candidates once more, which then stay for the checks that follow. After
-# each step /boot/firmware has to hold the new kernel, as apt rebuilds the
-# initramfs when a package with an initramfs hook changes.
+# each step /boot/firmware has to hold the installed kernel, as apt rebuilds
+# the initramfs when a package with an initramfs hook changes, and DKMS has
+# to have every module for it. A kernel among the candidates is a new
+# revision of the released one: its packages have the same names.
 PROPOSED_SOURCES_PATH="/etc/apt/sources.list.d/$REPO_ORIGIN-proposed.sources"
 installed_version() { # <package>: its version when it is installed
 	chroot "$R" dpkg-query -W -f '${db:Status-Abbrev} ${Version}\n' "$1" 2>/dev/null | awk '$1 == "ii" {print $2}' || true
@@ -492,6 +514,12 @@ else
 			sed -n -E -e "s/^Inst ($p) (\\[[^]]*\\] )?\\(([^ ]+) .*/Inst \\1 \\3/p" -e "s/^(Remv|Purg) ($p) .*/\\1 \\2/p" <<<"$SIM"
 		done
 	}
+	check_kernel() { # <after what>: /boot/firmware and the DKMS modules of the installed kernel
+		KREL="$NEW_KREL" check_boot_firmware || fail "/boot/firmware does not hold $NEW_KREL $1"
+		expect "DKMS modules installed for $NEW_KREL $1, by name" "$OLD_DKMS_NAMES" \
+			"$(dkms_modules "$NEW_KREL" | sed 's#/.*##' | sort -u)"
+		compiler_check "$NEW_KREL"
+	}
 	apt_get install -y "$PROPOSED_PACKAGE"
 	expect "The apt source entry of the candidates' list" \
 		"$(printf '%s\n' "Types: deb" "URIs: $REPO_URL" "Suites: $REPO_PROPOSED_SUITE" "Components: $REPO_COMPONENT" \
@@ -512,6 +540,11 @@ else
 		done)"
 	simulate apt-get -s full-upgrade
 	expect "What apt full-upgrade does to those packages, with the candidates' list switched on" "" "$(candidate_actions)"
+	if grep -q "^linux-image-$FLAVOUR " <<<"$CANDIDATES"; then
+		simulate apt-get -s install -t "$REPO_PROPOSED_SUITE" "linux-image-$FLAVOUR" "linux-headers-$FLAVOUR"
+		expect "What asking for the kernel's two meta packages alone does to the kernel packages" \
+			"$(awk '/^linux-(image|headers)-/ {print "Inst " $1 " " $3}' <<<"$CANDIDATES")" "$(kernel_actions)"
+	fi
 
 	BEFORE="$(installed_packages)"
 	simulate apt-get -s install -t "$REPO_PROPOSED_SUITE" "${NAMES[@]}" "${NEW_NAMES[@]}"
@@ -523,18 +556,19 @@ else
 	expect "Installed versions of the new support packages" "$NEW_VERSIONS" \
 		"$(for p in "${NEW_NAMES[@]}"; do echo "$p $(installed_version "$p")"; done | sort)"
 	expect "Packages that are no longer installed" "" "$(comm -23 <(echo "$BEFORE") <(installed_packages))"
-	KREL="$NEW_KREL" check_boot_firmware || fail "/boot/firmware does not hold $NEW_KREL with the candidates installed"
+	check_kernel "with the candidates installed"
 
 	simulate apt-get -s install --allow-downgrades "${RELEASED[@]}"
 	expect "Packages that going back to the released versions removes" "" "$(grep -E '^(Purg|Remv) ' <<<"$SIM" || true)"
 	apt_get install -y --allow-downgrades "${RELEASED[@]}"
 	expect "Installed versions after going back" "$(cut -d' ' -f1,2 <<<"$CANDIDATES")" "$(candidate_versions)"
 	expect "Packages that are no longer installed" "" "$(comm -23 <(echo "$BEFORE") <(installed_packages))"
-	KREL="$NEW_KREL" check_boot_firmware || fail "/boot/firmware does not hold $NEW_KREL after going back"
+	check_kernel "after going back"
 
 	apt_get install -y -t "$REPO_PROPOSED_SUITE" "${NAMES[@]}"
 	expect "Installed versions with the candidates, installed once more" "$(cut -d' ' -f1,3 <<<"$CANDIDATES")" \
 		"$(candidate_versions)"
+	check_kernel "with the candidates installed once more"
 	simulate apt-get -s full-upgrade
 	expect "What apt full-upgrade does to those packages with the candidates installed" "" "$(candidate_actions)"
 fi

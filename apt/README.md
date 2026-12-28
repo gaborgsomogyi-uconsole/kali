@@ -27,18 +27,18 @@ sudo apt update
 sudo apt install linux-image-uconsole-rpi-v8 linux-headers-uconsole-rpi-v8 pinctrl brcmfmac-nexmon-dkms uconsole-audio uconsole-check uconsole-defaults uconsole-encrypt uconsole-wifi-firmware
 ```
 
-Images built with [`../image`](../image) have this done already. The
-first package, the keyring package, installs the key that signs the
-repository as `/usr/share/keyrings/gaborgsomogyi-uconsole-archive-keyring.gpg`
-and the repository's apt source entry as
+Images built with [`../image`](../image) have this done already. The first
+package, the keyring package, installs the key that signs the repository
+as `/usr/share/keyrings/gaborgsomogyi-uconsole-archive-keyring.gpg` and
+the repository's apt source entry as
 `/etc/apt/sources.list.d/gaborgsomogyi-uconsole.sources`. The two meta
-packages then bring the newest kernel and its headers. Later, `apt upgrade`
-and `apt full-upgrade` install each new kernel version; `apt-get upgrade`
-keeps it back, as it installs no new packages. `pinctrl` switches the
-uConsole's GPIO lines, `uconsole-audio` switches the sound between the
-speaker and the headphones, `uconsole-check` checks that the uConsole
-works, by itself after every apt run, `uconsole-defaults` sets the
-desktop's defaults for the uConsole, `uconsole-encrypt` encrypts the
+packages then bring the newest kernel and its headers. Later, `apt
+upgrade` and `apt full-upgrade` install each new kernel; `apt-get upgrade`
+keeps a new kernel version back, as it installs no new packages. `pinctrl`
+switches the uConsole's GPIO lines, `uconsole-audio` switches the sound
+between the speaker and the headphones, `uconsole-check` checks that the
+uConsole works, by itself after every apt run, `uconsole-defaults` sets
+the desktop's defaults for the uConsole, `uconsole-encrypt` encrypts the
 system in place when asked, and `uconsole-wifi-firmware` is the program of
 the Wi-Fi chip; see [`../packages`](../packages).
 
@@ -72,13 +72,30 @@ list and nothing else, and where the candidate breaks the installed
 version of another package, apt removes that package instead of upgrading
 it.
 
+A kernel comes by its two meta packages, and runs after a restart:
+
+```
+sudo apt install -t kali-proposed linux-image-uconsole-rpi-v8 linux-headers-uconsole-rpi-v8
+```
+
 When the candidate is released, the uConsole has nothing to do: the
 released file is the one that it has. When the candidate is withdrawn, the
 uConsole keeps it until it is told otherwise:
 `sudo apt install <package>=<released version>`, for every candidate in
-one command, goes back. That is the way back for the support packages; a
-kernel candidate has none that is tested, see [Open work](#open-work).
-`sudo apt purge gaborgsomogyi-uconsole-proposed` switches the list off.
+one command, goes back. `sudo apt purge gaborgsomogyi-uconsole-proposed`
+switches the list off.
+
+For a kernel that command names four packages, the two meta packages and
+the two that they bring. From a candidate 7.3.10-4 to the released
+7.3.10-3, followed by a restart, it is:
+
+```
+sudo apt install linux-image-uconsole-rpi-v8=7.3.10-3 linux-headers-uconsole-rpi-v8=7.3.10-3 linux-image-7.3.10-uconsole-rpi-v8=7.3.10-3 linux-headers-7.3.10-uconsole-rpi-v8=7.3.10-3
+```
+
+This is the way back between two revisions of one kernel version. A
+candidate with a new kernel version has none that is tested, see
+[Open work](#open-work).
 
 ## What the repository holds
 
@@ -214,11 +231,11 @@ checksums first, before they sign anything. git must not convert line
 endings in it: the option in the clone command above sees to that, and so
 does the `.gitattributes` file that the repository carries.
 
-`upgrade-test` needs a uConsole image as the image build makes it, with an
-older uConsole kernel: a released image, which has the meta packages of
-its release, or an image from before the repository. It attaches the image
-read-only and works in an overlay in the image build's Docker volume, so
-the image stays as it is.
+`upgrade-test` needs a uConsole image as the image build makes it: a
+released image, which has the meta packages of its release, or an image
+from before the repository. Its kernel is the released one or an older
+one. The test attaches the image read-only and works in an overlay in the
+image build's Docker volume, so the image stays as it is.
 
 Publishing replaces the `main` branch of the `apt` repository with one
 commit that holds `apt/out/site`, so the repository holds only what is
@@ -351,36 +368,40 @@ it. It then checks the kernel upgrade as a uConsole sees it: from the meta
 packages of an earlier release, `apt upgrade` and `apt full-upgrade`
 install the new kernel, together with the repository's version of each
 installed package that the new kernel breaks, and `apt-get upgrade` keeps
-it back; installing the meta packages installs it without removing any
-package; DKMS builds every module for it without a warning about the
-compiler or pahole; `apt autoremove` leaves the old kernel installed;
-where uconsole-encrypt is installed, an initramfs built with only the
-modules that the hooks ask for (`MODULES=list`) gives modprobe, for the
-old and for the new kernel, a module for every algorithm of its cipher
-that the kernel has one for; and `/boot/firmware` holds the new kernel
-after the install, after the old kernel is purged and after raspi-firmware
-is reinstalled. A released image has the meta packages of its release; on
-an image without them, stand-ins take their place for the `apt upgrade`
+a new kernel version back and installs a new revision; installing the meta
+packages installs it without removing any package; an image that has the
+released kernel has nothing to upgrade; DKMS has every module for the
+kernel, built without a warning about the compiler or pahole; `apt
+autoremove` leaves the old kernel installed; where uconsole-encrypt is
+installed, an initramfs built with only the modules that the hooks ask for
+(`MODULES=list`) gives modprobe, for the old and for the new kernel, a
+module for every algorithm of its cipher that the kernel has one for; and
+`/boot/firmware` holds the new kernel after the install, after an old
+kernel of another version is purged and after raspi-firmware is
+reinstalled. A released image has the meta packages of its release; on an
+image without them, stand-ins take their place for the `apt upgrade`
 checks. Then it installs the support packages from the repository, without
 removing any package, and checks that `/usr/bin/pinctrl` belongs to the
 `pinctrl` package and that `systemctl` reports `uconsole-audio.service` as
 enabled. Where the repository has candidates of installed packages, it
-installs the package that switches their list on, and checks that
-`apt full-upgrade` leaves those packages alone, that
-`apt install -t kali-proposed` installs the candidates, new support
-packages among them, and removes no package, that going back to the
-released versions works, and that the candidates install once more;
-`/boot/firmware` has to hold the new kernel after each step. Where
-uconsole-wifi-firmware is installed, the name by which the driver asks for
-a CM4's firmware has to lead to its file, and to firmware-nexmon's while
-the package is removed. Where uconsole-defaults has the apt preference that keeps
-Kali's own nexmon Wi-Fi driver package away, it gives apt a local archive
-with the Release fields of Kali's, which holds a stand-in with a higher
-version than the repository's package. With the preference apt refuses
-that version and those of Kali's real archive, and nothing else, and
-`apt full-upgrade` leaves the package alone; without it `apt full-upgrade`
-installs the stand-in; and `uconsole-check` names the higher version in
-both cases.
+installs the package that switches their list on, and checks that `apt
+full-upgrade` leaves those packages alone, that `apt install -t
+kali-proposed` installs the candidates, new support packages among them,
+and removes no package, that going back to the released versions works,
+and that the candidates install once more. After each step
+`/boot/firmware` has to hold the kernel, device tree and overlay files of
+the installed kernel package, and DKMS every module for it. For a kernel
+candidate it also checks that asking for the two meta packages alone
+brings all four. Where uconsole-wifi-firmware is installed, the name by
+which the driver asks for a CM4's firmware has to lead to its file, and to
+firmware-nexmon's while the package is removed. Where uconsole-defaults
+has the apt preference that keeps Kali's own nexmon Wi-Fi driver package
+away, it gives apt a local archive with the Release fields of Kali's,
+which holds a stand-in with a higher version than the repository's
+package. With the preference apt refuses that version and those of Kali's
+real archive, and nothing else, and `apt full-upgrade` leaves the package
+alone; without it `apt full-upgrade` installs the stand-in; and
+`uconsole-check` names the higher version in both cases.
 Where uconsole-encrypt can unlock with a security key, it builds
 the initramfs of a system with one, for which a stand-in tells
 uconsole-encrypt's hook of a key, and checks in the unpacked initramfs
@@ -417,13 +438,15 @@ packages:
 ## Open work
 
 - Publishing has no command of its own: it is the git commands above.
-- A kernel has no tested way through the candidates' list yet.
-  `upgrade-test` goes through the list with packages that are no kernel:
-  after a kernel candidate's install `/boot/firmware` holds that kernel,
-  which the test does not expect. And going back from a kernel takes more
-  than the older version of a package: raspi-firmware's hook puts a kernel
-  on the boot partition when it is installed, and puts none back when a
-  newer one is removed.
+- A candidate with a new kernel version, such as 7.3.11, has no tested way
+  back. `upgrade-test` goes through the candidates' list with support
+  packages and with a new revision of the released kernel, whose packages
+  have the same names. The packages of a new version have other names and
+  are installed next to the released kernel's: `/boot/firmware` then holds
+  the new kernel, which the test does not expect. And going back takes
+  more than the older version of a package: raspi-firmware's hook puts a
+  kernel on the boot partition when it is installed, and puts none back
+  when a newer one is removed.
 - Extending the key before it expires, and replacing it if it is lost or
   leaked, have no command yet. Extending means a new expiry on the key and
   the subkey, the public key exported again into `keyring/signing-key.asc`,
