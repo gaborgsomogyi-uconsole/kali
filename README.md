@@ -96,6 +96,17 @@ were tried.
   `uconsole-check` warns about such a copy and gives the command that
   sets the zone again.
 - ClockworkPi's 4G helper reports that the modem is off before it is.
+- From Linux 7.2 on, a uConsole stays under power after a shutdown: the
+  processor halts before the power chip is told to cut the power
+  ([how it works](kernel/README.md#testing-the-power-off)). This project's
+  kernel has the correction, the commit "watchdog: bcm2835_wdt: power off
+  through the PMIC first" of the source branch. It belongs in Linux and has
+  not been sent there.
+- Several frames injected in quick succession stop nexmon's Wi-Fi firmware
+  ([seemoo-lab/nexmon#383](https://github.com/seemoo-lab/nexmon/issues/383)).
+  `uconsole-wifi-firmware` has the correction,
+  [0003-inject-every-frame-of-a-chain.patch](packages/uconsole-wifi-firmware/patches/0003-inject-every-frame-of-a-chain.patch).
+  It belongs in nexmon and has not been sent there.
 - While an encrypted uConsole waits for its passphrase or a security
   key's PIN for more than about 10 seconds, the kernel logs
   `axp20x-battery-power-supply: deferred probe pending`. The battery's
