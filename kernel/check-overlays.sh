@@ -4,10 +4,16 @@
 # OVERLAY_CHECKS names a device tree of the package and the overlays and
 # parameters to apply to it, in the order config.txt loads them. The
 # entry is applied with dtmerge, Raspberry Pi's tool that merges overlays
-# with the overlay code of Raspberry Pi's utilities, and the result must
-# have no pinctrl reference to a node that does not exist. The kernel
-# reports such a reference as "invalid phandle" and leaves that device
-# without a driver.
+# with the overlay code of Raspberry Pi's utilities. Two things are
+# checked in the result:
+#
+# - No pinctrl reference names a node that does not exist. The kernel
+#   reports such a reference as "invalid phandle" and leaves that device
+#   without a driver.
+# - The battery has its voltage curve and what else the battery driver
+#   needs to take the percentage from the voltage. Without one of them the
+#   driver shows the percentage of the PMIC's fuel gauge, which is wrong
+#   for any battery whose capacity the PMIC does not know.
 #
 # Usage: check-overlays.sh <linux-image .deb> <work folder>
 #
@@ -93,7 +99,7 @@ import re
 import sys
 
 dts, entry = sys.argv[1], sys.argv[2]
-stack, phandles, refs = [], set(), []
+stack, phandles, refs, nodes = [], set(), [], {}
 for raw in open(dts, encoding="utf-8"):
     line = raw.strip()
     m = re.match(r"^(?:[\w-]+:\s*)*(\S+)\s*\{$", line)
@@ -104,6 +110,9 @@ for raw in open(dts, encoding="utf-8"):
         stack.pop()
         continue
     node = "/".join(stack) or "/"
+    m = re.match(r"^(\S+) = (.*);$", line)
+    if m:
+        nodes.setdefault(node, {})[m.group(1)] = m.group(2)
     m = re.match(r"^phandle = <(0x[0-9a-f]+)>;$", line)
     if m:
         phandles.add(int(m.group(1), 16))
@@ -120,9 +129,29 @@ dangling = [r for r in refs if r[3] not in phandles]
 for node, prop, i, value in dangling:
     print(f"ERROR: {entry}: {node} {prop} index {i} refers to phandle {value:#x}, which no node has",
           file=sys.stderr)
-if dangling:
+
+batteries = [props for props in nodes.values() if props.get("compatible") == '"simple-battery"']
+if len(batteries) != 1:
+    sys.exit(f"ERROR: {entry}: the merged device tree has {len(batteries)} batteries instead of one")
+battery, wrong = batteries[0], []
+for name in ("constant-charge-voltage-max-microvolt", "factory-internal-resistance-micro-ohms",
+             "ocv-capacity-celsius", "ocv-capacity-table-0"):
+    if name not in battery:
+        wrong.append(f"the battery has no {name}")
+if battery.get("phandle") not in [props.get("monitored-battery") for props in nodes.values()]:
+    wrong.append("no power supply has the battery as its monitored-battery")
+# The curve is pairs of a voltage and a percentage.
+curve = [int(value, 16) for value in battery.get("ocv-capacity-table-0", "").strip("<>").split()]
+volts, percents = curve[::2], curve[1::2]
+if curve and not (volts == sorted(set(volts), reverse=True) and percents == sorted(set(percents), reverse=True)
+                  and len(volts) == len(percents) and percents[0] == 100 and percents[-1] == 0):
+    wrong.append("the battery's ocv-capacity-table-0 does not fall from 100 to 0 percent")
+for line in wrong:
+    print(f"ERROR: {entry}: {line}", file=sys.stderr)
+if dangling or wrong:
     sys.exit(1)
-print(f"  {entry}: {len(refs)} pinctrl references, each names a node")
+print(f"  {entry}: {len(refs)} pinctrl references, each names a node; the battery is full at "
+      f"{volts[0] / 1e6:.3f} V and empty at {volts[-1] / 1e6:.3f} V")
 PYEOF
 }
 
@@ -134,4 +163,4 @@ for entry in $OVERLAY_CHECKS; do
 done
 [ "$checked" -gt 0 ] || fail "OVERLAY_CHECKS has no entries"
 [ "$failed" -eq 0 ] || fail "$failed of $checked overlay combinations failed, listed above"
-echo "  $checked overlay combinations apply and leave no pinctrl reference without a node"
+echo "  $checked overlay combinations apply, leave no pinctrl reference without a node and describe the battery"

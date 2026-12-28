@@ -277,7 +277,8 @@ verify_packages() {
 		"./usr/lib/linux-image-$RELEASE/overlays/dwc2.dtbo" \
 		"./lib/modules/$RELEASE/kernel/drivers/gpu/drm/panel/panel-cwu50.ko.xz" \
 		"./lib/modules/$RELEASE/kernel/drivers/video/backlight/ocp8178_bl.ko.xz" \
-		"./lib/modules/$RELEASE/kernel/drivers/power/supply/axp20x_battery.ko.xz"; do
+		"./lib/modules/$RELEASE/kernel/drivers/power/supply/axp20x_battery.ko.xz" \
+		"./lib/modules/$RELEASE/kernel/drivers/power/supply/adc-battery-helper.ko.xz"; do
 		grep -qxF "$path" <<<"$list" || fail "$(basename "$image") has no $path"
 	done
 	dpkg-deb -x "$image" "$tmp/image"

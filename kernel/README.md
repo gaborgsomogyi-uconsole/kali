@@ -23,7 +23,7 @@ Everything is set in [source.env](source.env).
 
 | Setting | Value | Why |
 |---|---|---|
-| Source | [gaborgsomogyi-uconsole/linux](https://github.com/gaborgsomogyi-uconsole/linux), branch `uconsole/rpi-7.3.y` at `2f76df23` (Linux 7.3.10) | Raspberry Pi's kernel with the uConsole drivers on top; see [The source branch](#the-source-branch) |
+| Source | [gaborgsomogyi-uconsole/linux](https://github.com/gaborgsomogyi-uconsole/linux), branch `uconsole/rpi-7.3.y` at `05e294b9` (Linux 7.3.10) | Raspberry Pi's kernel with the uConsole drivers on top; see [The source branch](#the-source-branch) |
 | Configuration | [config/cm4.config](config/cm4.config) | ClockworkPi's configuration for its 6.12.62 kernel, carried over to Linux 6.12.123 and then to this source; see [Configuration](#configuration) |
 | Patch 0001 | [patches/0001-builddeb-install-overlay-readme.patch](patches/0001-builddeb-install-overlay-readme.patch) | Adds the overlays' README to the linux-image package. raspi-firmware's hook copies it with the overlays and fails without it. Only the packaging script changes. |
 | Patch 0002 | [patches/0002-kbuild-compare-gcc-major-version.patch](patches/0002-kbuild-compare-gcc-major-version.patch) | Before an external module build, compares only the GCC major version with the kernel's. DKMS on the uConsole compiles with Kali's gcc, whose version text differs from the cross compiler's in the program name and in the package revision even for the same release. The kernel and its modules do not change. |
@@ -51,7 +51,9 @@ those commits names its original.
 | backlight: ocp8178: only re-enter 1-wire mode on cold start | Brightness changes no longer blank the screen for a moment |
 | overlays: clockworkpi: keep the clockworkpi-uconsole overlay | The uConsole CM4 overlay also under the name `clockworkpi-uconsole`, which the config.txt of existing uConsole systems loads, as in Linux 6.12 |
 | overlays: clockworkpi: name the SPI4 chip-select group spi4_cs_pins | The uConsole, uConsole CM4 and DevTerm overlays named their SPI4 chip-select pin group after SPI0's. The firmware then merged it into SPI0's group and left SPI0 pointing at a node that no longer existed: the kernel reported `prop pinctrl-0 index 1 invalid phandle` and SPI0 had no driver |
-| power: supply: axp20x: uConsole battery and charger changes | The battery reports its energy, its power and the AXP228 fuel gauge calibration; the PMIC gets the battery's design capacity and the uConsole's settings at start; the charger switches the VBUS path off and on at each interrupt. Includes "fix voltage_now cache assignment", so the battery reports its voltage |
+| power: supply: axp20x: uConsole battery and charger changes | The battery reports its energy and its power; the PMIC gets the uConsole's settings at start; the charger switches the VBUS path off and on at each interrupt. Includes "fix voltage_now cache assignment", so the battery reports its voltage |
+| overlays: clockworkpi: describe the battery's voltage curve | Which voltage belongs to which percentage, for the battery of every uConsole and DevTerm; see [The battery's percentage](#the-batterys-percentage) |
+| power: supply: axp20x: take the capacity from the battery's voltage | The percentage comes from the voltage and that curve instead of the PMIC's fuel gauge. The driver leaves the fuel gauge alone: it neither writes a capacity to it nor calibrates it |
 
 Rex's branch has changes the series leaves out:
 
@@ -69,6 +71,48 @@ Rex's branch has changes the series leaves out:
   axp20x: Preserve other control bits when powering off"), and the second
   adapts Rex's older copies to Linux 7.3.
 - "Added: Cardputer Zero Drivers" and the bq27220 changes: other devices.
+
+### The battery's percentage
+
+The percentage comes from the battery's voltage, which falls as the
+battery empties. The device tree has the voltage curve of 18650 cells: 21
+voltages from 4.17 V for 100 percent to 3.50 V for 0 percent. The curve
+holds for a battery at rest, and under load the voltage is lower. So the
+driver first adds what the load takes away: the current times the
+battery's internal resistance, which it works out from how the voltage
+follows the load. The kernel's own `adc-battery-helper` does all of this.
+
+It works with any pair of 4.2 V 18650 cells, whatever their capacity, and
+needs no calibration. The power chip has a fuel gauge of its own, which
+counts the charge, but its percentage is right only for a battery whose
+capacity it knows.
+
+What to expect:
+
+- The percentage is an estimate. The cells that the curve is made from are
+  up to 7 percent off it, and cold or worn cells can be further off. It can
+  move by a few percent when the load changes a lot, and it settles within
+  four minutes.
+- The desktop shuts the system down at 2 percent, which is UPower's
+  setting. That comes before the power chip switches the uConsole off,
+  which it does when its own output falls to 3.3 V: with the usual 0.9 A
+  that is below 0 percent.
+- A heavy load pulls that voltage down sooner. At 2 A the power chip
+  switches off at about 30 percent, without a shutdown. The percentage is
+  right then: the charge is there, for a lighter load.
+- The energy, and with it the remaining time, is the percentage of two
+  3350 mAh cells. For other cells, set `energy_full_design_uwh` of the
+  `clockworkpi-custom-battery` overlay in config.txt.
+
+This shows what the driver works with; `voltage_ocv` is the voltage that
+it looks up in the curve:
+
+```
+grep . /sys/class/power_supply/axp20x-battery/{capacity,voltage_ocv,voltage_now,current_now}
+```
+
+The curve and its sources are in `clockworkpi-battery.dtsi`, next to the
+overlays in the source branch, and in the commit that adds it.
 
 ### Configuration
 
@@ -127,6 +171,8 @@ that:
   arm64 errata workarounds, each applied only on an affected core; the
   new drivers are off. `VIDEO_V4L2_LOOPBACK`, in the source branch, is
   off.
+- `ADC_BATTERY_HELPER` is a module, because the source branch's battery
+  driver selects it.
 
 ## Building
 
@@ -208,8 +254,12 @@ The build stops with an error when one of these fails:
   Raspberry Pi's utilities at `RPI_UTILS_COMMIT`, and every `pinctrl-N`
   reference in the result must name an existing node. The kernel reports
   a reference without a node as `invalid phandle` and leaves that device
-  without a driver. [check-overlays.sh](check-overlays.sh) does this; it
-  takes any linux-image package and lists every combination that fails.
+  without a driver. The result must also have a battery with everything
+  that the percentage from the voltage needs, and a voltage curve that
+  falls from 100 to 0 percent; without that the driver shows the power
+  chip's own percentage. [check-overlays.sh](check-overlays.sh) does
+  this; it takes any linux-image package and lists every combination that
+  fails.
 
 ## Changing the kernel
 
