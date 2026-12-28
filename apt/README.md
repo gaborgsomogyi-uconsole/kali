@@ -97,6 +97,25 @@ This is the way back between two revisions of one kernel version. A
 candidate with a new kernel version has none that is tested, see
 [Open work](#open-work).
 
+After the release of 7.3.10-6 the repository has the meta packages of that
+revision only, and each asks for exactly its kernel. The way back to
+7.3.10-3 therefore removes the two meta packages, which apt says before it
+starts, and a hold keeps the next upgrade from bringing 7.3.10-6 again. A
+restart follows:
+
+```
+sudo apt install linux-image-7.3.10-uconsole-rpi-v8=7.3.10-3 linux-headers-7.3.10-uconsole-rpi-v8=7.3.10-3
+sudo apt-mark hold linux-image-7.3.10-uconsole-rpi-v8 linux-headers-7.3.10-uconsole-rpi-v8
+```
+
+Until the uConsole goes forward again, `uconsole-check` reports that the
+meta package is missing and that kernel updates do not arrive. The way
+forward is `sudo apt-mark unhold` with the same two names, and then:
+
+```
+sudo apt install linux-image-uconsole-rpi-v8 linux-headers-uconsole-rpi-v8
+```
+
 ## What the repository holds
 
 | Packages | Which versions |
