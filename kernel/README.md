@@ -93,7 +93,7 @@ What to expect:
 
 - The percentage is an estimate. The cells that the curve is made from are
   up to 7 percent off it, and other cells, above all cold or worn ones, can
-  be further off: the pair it was tried with shows up to 11 percent more
+  be further off: the pair it was tried with shows up to 13 percent more
   than it has left. The percentage can move by a few percent when the load
   changes a lot, and it settles within four minutes.
 - The desktop shuts the system down at 2 percent, which is UPower's
