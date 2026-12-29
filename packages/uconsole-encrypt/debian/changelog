@@ -1,3 +1,15 @@
+uconsole-encrypt (1.10) kali; urgency=medium
+
+  * At a start, every security key that was added opens the system.
+    uconsole-encrypt's script in the initramfs lists the keys without
+    systemd's cryptsetup plugin for them. The plugin of systemd 262 to
+    262.2 sends what cryptsetup prints after the first key to standard
+    error, so the script saw the first key alone: with another one
+    plugged in, it asked for the PIN and the system stayed closed until
+    the passphrase was typed.
+
+ -- Gabor Somogyi <18561820+gaborgsomogyi@users.noreply.github.com>  Tue, 29 Dec 2026 00:10:00 +0000
+
 uconsole-encrypt (1.9) kali; urgency=medium
 
   * At a start, what uconsole-encrypt's script shows begins on a line of

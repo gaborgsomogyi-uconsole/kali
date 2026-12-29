@@ -28,6 +28,10 @@
  *            key was touched
  * and prints systemd's lines to standard error, before the PIN goes to
  * the key and when the key refuses.
+ *
+ * For luksDump it prints the token's credential, and sends that and all
+ * that cryptsetup prints after it to standard error, as the plugin of
+ * systemd 262 to 262.2 does (systemd/systemd issue 45214).
  */
 #include <dirent.h>
 #include <errno.h>
@@ -190,6 +194,20 @@ int cryptsetup_token_open_pin(struct crypt_device *cd, int token, const char *pi
 int cryptsetup_token_open(struct crypt_device *cd, int token, char **secret, size_t *secret_size, void *usrptr)
 {
 	return cryptsetup_token_open_pin(cd, token, NULL, 0, secret, secret_size, usrptr);
+}
+
+static void log_to_stderr(int level, const char *message, void *usrptr)
+{
+	(void)level;
+	(void)usrptr;
+	fputs(message, stderr);
+}
+
+void cryptsetup_token_dump(struct crypt_device *cd, const char *json)
+{
+	(void)json;
+	crypt_set_log_callback(NULL, log_to_stderr, NULL);
+	crypt_log(cd, CRYPT_LOG_NORMAL, "\tfido2-credential: the stand-in's\n");
 }
 
 void cryptsetup_token_buffer_free(void *buffer, size_t buffer_size)

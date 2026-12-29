@@ -440,18 +440,21 @@ for it. In the conversion test,
 [uconsole-encrypt/tests/key-plugin.c](uconsole-encrypt/tests/key-plugin.c)
 stands in for systemd's plugin and for the keys: cryptsetup loads it for
 a key's token and calls it as it calls systemd's, and it answers with
-systemd's error codes. cryptsetup, the LUKS2 header with its key slots
-and tokens, and the script are the real ones. The test checks that the
-key's PIN opens the device, that a wrong PIN reaches the key once and
-costs it one try, also where the key is added twice, that no PIN goes
-out to a key with 2 tries left or with a second key plugged in, that a
-second key that is added but not plugged in gets no PIN, that a key
-opens the device whose token comes after one that was removed, that an
-empty answer changes between the PIN and the passphrase, and that the
-passphrase opens the device throughout. It compares what the console
-shows with what is expected, line for line: after the messages that
-initramfs-tools has begun on the console's line, what the script shows
-starts on a line of its own, and with `quiet` it adds no line.
+systemd's error codes. When cryptsetup lists the header, it sends all
+that follows the first token to standard error, as the plugin of systemd
+262 does. cryptsetup, the LUKS2 header with its key slots and tokens, and
+the script are the real ones. The test checks that the key's PIN opens
+the device, that of two keys added the one plugged in opens it, that a
+wrong PIN reaches the key once and costs it one try, also where the key
+is added twice, that no PIN goes out to a key with 2 tries left or with a
+second key plugged in, that a second key that is added but not plugged in
+gets no PIN, that a key opens the device whose token comes after one that
+was removed, that an empty answer changes between the PIN and the
+passphrase, and that the passphrase opens the device throughout. It
+compares what the console shows with what is expected, line for line:
+after the messages that initramfs-tools has begun on the console's line,
+what the script shows starts on a line of its own, and with `quiet` it
+adds no line.
 
 With a real key, [uconsole-encrypt/tests/fido2-key-trial.sh](uconsole-encrypt/tests/fido2-key-trial.sh)
 is run by hand: `sudo bash fido2-key-trial.sh`, with `systemd-cryptsetup`

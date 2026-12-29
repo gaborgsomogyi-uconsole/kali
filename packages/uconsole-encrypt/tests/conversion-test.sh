@@ -88,21 +88,25 @@ printf '%s' "\$answer"
 EOF
 chmod +x "$WORK/askpass"
 # cryptsetup, but "open" fails once while $WORK/fail-open exists, and
-# takes its token plugins from $WORK/plugins: the stand-in for systemd's
-# plugin for security keys, with its keys under $WORK/keys.
+# "open" and "luksDump" take their token plugins from $WORK/plugins: the
+# stand-in for systemd's plugin for security keys, with its keys under
+# $WORK/keys.
 mkdir -p "$WORK/bin" "$WORK/plugins" "$WORK/keys"
 gcc -Wall -Wextra -Werror -shared -fPIC -Wl,--version-script="$TESTS/key-plugin.sym" \
 	-o "$WORK/plugins/libcryptsetup-token-systemd-fido2.so" "$TESTS/key-plugin.c"
 cat >"$WORK/bin/cryptsetup" <<EOF
 #!/bin/sh
-if [ "\$1" = open ]; then
-	if [ -e "$WORK/fail-open" ]; then
-		rm -f "$WORK/fail-open"
-		exit 2
-	fi
-	shift
-	UETEST_KEYS="$WORK/keys" exec $(command -v cryptsetup) open --external-tokens-path "$WORK/plugins" "\$@"
+if [ "\$1" = open ] && [ -e "$WORK/fail-open" ]; then
+	rm -f "$WORK/fail-open"
+	exit 2
 fi
+case "\$1" in
+open | luksDump)
+	action="\$1"
+	shift
+	UETEST_KEYS="$WORK/keys" exec $(command -v cryptsetup) "\$action" --external-tokens-path "$WORK/plugins" "\$@"
+	;;
+esac
 exec $(command -v cryptsetup) "\$@"
 EOF
 chmod +x "$WORK/bin/cryptsetup"

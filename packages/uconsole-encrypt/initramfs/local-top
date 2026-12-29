@@ -373,8 +373,10 @@ plugged_keys() {
 }
 
 # The tokens of security keys in the device's header, a number a line.
+# cryptsetup does not load systemd's plugin for them: systemd 262's sends
+# everything after the first token to standard error.
 key_tokens() {
-	cryptsetup luksDump "$DEV" 2>/dev/null | sed -n 's/^ *\([0-9][0-9]*\): systemd-fido2$/\1/p'
+	cryptsetup luksDump --disable-external-tokens "$DEV" 2>/dev/null | sed -n 's/^ *\([0-9][0-9]*\): systemd-fido2$/\1/p'
 }
 
 # The PIN tries that a security key has left; nothing when it does not say.

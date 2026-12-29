@@ -3,6 +3,7 @@ CRYPTSETUP_TOKEN_1.0 {
 		cryptsetup_token_open;
 		cryptsetup_token_open_pin;
 		cryptsetup_token_buffer_free;
+		cryptsetup_token_dump;
 		cryptsetup_token_version;
 	local:
 		*;
