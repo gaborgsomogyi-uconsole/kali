@@ -421,13 +421,14 @@ package. With the preference apt refuses that version and those of Kali's
 real archive, and nothing else, and `apt full-upgrade` leaves the package
 alone; without it `apt full-upgrade` installs the stand-in; and
 `uconsole-check` names the higher version in both cases.
-Where uconsole-encrypt can unlock with a security key, it builds
-the initramfs of a system with one, for which a stand-in tells
+Where uconsole-encrypt can unlock with a security key, it builds the
+initramfs of a system with one, for which a stand-in tells
 uconsole-encrypt's hook of a key, and checks in the unpacked initramfs
-that `fido2-token` runs, and that cryptsetup, asked to open a LUKS2
-volume with a key's token, loads systemd's plugin and libfido2 and finds
-no key plugged in: Kali's packages of the day have to fit the hook. With
-`--published`, it gets the keyring package from the
+that `fido2-token` runs, that cryptsetup, asked to open a LUKS2 volume
+with a key's token, loads systemd's plugin and libfido2 and finds no key
+plugged in, and that uconsole-encrypt's script lists both of two keys
+that are added: Kali's packages of the day have to fit the hook and the
+script. With `--published`, it gets the keyring package from the
 published repository, as a uConsole does, checks that it is the file of
 the copy that `--site` names, and installs the kernel from the published
 repository.

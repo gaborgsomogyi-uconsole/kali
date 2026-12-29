@@ -33,7 +33,8 @@
 #    a CM4, and Kali's again once the package is removed;
 #  - where uconsole-encrypt can unlock with a security key, the initramfs
 #    that its hook builds for a system with one lets cryptsetup load
-#    systemd's plugin for the key's token, and libfido2 through it.
+#    systemd's plugin for the key's token, and libfido2 through it, and
+#    its script there finds both of two keys that are added.
 # After each kernel step /boot/firmware has to hold the new kernel, and
 # DKMS has to have built every module for it. The image stays as it is:
 # it is attached read-only, and every change goes into an overlay on the
@@ -674,7 +675,9 @@ echo "== A security key's parts in an initramfs =="
 # image's, in Kali's versions of the day. In the unpacked initramfs
 # fido2-token has to run, and cryptsetup, asked to open a LUKS2 volume
 # with a security key's token, has to get as far as finding no key
-# plugged in.
+# plugged in. uconsole-encrypt's script lists the keys that are added from
+# what cryptsetup prints of the volume's header, where the plugin has a
+# part: of two keys it has to list both.
 ENCRYPT_VERSION="$(chroot "$R" dpkg-query -W -f '${db:Status-Abbrev} ${Version}' uconsole-encrypt 2>/dev/null | sed -n 's/^ii  *//p' || true)"
 if [ -n "$ENCRYPT_VERSION" ] && dpkg --compare-versions "$ENCRYPT_VERSION" ge 1.8; then
 	# uconsole-encrypt recommends the packages of a security key, which
@@ -701,8 +704,8 @@ if [ -n "$ENCRYPT_VERSION" ] && dpkg --compare-versions "$ENCRYPT_VERSION" ge 1.
 		--key-file /tmp/key-volume-passphrase "${I#"$R"}/volume"
 	chroot "$R" cryptsetup luksAddKey --batch-mode --pbkdf pbkdf2 --pbkdf-force-iterations 1000 \
 		--key-file /tmp/key-volume-passphrase --new-key-slot 1 "${I#"$R"}/volume" /tmp/key-volume-secret
-	printf '%s' '{"type":"systemd-fido2","keyslots":["1"],"fido2-credential":"dGhlIGNyZWRlbnRpYWwgb2YgYSBzZWN1cml0eSBrZXkgdGhhdCBpcyBub3QgcGx1Z2dlZCBpbg==","fido2-salt":"MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=","fido2-rp":"io.systemd.cryptsetup","fido2-clientPin-required":true,"fido2-up-required":true,"fido2-uv-required":false}' |
-		chroot "$R" cryptsetup token import --json-file - "${I#"$R"}/volume"
+	TOKEN='{"type":"systemd-fido2","keyslots":["1"],"fido2-credential":"dGhlIGNyZWRlbnRpYWwgb2YgYSBzZWN1cml0eSBrZXkgdGhhdCBpcyBub3QgcGx1Z2dlZCBpbg==","fido2-salt":"MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=","fido2-rp":"io.systemd.cryptsetup","fido2-clientPin-required":true,"fido2-up-required":true,"fido2-uv-required":false}'
+	printf '%s' "$TOKEN" | chroot "$R" cryptsetup token import --json-file - "${I#"$R"}/volume"
 	for d in dev proc sys; do
 		mkdir -p "$I/$d"
 		mount --bind "/$d" "$I/$d"
@@ -719,6 +722,12 @@ if [ -n "$ENCRYPT_VERSION" ] && dpkg --compare-versions "$ENCRYPT_VERSION" ge 1.
 	expect "cryptsetup in the initramfs, opening the volume with its passphrase" "exit 0" \
 		"$(chroot "$I" /usr/sbin/cryptsetup open --test-passphrase --key-file=- /volume \
 			<"$R/tmp/key-volume-passphrase" >/dev/null 2>&1; echo "exit $?")"
+	printf '%s' "$TOKEN" | chroot "$R" cryptsetup token import --json-file - "${I#"$R"}/volume"
+	expect "The tokens of two security keys, listed by uconsole-encrypt's script in the initramfs" \
+		"$(printf '%s\n' 0 1)" \
+		"$(chroot "$I" /bin/sh -c 'DEV=/volume
+			eval "$(sed -n "/^key_tokens() {/,/^}/p" /scripts/local-top/uconsole-encrypt)"
+			key_tokens' 2>&1)"
 	for d in sys proc dev; do
 		umount "$I/$d"
 	done
