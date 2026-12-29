@@ -999,15 +999,13 @@ def main():
     earlier = "#2 SMP PREEMPT Mon Dec 21 09:15:42 UTC 2026"
     case("the installed kernel is another build of the release that runs",
          set_file("/proc/version", VERSION_LINE.replace(BUILD, earlier) + "\n"),
-         {"kernel.running": f"WARNING the running {RELEASE} is not the build that its package {PKGVER} installed"},
-         f"WARNING     Kernel: restart the uConsole to start the installed kernel {RELEASE} (package {PKGVER}). "
-         f"It is the build {BUILD}; {earlier} is running now.", exit_code=0)
+         {"kernel.running": f"WARNING the installed kernel (package {PKGVER}) starts at the next restart"},
+         f"WARNING     Kernel: restart the uConsole to start the installed kernel (package {PKGVER}).", exit_code=0)
     other_compiler = VERSION_LINE.replace("(Debian 16.2.0-8) 16.2.0", "(Debian 16.2.0-9) 16.2.0")
     case("a kernel of the same build number from another compiler is another build",
          set_file("/proc/version", other_compiler + "\n"),
-         {"kernel.running": f"WARNING the running {RELEASE} is not the build that its package {PKGVER} installed"},
-         f"WARNING     Kernel: restart the uConsole to start the installed kernel {RELEASE} (package {PKGVER}). "
-         f"It is the build {VERSION_LINE}; {other_compiler} is running now.", exit_code=0)
+         {"kernel.running": f"WARNING the installed kernel (package {PKGVER}) starts at the next restart"},
+         f"WARNING     Kernel: restart the uConsole to start the installed kernel (package {PKGVER}).", exit_code=0)
 
     def set_kernel_image(data):
         return all_of(set_file(f"/boot/vmlinuz-{RELEASE}", data), set_file("/boot/firmware/kernel8.img", data))

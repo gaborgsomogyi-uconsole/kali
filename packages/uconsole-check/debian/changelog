@@ -1,3 +1,12 @@
+uconsole-check (1.16) kali; urgency=medium
+
+  * After an upgrade of the running kernel's package, kernel.running says
+    that the installed kernel starts at the next restart. That the
+    running kernel "is not the build that its package installed" read
+    like a fault. The two builds are in the check's details.
+
+ -- Gabor Somogyi <18561820+gaborgsomogyi@users.noreply.github.com>  Tue, 29 Dec 2026 00:10:00 +0000
+
 uconsole-check (1.15) kali; urgency=medium
 
   * wifi.driver-package tells when the package of the nexmon Wi-Fi driver

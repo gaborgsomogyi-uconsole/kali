@@ -27,7 +27,7 @@ import wave
 import xml.etree.ElementTree as ET
 import zlib
 
-VERSION = "1.15"
+VERSION = "1.16"
 
 REPO_URL = "https://gaborgsomogyi-uconsole.github.io/apt"
 SOURCES_FILE = "/etc/apt/sources.list.d/gaborgsomogyi-uconsole.sources"
@@ -508,12 +508,6 @@ def installed_kernel_line(s, release):
     return m.group(0).decode(errors="replace").strip(), None
 
 
-def kernel_build(line):
-    """The build in a kernel's version line: its build number and date."""
-    m = re.search(r"\) (#\S+ .+)$", line)
-    return m.group(1) if m else line
-
-
 def pinctrl_get(s, pins):
     """{pin: dict(fsel, pull, level, name, function)} from pinctrl get."""
     c = s.run(["pinctrl", "get", pins])
@@ -672,14 +666,9 @@ def check_kernel_running(s):
                       f"Kernel: whether the running kernel {release} is the build that its package {pkg[0]} "
                       f"installed was not checked: {why or '/proc/version cannot be read'}.", details)
     if running_line != installed_line:
-        there, here = kernel_build(installed_line), kernel_build(running_line)
-        if there == here:
-            # The lines differ before the build number, in the compiler.
-            there, here = installed_line, running_line
         return Result("kernel.running", "Kernel", WARNING,
-                      f"the running {release} is not the build that its package {pkg[0]} installed",
-                      f"Kernel: restart the uConsole to start the installed kernel {release} (package {pkg[0]}). "
-                      f"It is the build {there}; {here} is running now.", details)
+                      f"the installed kernel (package {pkg[0]}) starts at the next restart",
+                      f"Kernel: restart the uConsole to start the installed kernel (package {pkg[0]}).", details)
     return Result("kernel.running", "Kernel", OK, f"running the uConsole kernel {release} (package {pkg[0]})",
                   details=details)
 
