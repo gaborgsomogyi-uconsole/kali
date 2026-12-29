@@ -187,17 +187,24 @@ breaks_entries() { # "<package> <relation> <version>" of each entry in the new k
 	dpkg-deb -f "$NEW_DEB" Breaks | tr ',' '\n' |
 		sed -n -E 's/^ *([^ ]+) *\((<<|<=|=|>=|>>) *([^ )]+)\).*/\1 \2 \3/p'
 }
-broken_upgrades() { # "Inst <package> <the repository's version>" for each installed package the new kernel breaks
-	local pkg op ver installed deb
+# "Inst <package> <the repository's version>" for each installed package that
+# the new kernel's Breaks names and the repository has newer. A package that
+# the kernel breaks has to be among them.
+breaks_upgrades() {
+	local pkg op ver installed deb newest
 	while read -r pkg op ver; do
 		installed="$(chroot "$R" dpkg-query -W -f '${db:Status-Abbrev} ${Version}\n' "$pkg" 2>/dev/null | awk '$1 ~ /^.i/ {print $2}' || true)"
-		[ -n "$installed" ] && dpkg --compare-versions "$installed" "$op" "$ver" || continue
+		[ -n "$installed" ] || continue
 		deb="$(ls "/site/pool/$REPO_COMPONENT/${pkg}"_*.deb 2>/dev/null | head -n 1 || true)"
-		[ -n "$deb" ] || fail "the new kernel breaks $pkg $installed, and the repository has no $pkg" >&2
-		echo "Inst $pkg $(dpkg-deb -f "$deb" Version)"
+		newest="$([ -z "$deb" ] || dpkg-deb -f "$deb" Version)"
+		if [ -n "$newest" ] && dpkg --compare-versions "$newest" gt "$installed"; then
+			echo "Inst $pkg $newest"
+		elif dpkg --compare-versions "$installed" "$op" "$ver"; then
+			fail "the new kernel breaks $pkg $installed, and the repository has no newer $pkg" >&2
+		fi
 	done < <(breaks_entries) | sort
 }
-breaks_actions() { # what the last simulated run does to the packages the new kernel breaks
+breaks_actions() { # what the last simulated run does to the packages that the new kernel's Breaks names
 	local names
 	names="$(breaks_entries | cut -d' ' -f1 | sort -u)"
 	[ -n "$names" ] || return 0
@@ -338,7 +345,7 @@ if [ "$HAS_META" = 0 ]; then
 	stand_in headers "$OLD_HEADERS_VERSION"
 	chroot "$R" dpkg -i "/tmp/linux-image-${FLAVOUR}_${OLD_IMAGE_VERSION}_arm64.deb" "/tmp/linux-headers-${FLAVOUR}_${OLD_HEADERS_VERSION}_arm64.deb"
 fi
-BROKEN_UPGRADES="$(broken_upgrades)"
+BREAKS_UPGRADES="$(breaks_upgrades)"
 expect "The meta packages: installed version, candidate version" \
 	"$(printf '%s\n' "linux-headers-$FLAVOUR $OLD_HEADERS_VERSION $NEW_VERSION" "linux-image-$FLAVOUR $OLD_IMAGE_VERSION $NEW_VERSION")" \
 	"$(meta_versions)"
@@ -347,10 +354,10 @@ expect "What apt-get upgrade, which installs no new package, does to the kernel 
 	"$NEW_ACTIONS_UPGRADE" "$(kernel_actions)"
 simulate apt -s upgrade
 expect "What apt upgrade does to the kernel packages" "$NEW_ACTIONS" "$(kernel_actions)"
-expect "apt upgrade, to the installed packages that the new kernel breaks" "$BROKEN_UPGRADES" "$(breaks_actions)"
+expect "apt upgrade, to the installed packages that the new kernel's Breaks names" "$BREAKS_UPGRADES" "$(breaks_actions)"
 simulate apt-get -s full-upgrade
 expect "What apt full-upgrade does to the kernel packages" "$NEW_ACTIONS" "$(kernel_actions)"
-expect "apt full-upgrade, to the installed packages that the new kernel breaks" "$BROKEN_UPGRADES" "$(breaks_actions)"
+expect "apt full-upgrade, to the installed packages that the new kernel's Breaks names" "$BREAKS_UPGRADES" "$(breaks_actions)"
 if [ "$HAS_META" = 0 ]; then
 	chroot "$R" dpkg --purge "linux-image-$FLAVOUR" "linux-headers-$FLAVOUR"
 	expect "Kernel packages, as in the image again" "$OLD_PACKAGES" "$(kernel_packages)"
